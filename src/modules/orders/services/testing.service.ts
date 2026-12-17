@@ -1,0 +1,256 @@
+import { Injectable } from '@nestjs/common';
+import { InjectDataSource } from '@nestjs/typeorm';
+import { DataSource, type EntityManager } from 'typeorm';
+import type { QuestionnaireResponse } from '../../../contracts/domain';
+import type { AuthUser } from '../../../common/auth-user';
+import { badRequest, conflict, forbidden, notFound } from '../../../common/errors';
+import { addBusinessDays, todayISO } from '../../../common/utils/dates';
+import { newId } from '../../../common/utils/ids';
+import { HOLD_RULES } from '../../../common/utils/scheduling';
+import { AuditService } from '../../../core/audit.service';
+import { NotifyService } from '../../../core/notify.service';
+import { StorageService } from '../../../core/storage.service';
+import {
+  AppointmentEntity,
+  DocumentEntity,
+  OrderEntity,
+  OrderTestEntity,
+  ReportEntity,
+  ResultFileEntity,
+  SignatureEntity,
+  type DiagnosisForm,
+} from '../../../database/entities';
+import type { QuestionnaireResponseDto, SignatureInputDto } from '../dto/common.dto';
+import type { TestOutcomeDto } from '../dto/testing.dto';
+import { toOrderDto, type OrderDto } from '../order.mapper';
+import { assertTransition } from '../order-state';
+import { OrderStore } from './order-store.service';
+
+export const EMPTY_DIAGNOSIS: DiagnosisForm = {
+  medicalHistory: '',
+  cstOption: '',
+  cstImpression: '',
+  cstResult: '',
+  ctsibInterpretation: false,
+  ctsibResult: '',
+  tympInterpretation: false,
+  tympResult: '',
+  oaeInterpretation: false,
+  abrInterpretation: false,
+  abrResult: '',
+  ovempResult: '',
+  rightAmplitude: '',
+  leftAmplitude: '',
+  ecochgImpression: '',
+  recommendation: '',
+};
+
+const RESOLVED = ['performed', 'declined', 'skipped'];
+
+/** Technician workspace (LLD §5.4): session start, history, outcomes, result PDFs, submit. */
+@Injectable()
+export class TestingService {
+  constructor(
+    @InjectDataSource() private readonly ds: DataSource,
+    private readonly store: OrderStore,
+    private readonly audit: AuditService,
+    private readonly notify: NotifyService,
+    private readonly storage: StorageService,
+  ) {}
+
+  async start(user: AuthUser, id: string): Promise<OrderDto> {
+    return this.mutate(user, id, async (m, o) => {
+      assertTransition(o.status, 'test_in_progress');
+      if (o.status !== 'scheduled') throw conflict('ORDER_INVALID_STATE', 'Only a scheduled session can start.', { from: o.status });
+      await m.getRepository(AppointmentEntity).update(o.appointment!.id, { status: 'in_progress', startedAt: new Date() });
+      await this.store.touch(m, o, { status: 'test_in_progress' });
+      await this.audit.log(user, { category: 'testing', action: 'Session started', detail: 'Patient checked in. Session timer started.', entityId: o.id }, m);
+    });
+  }
+
+  async noShow(user: AuthUser, id: string): Promise<OrderDto> {
+    return this.mutate(user, id, async (m, o) => {
+      assertTransition(o.status, 'no_show');
+      if (o.appointment) await m.getRepository(AppointmentEntity).update(o.appointment.id, { status: 'no_show' });
+      await this.store.touch(m, o, { status: 'no_show' });
+      await this.store.pushHistory(m, o, 'no_show', user.name);
+      await this.audit.log(user, { category: 'testing', action: 'No show', detail: 'Patient did not attend. Operations will reschedule or cancel.', entityId: o.id }, m);
+      await this.notify.notify(m, ['operations', 'clinic'], 'Patient no-show', `${o.id}: reschedule or cancel.`, `order-${o.id}`, o.id);
+    });
+  }
+
+  /** Saves the medical history draft and (optionally) replaces its pad signatures. */
+  async saveMedicalHistory(user: AuthUser, id: string, response: QuestionnaireResponseDto, signatures?: SignatureInputDto[]): Promise<OrderDto> {
+    return this.mutate(user, id, async (m, o) => {
+      this.assertInSession(o);
+      const value: QuestionnaireResponse = {
+        questionSetId: response.questionSetId,
+        questionSetVersion: response.questionSetVersion,
+        answers: response.answers,
+        answeredBy: user.id,
+        answeredAt: new Date().toISOString(),
+      };
+      await this.store.touch(m, o, { medicalHistoryDraft: value, resultsMedicalHistory: value });
+      if (signatures) {
+        await m.getRepository(SignatureEntity).delete({ orderId: o.id, purpose: 'medical_history', locked: false });
+        for (const s of signatures) await this.store.addSignature(m, user, o.id, 'medical_history', s, value);
+      }
+      await this.audit.log(user, { category: 'testing', action: 'Medical history saved', detail: `${value.answers.filter((a) => a.value).length} answers, ${signatures?.length ?? 0} signature(s).`, entityId: o.id, sensitive: true }, m);
+    });
+  }
+
+  async saveTestingSignatures(user: AuthUser, id: string, signatures: SignatureInputDto[]): Promise<OrderDto> {
+    return this.mutate(user, id, async (m, o) => {
+      this.assertInSession(o);
+      await m.getRepository(SignatureEntity).delete({ orderId: o.id, purpose: 'testing_information', locked: false });
+      const content = { tests: o.tests.map((t) => ({ id: t.id, status: t.status })) };
+      for (const s of signatures) await this.store.addSignature(m, user, o.id, 'testing_information', s, content);
+      await this.audit.log(user, { category: 'signature', action: 'Testing information signed', detail: `${signatures.length} signature(s) captured.`, entityId: o.id, sensitive: true }, m);
+    });
+  }
+
+  async setOutcome(user: AuthUser, id: string, orderTestId: string, dto: TestOutcomeDto): Promise<OrderDto> {
+    return this.mutate(user, id, async (m, o) => {
+      this.assertInSession(o);
+      const t = o.tests.find((x) => x.id === orderTestId);
+      if (!t) throw notFound('Order test');
+      if (dto.status === 'declined' && !dto.declination) throw badRequest('VALIDATION_FAILED', 'A declined test needs a reason, explanation and the patient’s signature.');
+      const code = (await this.store.testCodes(m)).get(t.testId)?.code ?? t.testId;
+      await m.getRepository(SignatureEntity).delete({ orderId: o.id, orderTestId: t.id, purpose: 'declination', locked: false });
+      await m.getRepository(OrderTestEntity).update(t.id, {
+        status: dto.status,
+        notes: dto.notes ?? t.notes,
+        declineReason: dto.declination?.reason ?? null,
+        declineExplanation: dto.declination?.explanation ?? null,
+        resolvedAt: dto.status === 'pending' ? null : new Date(),
+      });
+      if (dto.declination) {
+        await this.store.addSignature(m, user, o.id, 'declination', dto.declination.signature, { testId: t.testId, reason: dto.declination.reason, explanation: dto.declination.explanation }, { orderTestId: t.id });
+      }
+      await this.store.touch(m, o);
+      const action = dto.status === 'declined' ? 'Test declined' : dto.status === 'pending' ? 'Test outcome reset' : dto.status === 'skipped' ? 'Test skipped' : 'Test performed';
+      await this.audit.log(user, { category: 'testing', action, detail: `${code}${dto.declination ? `: ${dto.declination.reason}` : ''}`, entityId: o.id }, m);
+      if (dto.declination) await this.audit.log(user, { category: 'signature', action: 'Declination signed', detail: `Patient signed the ${code} declination report.`, entityId: o.id, sensitive: true }, m);
+    });
+  }
+
+  /** PDF only (FR-13), for a test marked performed. */
+  async addResultFile(user: AuthUser, id: string, orderTestId: string, file: Express.Multer.File): Promise<OrderDto> {
+    const order = await this.store.load(this.ds.manager, user, id);
+    this.assertTechnicianOwns(user, order);
+    this.assertInSession(order);
+    const t = order.tests.find((x) => x.id === orderTestId);
+    if (!t) throw notFound('Order test');
+    if (t.status !== 'performed') throw conflict('TESTS_NOT_RESOLVED', 'Mark the test as performed before uploading its results.');
+    const stored = await this.storage.put(`orders/${order.id}/results`, file.originalname, file.buffer);
+    return this.mutate(user, id, async (m, o) => {
+      await m.getRepository(ResultFileEntity).insert({
+        id: newId('rf'),
+        orderTestId: t.id,
+        fileName: file.originalname.slice(0, 255),
+        sizeKb: stored.sizeKb,
+        contentType: 'application/pdf',
+        storageKey: stored.storageKey,
+        sha256: stored.sha256,
+        uploadedAt: new Date(),
+        uploadedBy: user.name,
+      });
+      await this.store.touch(m, o);
+      await this.audit.log(user, { category: 'testing', action: 'Result uploaded', detail: file.originalname, entityId: o.id }, m);
+    });
+  }
+
+  async removeResultFile(user: AuthUser, id: string, orderTestId: string, fileId: string): Promise<OrderDto> {
+    return this.mutate(user, id, async (m, o) => {
+      this.assertInSession(o);
+      const t = o.tests.find((x) => x.id === orderTestId);
+      const f = t?.resultFiles.find((x) => x.id === fileId);
+      if (!f) throw notFound('Result file');
+      await m.getRepository(ResultFileEntity).delete(f.id);
+      await this.store.touch(m, o);
+      await this.audit.log(user, { category: 'testing', action: 'Result removed', detail: f.fileName, entityId: o.id }, m);
+    });
+  }
+
+  /** FR-14: declined tests will not be rebooked. */
+  async skipUndone(user: AuthUser, id: string): Promise<OrderDto> {
+    return this.mutate(user, id, async (m, o) => {
+      for (const t of o.tests.filter((x) => x.status === 'declined')) await m.getRepository(OrderTestEntity).update(t.id, { status: 'skipped' });
+      await this.store.touch(m, o);
+      await this.audit.log(user, { category: 'testing', action: 'Undone tests skipped', detail: 'Declined tests will not be rebooked.', entityId: o.id }, m);
+    });
+  }
+
+  /** LLD 4.4.20: every test resolved, results for each performed test, signatures captured; locks the package. */
+  async submitResults(user: AuthUser, id: string, signatures?: SignatureInputDto[]): Promise<OrderDto> {
+    return this.mutate(user, id, async (m, o) => {
+      if (o.status !== 'test_in_progress') throw conflict('ORDER_INVALID_STATE', 'Start the session before submitting results.', { from: o.status });
+      const unresolved = o.tests.filter((t) => !RESOLVED.includes(t.status));
+      if (unresolved.length) throw conflict('TESTS_NOT_RESOLVED', 'Mark every test as performed or declined first.', { orderTestIds: unresolved.map((t) => t.id) });
+      const missingFiles = o.tests.filter((t) => t.status === 'performed' && !t.resultFiles.length);
+      if (missingFiles.length) throw conflict('TESTS_NOT_RESOLVED', 'Upload the result PDF for every performed test.', { orderTestIds: missingFiles.map((t) => t.id) });
+      const history = o.medicalHistoryDraft ?? o.resultsMedicalHistory;
+      if (!history) throw conflict('SIGNATURES_MISSING', 'Record the medical history before submitting.');
+
+      if (signatures?.length) {
+        await m.getRepository(SignatureEntity).delete({ orderId: o.id, purpose: 'testing_information', locked: false });
+        const content = { tests: o.tests.map((t) => ({ id: t.id, status: t.status })) };
+        for (const s of signatures) await this.store.addSignature(m, user, o.id, 'testing_information', s, content);
+      }
+      const testingSigs = await m.getRepository(SignatureEntity).find({ where: { orderId: o.id, purpose: 'testing_information' } });
+      const roles = new Set(testingSigs.map((s) => s.signerRole));
+      if (!roles.has('patient') || !roles.has('technician')) throw conflict('SIGNATURES_MISSING', 'The patient and the technician must both sign the testing information.');
+
+      // test_in_progress -> test_performed -> pending_result in one transaction.
+      assertTransition(o.status, 'test_performed');
+      assertTransition('test_performed', 'pending_result');
+      const now = new Date();
+      const due = addBusinessDays(todayISO(), HOLD_RULES.reportDueBusinessDays);
+      await m.getRepository(SignatureEntity).update({ orderId: o.id }, { locked: true });
+      if (o.appointment) await m.getRepository(AppointmentEntity).update(o.appointment.id, { status: 'completed' });
+      await this.store.pushHistory(m, o, 'done', user.name);
+      await this.store.touch(m, o, { status: 'pending_result', resultsSubmittedAt: now, resultsSubmittedBy: user.name, resultsMedicalHistory: history, reportDueDate: due });
+      if (!o.report) {
+        await m.getRepository(ReportEntity).insert({ id: newId('rp'), orderId: o.id, reportVersion: 1, form: { ...EMPTY_DIAGNOSIS }, attested: false, savedAt: null, finalizedAt: null, finalizedBy: null, signatureId: null });
+      }
+      const codes = await this.store.testCodes(m);
+      const docs: Partial<DocumentEntity>[] = [
+        { kind: 'testing_information', fileName: `Testing_information_${o.id}_v1.pdf`, sizeKb: 210, locked: true, version: 1 },
+        ...o.tests
+          .filter((t) => t.status === 'declined' || t.declineReason)
+          .map((t) => ({ kind: 'declination_report' as const, fileName: `Declination_${codes.get(t.testId)?.code ?? t.testId}_${o.id}_v1.pdf`, sizeKb: 96, locked: true, version: 1 })),
+        { kind: 'superbill', fileName: `Superbill_${o.id}.pdf`, sizeKb: 64, locked: false, version: null },
+      ];
+      for (const d of docs) {
+        await m.getRepository(DocumentEntity).insert({ id: newId('doc'), orderId: o.id, practiceId: null, uploadedAt: now, uploadedBy: d.kind === 'superbill' ? 'System' : user.name, storageKey: null, sha256: null, ...d } as DocumentEntity);
+      }
+      const performed = o.tests.filter((t) => t.status === 'performed').length;
+      await this.audit.log(user, { category: 'signature', action: 'Testing information signed', detail: 'Patient and technician signatures captured. Document v1 locked.', entityId: o.id, sensitive: true }, m);
+      await this.audit.log(user, { category: 'testing', action: 'Results submitted', detail: `${performed} of ${o.tests.length} tests performed.`, entityId: o.id }, m);
+      await this.notify.notify(m, ['doctor'], 'Results ready for diagnosis', `${o.id} results submitted. Due ${due}.`, `diagnosis-${o.id}`, o.id);
+      await this.notify.addTask(m, ['doctor'], `Diagnose ${o.id}`, due, o.id, 'diagnose');
+    });
+  }
+
+  private assertInSession(o: OrderEntity): void {
+    if (!['scheduled', 'test_in_progress'].includes(o.status)) {
+      throw conflict('ORDER_INVALID_STATE', 'Testing can only be recorded during a scheduled session.', { from: o.status });
+    }
+  }
+
+  /** Technicians only work on sessions assigned to them; staff with wider scope may help. */
+  private assertTechnicianOwns(user: AuthUser, o: OrderEntity): void {
+    if (user.isSuperAdmin || user.scope !== 'assigned') return;
+    if (o.appointment?.technicianId !== user.technicianId) throw forbidden('This session is assigned to another technician.');
+  }
+
+  private async mutate(user: AuthUser, id: string, fn: (m: EntityManager, o: OrderEntity) => Promise<void>): Promise<OrderDto> {
+    await this.ds.transaction(async (m) => {
+      const o = await this.store.load(m, user, id, { lock: true });
+      this.assertTechnicianOwns(user, o);
+      await fn(m, o);
+    });
+    return toOrderDto(await this.store.load(this.ds.manager, user, id));
+  }
+}
+

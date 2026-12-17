@@ -1,0 +1,13 @@
+import { Module } from '@nestjs/common';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { PermissionEntity, RoleEntity, RolePermissionEntity, UserEntity } from '../../database/entities';
+import { RbacController } from './rbac.controller';
+import { RbacService } from './rbac.service';
+
+@Module({
+  imports: [TypeOrmModule.forFeature([RoleEntity, PermissionEntity, RolePermissionEntity, UserEntity])],
+  controllers: [RbacController],
+  providers: [RbacService],
+  exports: [RbacService],
+})
+export class RbacModule {}

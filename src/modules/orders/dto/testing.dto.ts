@@ -1,0 +1,53 @@
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { Type } from 'class-transformer';
+import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsOptional, IsString, MaxLength, ValidateNested } from 'class-validator';
+import { QuestionnaireResponseDto, SignatureInputDto } from './common.dto';
+
+export class MedicalHistoryDto {
+  @ApiProperty({ type: QuestionnaireResponseDto }) @ValidateNested() @Type(() => QuestionnaireResponseDto) response!: QuestionnaireResponseDto;
+  @ApiPropertyOptional({ type: [SignatureInputDto] }) @IsOptional() @IsArray() @ArrayMaxSize(4) @ValidateNested({ each: true }) @Type(() => SignatureInputDto) signatures?: SignatureInputDto[];
+}
+
+export class SignaturesDto {
+  @ApiProperty({ type: [SignatureInputDto] }) @IsArray() @ArrayMaxSize(4) @ValidateNested({ each: true }) @Type(() => SignatureInputDto) signatures!: SignatureInputDto[];
+}
+
+export class DeclinationDto {
+  @ApiProperty() @IsString() @MaxLength(200) reason!: string;
+  @ApiProperty() @IsString() @MaxLength(2000) explanation!: string;
+  @ApiProperty({ type: SignatureInputDto, description: 'Patient signature on the declination report.' }) @ValidateNested() @Type(() => SignatureInputDto) signature!: SignatureInputDto;
+}
+
+export class TestOutcomeDto {
+  @ApiProperty({ enum: ['pending', 'performed', 'declined', 'skipped'] }) @IsIn(['pending', 'performed', 'declined', 'skipped']) status!: 'pending' | 'performed' | 'declined' | 'skipped';
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(4000) notes?: string;
+  @ApiPropertyOptional({ type: DeclinationDto }) @IsOptional() @ValidateNested() @Type(() => DeclinationDto) declination?: DeclinationDto;
+}
+
+export class DiagnosisFormDto {
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(8000) medicalHistory?: string;
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(300) cstOption?: string;
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(4000) cstImpression?: string;
+  @ApiPropertyOptional({ enum: ['normal', 'abnormal', ''] }) @IsOptional() @IsIn(['normal', 'abnormal', '']) cstResult?: string;
+  @ApiPropertyOptional() @IsOptional() @IsBoolean() ctsibInterpretation?: boolean;
+  @ApiPropertyOptional() @IsOptional() @IsIn(['normal', 'abnormal', '']) ctsibResult?: string;
+  @ApiPropertyOptional() @IsOptional() @IsBoolean() tympInterpretation?: boolean;
+  @ApiPropertyOptional() @IsOptional() @IsIn(['normal', 'abnormal', '']) tympResult?: string;
+  @ApiPropertyOptional() @IsOptional() @IsBoolean() oaeInterpretation?: boolean;
+  @ApiPropertyOptional() @IsOptional() @IsBoolean() abrInterpretation?: boolean;
+  @ApiPropertyOptional() @IsOptional() @IsIn(['normal', 'abnormal', '']) abrResult?: string;
+  @ApiPropertyOptional() @IsOptional() @IsIn(['normal', 'abnormal', '']) ovempResult?: string;
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(100) rightAmplitude?: string;
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(100) leftAmplitude?: string;
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(4000) ecochgImpression?: string;
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(8000) recommendation?: string;
+}
+
+export class FinalizeReportDto extends DiagnosisFormDto {
+  @ApiProperty({ description: 'Must be true: "I have read and confirmed".' }) @IsBoolean() attested!: boolean;
+  @ApiProperty({ type: SignatureInputDto }) @ValidateNested() @Type(() => SignatureInputDto) signature!: SignatureInputDto;
+}
+
+export class ResendDeliveryDto {
+  @ApiPropertyOptional({ description: 'New email address or fax number' }) @IsOptional() @IsString() @MaxLength(254) destination?: string;
+}

@@ -1,0 +1,138 @@
+import { Injectable } from '@nestjs/common';
+import { InjectDataSource } from '@nestjs/typeorm';
+import { DataSource } from 'typeorm';
+import type { SlotConfig } from '../../../contracts/domain';
+import type { AuthUser } from '../../../common/auth-user';
+import { badRequest, conflict, notFound } from '../../../common/errors';
+import { newId } from '../../../common/utils/ids';
+import { computeHold } from '../../../common/utils/scheduling';
+import { AuditService } from '../../../core/audit.service';
+import { NotifyService } from '../../../core/notify.service';
+import {
+  AppointmentEntity,
+  BookingHoldEntity,
+  DiagoneLocationEntity,
+  OrderEntity,
+  SlotConfigEntity,
+  TechnicianEntity,
+} from '../../../database/entities';
+import type { CreateSlotConfigDto } from '../dto/booking.dto';
+import { toOrderDto, type OrderDto } from '../order.mapper';
+import { assertTransition } from '../order-state';
+import { AvailabilityService } from './availability.service';
+import { OrderStore } from './order-store.service';
+
+@Injectable()
+export class BookingService {
+  constructor(
+    @InjectDataSource() private readonly ds: DataSource,
+    private readonly store: OrderStore,
+    private readonly availability: AvailabilityService,
+    private readonly audit: AuditService,
+    private readonly notify: NotifyService,
+  ) {}
+
+  /** Free, skilled technicians for an order's requested window (operator confirm screen). */
+  async eligibleForOrder(user: AuthUser, orderId: string, date?: string, windowId?: string) {
+    const order = await this.store.load(this.ds.manager, user, orderId);
+    const d = date ?? order.appointment?.date;
+    const w = windowId ?? order.appointment?.windowId;
+    if (!d || !w) throw badRequest('VALIDATION_FAILED', 'The order has no requested window; pass date and windowId.');
+    const testIds = order.tests.map((t) => t.testId);
+    const free = await this.availability.freeTechnicians(this.ds.manager, order.diagoneLocationId, testIds, d, w, order.id);
+    return { date: d, windowId: w, technicians: free.map((t) => ({ id: t.id, name: t.name, locationId: t.locationId, skills: t.skills })) };
+  }
+
+  /** LLD 4.4.7: confirm the hold and assign a technician. Requires verified insurance. */
+  async confirm(user: AuthUser, orderId: string, technicianId: string): Promise<OrderDto> {
+    await this.ds.transaction(async (m) => {
+      const order = await this.store.load(m, user, orderId, { lock: true });
+      const appt = order.appointment;
+      if (!appt) throw conflict('ORDER_INVALID_STATE', 'This order has no requested window.');
+      if (order.hold && ['released', 'expired'].includes(order.hold.status)) throw conflict('HOLD_EXPIRED', 'The hold was released. Move the order to a new window first.');
+      if (order.status !== 'insurance_verified') {
+        throw conflict('INSURANCE_NOT_VERIFIED', 'Verify insurance (or agree self-pay) for every test before confirming.', { from: order.status });
+      }
+      assertTransition(order.status, 'scheduled');
+      await this.availability.lockWindow(m, order.diagoneLocationId, appt.date, appt.windowId);
+      await this.assertTechnicianFree(m, order, technicianId, appt.date, appt.windowId);
+
+      await m.getRepository(AppointmentEntity).update(appt.id, { technicianId, status: 'scheduled' });
+      if (order.hold) await m.getRepository(BookingHoldEntity).update(order.hold.id, { status: 'confirmed' });
+      await this.store.touch(m, order, { status: 'scheduled' });
+      await this.store.pushHistory(m, order, 'confirmed', user.name);
+      await this.notify.completeTasks(m, order.id, { audience: 'operations' });
+      const tech = await m.getRepository(TechnicianEntity).findOneByOrFail({ id: technicianId });
+      await this.audit.log(user, { category: 'booking', action: 'Booking confirmed', detail: `Technician ${tech.name} assigned for ${appt.date} ${appt.windowId}.`, entityId: order.id }, m);
+      await this.notify.notify(m, ['clinic', 'doctor'], 'Booking confirmed', `${order.id} confirmed for ${appt.date}.`, `order-${order.id}`, order.id);
+      await this.notify.notify(m, ['technician'], 'New session assigned', `${order.id} on ${appt.date}.`, `order-${order.id}`, order.id);
+    });
+    return toOrderDto(await this.store.load(this.ds.manager, user, orderId));
+  }
+
+  /** Deadline decision "move to a later window", or a reschedule: new window, hold recalculated. */
+  async move(user: AuthUser, orderId: string, date: string, windowId: string): Promise<OrderDto> {
+    await this.ds.transaction(async (m) => {
+      const order = await this.store.load(m, user, orderId, { lock: true });
+      if (!['new', 'insurance_verified', 'scheduled', 'no_show'].includes(order.status)) {
+        throw conflict('ORDER_INVALID_STATE', 'Only open bookings can move to another window.', { from: order.status });
+      }
+      await this.availability.lockWindow(m, order.diagoneLocationId, date, windowId);
+      const cap = await this.availability.windowCapacity(m, order.diagoneLocationId, order.tests.map((t) => t.testId), date, windowId, order.id);
+      if (cap <= 0) throw conflict('SLOT_UNAVAILABLE', 'No technician is free in that window.', { date, windowId });
+
+      const allVerified = order.tests.every((t) => t.insuranceResult === 'covered' || t.insuranceResult === 'self_pay');
+      const nextStatus = allVerified ? 'insurance_verified' : 'new';
+      assertTransition(order.status, nextStatus);
+      await m.getRepository(AppointmentEntity).upsert(
+        { id: order.appointment?.id ?? newId('ap'), orderId: order.id, date, windowId, technicianId: null, status: 'requested', startedAt: null },
+        ['orderId'],
+      );
+      await m.getRepository(BookingHoldEntity).upsert({ id: order.hold?.id ?? newId('hd'), orderId: order.id, status: 'active', ...computeHold(date) }, ['orderId']);
+      await this.store.touch(m, order, { status: nextStatus, patientCallConfirmed: false });
+      await this.store.pushHistory(m, order, 'rescheduled', user.name, { date, windowId });
+      await this.audit.log(user, { category: 'booking', action: 'Moved to a later window', detail: `New window ${date} ${windowId}. Hold recalculated.`, entityId: order.id }, m);
+      await this.notify.notify(m, ['clinic', 'doctor'], 'Appointment moved', `${order.id} moved to ${date}.`, `order-${order.id}`, order.id);
+    });
+    return toOrderDto(await this.store.load(this.ds.manager, user, orderId));
+  }
+
+  /** Technician sessions (assigned appointments) for a location and date range. */
+  async calendar(locationId: string | undefined, from: string, to: string, technicianId?: string) {
+    const qb = this.ds
+      .getRepository(AppointmentEntity)
+      .createQueryBuilder('a')
+      .innerJoin(OrderEntity, 'o', 'o.id = a.orderId')
+      .select(['a.id AS id', 'a.order_id AS "orderId"', 'a.date AS date', 'a.window_id AS "windowId"', 'a.technician_id AS "technicianId"', 'a.status AS status', 'o.diagone_location_id AS "locationId"', 'o.patient_id AS "patientId"', 'o.status AS "orderStatus"'])
+      .where('a.date BETWEEN :from AND :to', { from, to })
+      .andWhere("o.status NOT IN ('draft', 'cancelled')");
+    if (locationId) qb.andWhere('o.diagone_location_id = :locationId', { locationId });
+    if (technicianId) qb.andWhere('a.technician_id = :technicianId', { technicianId });
+    return qb.orderBy('a.date').addOrderBy('a.window_id').getRawMany();
+  }
+
+  async listSlotConfigs(locationId?: string): Promise<SlotConfig[]> {
+    const rows = await this.ds.getRepository(SlotConfigEntity).find({ where: locationId ? { locationId } : {}, order: { createdAt: 'DESC' } });
+    return rows.map((c) => ({ id: c.id, locationId: c.locationId, occurrence: c.occurrence, startDate: c.startDate, endDate: c.endDate, windows: c.windows, createdAt: c.createdAt.toISOString() }));
+  }
+
+  async addSlotConfig(user: AuthUser, dto: CreateSlotConfigDto): Promise<SlotConfig> {
+    if (dto.endDate < dto.startDate) throw badRequest('VALIDATION_FAILED', 'endDate must be on or after startDate.');
+    if (!(await this.ds.getRepository(DiagoneLocationEntity).exists({ where: { id: dto.locationId } }))) throw notFound('Diagone location');
+    const row = { id: newId('sc'), ...dto, createdAt: new Date() };
+    await this.ds.transaction(async (m) => {
+      await m.getRepository(SlotConfigEntity).insert(row);
+      await this.audit.log(user, { category: 'booking', action: 'Open slots generated', detail: `${dto.occurrence} from ${dto.startDate} to ${dto.endDate}, ${dto.windows.length} slots a day.`, entityId: dto.locationId }, m);
+    });
+    return { ...row, createdAt: row.createdAt.toISOString() };
+  }
+
+  private async assertTechnicianFree(m: import('typeorm').EntityManager, order: OrderEntity, technicianId: string, date: string, windowId: string): Promise<void> {
+    const testIds = order.tests.map((t) => t.testId);
+    const free = await this.availability.freeTechnicians(m, order.diagoneLocationId, testIds, date, windowId, order.id);
+    if (!free.some((t) => t.id === technicianId)) {
+      throw conflict('TECHNICIAN_NOT_ELIGIBLE', 'That technician is busy, on leave, at another location or not skilled for every test.', { technicianId });
+    }
+  }
+}
+

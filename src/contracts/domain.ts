@@ -1,0 +1,617 @@
+/**
+ * Diagone domain types. These mirror the platform's data model: the order is the
+ * central record, and every booking, test outcome, signature, report and delivery
+ * hangs off it.
+ */
+
+export type ISODate = string; // "2026-12-18"
+export type ISODateTime = string; // "2026-12-15T09:30:00"
+export type Cents = number;
+
+/* ----------------------------------------------------------------------------
+ * Locations, practices, people
+ * ------------------------------------------------------------------------- */
+
+export interface GeoPoint {
+  lat: number;
+  lng: number;
+}
+
+export interface Address {
+  line1: string;
+  city: string;
+  state: string; // USPS two-letter code
+  zip: string;
+}
+
+export interface DiagoneLocation {
+  id: string;
+  name: string;
+  address: Address;
+  geo: GeoPoint;
+  phone: string;
+}
+
+export interface PracticeLocation {
+  id: string;
+  name: string;
+  address: Address;
+  geo: GeoPoint;
+}
+
+export interface PanelEntry {
+  testId: string;
+  /** Price the practice is invoiced for this test. */
+  price: Cents;
+  /** Shown in this practice's custom panel when ordering. */
+  inPanel: boolean;
+  /** Ticked by default on a new order. */
+  defaultSelected: boolean;
+}
+
+export interface PracticeContact {
+  id: string;
+  name: string;
+  email: string;
+  phone: string;
+  locationId: string;
+  role: "Practice Admin" | "Practice Staff";
+  title: string;
+  status: "active" | "inactive";
+  notify: NotificationPrefs;
+}
+
+export interface NotificationPrefs {
+  cancellations: boolean;
+  finalResults: boolean;
+  scheduling: boolean;
+  insurance: boolean;
+  dailySummary: boolean;
+}
+
+export interface WorkingHours {
+  start: string; // "08:00"
+  end: string; // "17:30"
+  days: string[]; // ["Mon", "Tue", ...]
+}
+
+export interface BundleRule {
+  id: string;
+  whenCpts: string[]; // e.g. ["92517", "92518"]
+  billAsCpt: string; // "92519"
+  name: string;
+  price: Cents;
+}
+
+export interface Practice {
+  id: string;
+  name: string;
+  specialty: string;
+  phone: string;
+  fax: string;
+  reportEmail: string;
+  website?: string;
+  ptan?: string;
+  taxId?: string;
+  billingAddress?: Address;
+  color: string;
+  transactionId?: string;
+  status: "onboarding" | "active" | "inactive";
+  billingType: "by_test" | "by_patient";
+  requiresTwoFactor: boolean;
+  workingHours: WorkingHours;
+  locations: PracticeLocation[];
+  customPanel: PanelEntry[];
+  bundles: BundleRule[];
+  contacts: PracticeContact[];
+  documents: OrderDocument[];
+}
+
+export interface ReferringProvider {
+  id: string;
+  practiceId: string;
+  name: string;
+  npi: string;
+  title: string;
+  email?: string;
+  phone?: string;
+  providerType?: string;
+}
+
+export interface Technician {
+  id: string;
+  name: string;
+  locationId: string;
+  /** Test ids this technician is skilled to perform. */
+  skills: string[];
+}
+
+export interface StaffUser {
+  id: string;
+  name: string;
+  title: string;
+  email: string;
+}
+
+/* ----------------------------------------------------------------------------
+ * Tests and questionnaires
+ * ------------------------------------------------------------------------- */
+
+export interface TestType {
+  id: string;
+  code: string; // short label, e.g. "VNG"
+  name: string;
+  cpt: string;
+  description: string;
+  /** Question the technician answers on the testing information form. */
+  testingPrompt: string;
+}
+
+export type QuestionType = "yes_no" | "single_choice" | "multi_choice" | "text";
+
+export interface Question {
+  id: string;
+  prompt: string;
+  type: QuestionType;
+  options?: string[];
+  /** For yes/no questions: ask for an explanation when the answer is "yes". */
+  explainWhenYes?: boolean;
+  explainPrompt?: string;
+  /** Only shown when another question has this answer. */
+  showIf?: { questionId: string; value: string };
+  required: boolean;
+}
+
+export interface QuestionSet {
+  id: string;
+  name: string;
+  version: number;
+  scope: "medical_history" | "test";
+  testId?: string;
+  questions: Question[];
+}
+
+export interface QuestionAnswer {
+  questionId: string;
+  value: string; // "yes" | "no" | option | options joined by "|" | free text
+  explanation?: string;
+}
+
+export interface QuestionnaireResponse {
+  questionSetId: string;
+  questionSetVersion: number;
+  answers: QuestionAnswer[];
+  answeredBy: string; // technician id
+  answeredAt: ISODateTime;
+}
+
+/* ----------------------------------------------------------------------------
+ * Patients
+ * ------------------------------------------------------------------------- */
+
+export interface InsurancePolicy {
+  payer: string;
+  memberId: string;
+  groupNumber: string;
+  subscriber: string;
+}
+
+export interface Patient {
+  id: string;
+  practiceId: string;
+  mrn: string;
+  firstName: string;
+  lastName: string;
+  dob: ISODate;
+  sex: "F" | "M" | "X";
+  phone: string;
+  email: string;
+  language: string;
+  address: Address;
+  insurance: InsurancePolicy | null;
+}
+
+/* ----------------------------------------------------------------------------
+ * Orders, scheduling, insurance
+ * ------------------------------------------------------------------------- */
+
+export type OrderSource = "portal" | "fax" | "email";
+
+export type OrderStatus =
+  | "draft"
+  | "received"
+  | "needs_information"
+  | "new"
+  | "insurance_verified"
+  | "scheduled"
+  | "no_show"
+  | "test_in_progress"
+  | "test_performed"
+  | "pending_result"
+  | "report_in_progress"
+  | "result_finalized"
+  | "delivered"
+  | "delivery_failed"
+  | "closed"
+  | "cancelled";
+
+export type OrderTestStatus = "pending" | "performed" | "declined" | "skipped";
+
+export type InsuranceResult = "checking" | "covered" | "self_pay" | "denied";
+
+export interface TestInsurance {
+  priorAuthRequired: boolean;
+  priorAuthNote: string;
+  result: InsuranceResult;
+  amountOwed: Cents;
+  verifiedBy?: string;
+  verifiedAt?: ISODateTime;
+}
+
+export interface Signature {
+  id: string;
+  signerName: string;
+  signerRole: "patient" | "technician" | "doctor";
+  /** PNG data URL of the drawn signature (or null for click-to-attest signatures). */
+  image: string | null;
+  signedAt: ISODateTime;
+  device: string;
+  contentHash: string;
+}
+
+export interface ResultFile {
+  id: string;
+  fileName: string;
+  sizeKb: number;
+  uploadedAt: ISODateTime;
+  uploadedBy: string;
+}
+
+export interface Declination {
+  reason: string;
+  explanation: string;
+  signature: Signature;
+}
+
+export interface OrderTest {
+  id: string;
+  testId: string;
+  status: OrderTestStatus;
+  notes: string;
+  insurance: TestInsurance;
+  declination?: Declination;
+  resultFiles: ResultFile[];
+}
+
+export interface TimeWindow {
+  id: string; // "w1".."w5"
+  start: string; // "08:00"
+  end: string; // "09:30"
+}
+
+export type HoldStatus = "active" | "confirmed" | "released" | "expired";
+
+export interface BookingHold {
+  status: HoldStatus;
+  placedAt: ISODateTime;
+  /** Operations aim to verify insurance by this time (1 business day after the request). */
+  verifyBy: ISODateTime;
+  /** 2 business days before the visit: operator decides self-pay, move or cancel. */
+  decisionDeadline: ISODateTime;
+  /** 1 business day before the visit: an unconfirmed hold is released. */
+  releaseAt: ISODateTime;
+}
+
+export type AppointmentStatus = "requested" | "scheduled" | "in_progress" | "completed" | "no_show" | "cancelled";
+
+export interface Appointment {
+  id: string;
+  date: ISODate;
+  windowId: string;
+  technicianId?: string;
+  status: AppointmentStatus;
+  startedAt?: ISODateTime;
+}
+
+export type DocumentKind =
+  | "demographics"
+  | "insurance_card"
+  | "hearing_test"
+  | "office_notes"
+  | "referral"
+  | "testing_information"
+  | "declination_report"
+  | "superbill"
+  | "final_report";
+
+export interface OrderDocument {
+  id: string;
+  kind: DocumentKind;
+  fileName: string;
+  sizeKb: number;
+  uploadedAt: ISODateTime;
+  uploadedBy: string;
+  locked?: boolean;
+  version?: number;
+}
+
+export interface Icd10Code {
+  code: string;
+  description: string;
+}
+
+export type DeliveryChannel = "email" | "fax";
+export type DeliveryStatus = "queued" | "sent" | "delivered" | "failed";
+
+export interface ReportDelivery {
+  id: string;
+  channel: DeliveryChannel;
+  destination: string;
+  status: DeliveryStatus;
+  attemptedAt: ISODateTime;
+  error?: string;
+}
+
+export type NormalAbnormal = "normal" | "abnormal" | "";
+
+/** Doctor's diagnosis form, field for field with the design. */
+export interface DiagnosisReport {
+  version: number;
+  medicalHistory: string;
+  cstOption: string;
+  cstImpression: string;
+  cstResult: NormalAbnormal;
+  ctsibInterpretation: boolean;
+  ctsibResult: NormalAbnormal;
+  tympInterpretation: boolean;
+  tympResult: NormalAbnormal;
+  oaeInterpretation: boolean;
+  abrInterpretation: boolean;
+  abrResult: NormalAbnormal;
+  ovempResult: NormalAbnormal;
+  rightAmplitude: string;
+  leftAmplitude: string;
+  ecochgImpression: string;
+  recommendation: string;
+  attested: boolean;
+  savedAt?: ISODateTime;
+  finalizedAt?: ISODateTime;
+  finalizedBy?: string;
+  signature?: Signature;
+  deliveries: ReportDelivery[];
+}
+
+export interface ResultsSubmission {
+  submittedAt: ISODateTime;
+  submittedBy: string;
+  testingInfoSignatures: Signature[];
+  medicalHistory: QuestionnaireResponse;
+  dueDate: ISODate;
+}
+
+export interface AppointmentRecord {
+  id: string;
+  date: ISODate;
+  windowId: string;
+  locationId: string;
+  assignedTests: number;
+  scheduledOn: ISODate;
+  status: "new" | "confirmed" | "rescheduled" | "done" | "cancelled" | "no_show";
+  editedAt: ISODateTime;
+  editor: string;
+}
+
+export interface OrderNote {
+  id: string;
+  kind: "operation" | "technician";
+  author: string;
+  text: string;
+  at: ISODateTime;
+}
+
+export interface Order {
+  id: string; // "DG-24117"
+  source: OrderSource;
+  status: OrderStatus;
+  practiceId: string;
+  practiceLocationId: string;
+  referringProviderId: string;
+  patientId: string;
+  createdBy: string;
+  createdAt: ISODateTime;
+  submittedAt?: ISODateTime;
+  diagoneLocationId: string;
+  tests: OrderTest[];
+  diagnosisCodes: Icd10Code[];
+  clinicalNote: string;
+  technicianNote: string;
+  appointment?: Appointment;
+  hold?: BookingHold;
+  insurancePaymentType: "insurance" | "self_pay";
+  patientCallConfirmed: boolean;
+  documents: OrderDocument[];
+  intakeItemId?: string;
+  appointmentHistory?: AppointmentRecord[];
+  notes?: OrderNote[];
+  insuranceProvider?: string;
+  testCode?: string;
+  medicalHistoryDraft?: QuestionnaireResponse;
+  historySignatures?: Signature[];
+  testingSignatures?: Signature[];
+  results?: ResultsSubmission;
+  report?: DiagnosisReport;
+  invoiceId?: string;
+  cancelReason?: string;
+  missingInfo?: string;
+}
+
+/* ----------------------------------------------------------------------------
+ * Intake, billing, activity, notifications
+ * ------------------------------------------------------------------------- */
+
+export type IntakeChannel = "fax" | "email";
+export type IntakeStatus = "new" | "in_review" | "needs_information" | "converted" | "deleted";
+
+export interface IntakeItem {
+  id: string;
+  channel: IntakeChannel;
+  from: string; // caller id / sender
+  matchedPracticeId?: string;
+  receivedAt: ISODateTime;
+  pages: number;
+  subject: string;
+  tag: "referral" | "insurance" | "records" | "other";
+  status: IntakeStatus;
+  extracted: {
+    patientName: string;
+    dob: ISODate;
+    tests: string[];
+    referringProvider: string;
+    diagnosis: string;
+  };
+  orderId?: string;
+}
+
+export type InvoiceStatus = "draft" | "issued" | "settled_offline" | "void";
+
+export interface InvoiceLine {
+  orderId: string;
+  patientLabel: string;
+  testId: string;
+  cpt: string;
+  serviceDate: ISODate;
+  amount: Cents;
+}
+
+export interface Invoice {
+  id: string;
+  practiceId: string;
+  periodStart: ISODate;
+  periodEnd: ISODate;
+  issuedAt?: ISODateTime;
+  status: InvoiceStatus;
+  lines: InvoiceLine[];
+  settledNote?: string;
+}
+
+export type AuditCategory = "order" | "booking" | "insurance" | "testing" | "signature" | "report" | "phi_access" | "intake" | "billing" | "session" | "admin";
+
+export interface AuditEvent {
+  id: string;
+  at: ISODateTime;
+  actorName: string;
+  actorRole: string;
+  category: AuditCategory;
+  action: string;
+  entityId?: string;
+  detail: string;
+  sensitive: boolean;
+}
+
+export interface AppNotification {
+  id: string;
+  audience: import("./rbac").RoleKey[];
+  title: string;
+  body: string;
+  at: ISODateTime;
+  read: boolean;
+  route?: string;
+}
+
+/* ----------------------------------------------------------------------------
+ * Users, groups, roles, training, messages, open slots
+ * ------------------------------------------------------------------------- */
+
+export type UserRole = "Admin" | "Operator" | "Technician" | "Doctor" | "Leader";
+
+export interface AppUser {
+  id: string;
+  firstName: string;
+  lastName: string;
+  email: string;
+  phone: string;
+  officePhone: string;
+  officeExt: string;
+  role: UserRole;
+  title: string;
+  groupIds: string[];
+  state: string;
+  city: string;
+  locationIds: string[];
+  primaryLocationId?: string;
+  status: "active" | "inactive";
+  technicianId?: string;
+  /** Portal role (see RoleDefinition) that drives permissions and data scope. */
+  roleKey?: import("./rbac").RoleKey;
+}
+
+export type PermissionType = "include" | "exclude" | "all";
+
+export interface GroupPermission {
+  category: "Region" | "State" | "Practice" | "Location";
+  type: PermissionType;
+  options: string[];
+}
+
+export interface UserGroup {
+  id: string;
+  name: string;
+  permissions: GroupPermission[];
+}
+
+export type CrudKey = "create" | "read" | "update" | "delete";
+export interface ModulePermission {
+  module: string;
+  enabled: boolean;
+  crud: Record<CrudKey, boolean>;
+  children?: ModulePermission[];
+}
+export type RoleMatrix = Record<string, ModulePermission[]>;
+
+export interface Course {
+  id: string;
+  name: string;
+  description: string;
+  contentFile: string;
+  cover: "lab" | "tablet" | "ear" | "balance" | "none";
+  audience: string[];
+  createdAt: ISODateTime;
+}
+
+export interface MessageItem {
+  id: string;
+  from: string;
+  body: string;
+  at: ISODateTime;
+  mine: boolean;
+}
+
+export interface MessageThread {
+  id: string;
+  subject: string;
+  counterpart: string;
+  counterpartKind: "practice" | "patient" | "team";
+  orderId?: string;
+  audience: import("./rbac").RoleKey[];
+  unread: boolean;
+  messages: MessageItem[];
+}
+
+export interface SlotConfig {
+  id: string;
+  locationId: string;
+  occurrence: "Weekly" | "Monthly" | "Daily";
+  startDate: ISODate;
+  endDate: ISODate;
+  windows: string[]; // ["w1".."w5"]
+  createdAt: ISODateTime;
+}
+
+export interface Task {
+  id: string;
+  audience: import("./rbac").RoleKey[];
+  title: string;
+  orderId?: string;
+  due: ISODate;
+  done: boolean;
+}

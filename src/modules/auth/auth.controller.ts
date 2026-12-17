@@ -1,0 +1,88 @@
+import { Body, Controller, Get, HttpCode, Param, Post, Req } from '@nestjs/common';
+import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
+import type { Request } from 'express';
+import type { AuthUser } from '../../common/auth-user';
+import { CurrentUser, Public, ResponseMessage } from '../../common/decorators';
+import { AuthService } from './auth.service';
+import { ChangePasswordDto, ForgotPasswordDto, LoginDto, RefreshDto, ResetPasswordDto } from './auth.dto';
+
+type Req_ = Request & { requestId?: string };
+const meta = (req: Req_) => ({ ip: req.ip, userAgent: req.header('user-agent'), requestId: req.requestId });
+
+@ApiTags('Auth')
+@Controller('auth')
+export class AuthController {
+  constructor(private readonly auth: AuthService) {}
+
+  @Public()
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @Post('login')
+  @HttpCode(200)
+  @ApiOperation({ summary: 'Sign in with email and password. Returns access + refresh tokens and the session profile (user, role, permissions).' })
+  login(@Body() dto: LoginDto, @Req() req: Req_) {
+    return this.auth.login(dto.email, dto.password, meta(req));
+  }
+
+  @Public()
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  @Post('refresh')
+  @HttpCode(200)
+  @ApiOperation({ summary: 'Rotate the refresh token and get a new access token. Reusing an old refresh token signs out that session family.' })
+  refresh(@Body() dto: RefreshDto, @Req() req: Req_) {
+    return this.auth.refresh(dto.refreshToken, meta(req));
+  }
+
+  @ApiBearerAuth()
+  @Post('logout')
+  @HttpCode(200)
+  @ResponseMessage('Signed out.')
+  async logout(@CurrentUser() user: AuthUser, @Body() dto: Partial<RefreshDto>) {
+    await this.auth.logout(user, dto?.refreshToken);
+    return null;
+  }
+
+  @ApiBearerAuth()
+  @Get('me')
+  @ApiOperation({ summary: 'Current user, role definition (permissions, scope, home) and persona for the role switcher.' })
+  me(@CurrentUser() user: AuthUser) {
+    return this.auth.profile(user);
+  }
+
+  @Public()
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @Post('forgot-password')
+  @HttpCode(200)
+  @ResponseMessage('If that email has an account, a reset link is on its way.')
+  async forgot(@Body() dto: ForgotPasswordDto) {
+    await this.auth.forgotPassword(dto.email);
+    return null;
+  }
+
+  @Public()
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @Post('reset-password')
+  @HttpCode(200)
+  @ResponseMessage('Password updated. Sign in with your new password.')
+  async reset(@Body() dto: ResetPasswordDto) {
+    await this.auth.resetPassword(dto.token, dto.newPassword);
+    return null;
+  }
+
+  @ApiBearerAuth()
+  @Post('change-password')
+  @HttpCode(200)
+  @ResponseMessage('Password changed.')
+  async change(@CurrentUser() user: AuthUser, @Body() dto: ChangePasswordDto) {
+    await this.auth.changePassword(user, dto.currentPassword, dto.newPassword);
+    return null;
+  }
+
+  @ApiBearerAuth()
+  @Post('impersonate/:userId')
+  @HttpCode(200)
+  @ApiOperation({ summary: 'Super Admin only: get a 30-minute token to act as another user. Every action is audited.' })
+  impersonate(@CurrentUser() user: AuthUser, @Param('userId') userId: string) {
+    return this.auth.impersonate(user, userId);
+  }
+}

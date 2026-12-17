@@ -1,0 +1,358 @@
+import 'reflect-metadata';
+import { INestApplication } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { Client } from 'pg';
+import request from 'supertest';
+import { AppModule } from '../src/app.module';
+import { configureApp } from '../src/app.setup';
+import { DEMO_PASSWORD, seed } from '../src/database/seed';
+
+const API = '/api/v1';
+
+/** Action endpoints answer 200, creates answer 201; both mean success. */
+function expectOk(r: { status: number; body: unknown }): void {
+  expect([200, 201], JSON.stringify(r.body)).toContain(r.status);
+}
+const PDF = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n');
+
+async function ensureDatabase(url: string): Promise<void> {
+  const u = new URL(url);
+  const name = u.pathname.slice(1);
+  u.pathname = '/postgres';
+  const c = new Client({ connectionString: u.toString() });
+  await c.connect();
+  try {
+    const r = await c.query('SELECT 1 FROM pg_database WHERE datname = $1', [name]);
+    if (!r.rowCount) await c.query(`CREATE DATABASE "${name.replace(/"/g, '')}"`);
+  } finally {
+    await c.end();
+  }
+}
+
+describe('Diagone API (e2e)', () => {
+  let app: INestApplication;
+  let http: ReturnType<typeof request>;
+  const tokens: Record<string, string> = {};
+
+  const login = async (email: string, password = DEMO_PASSWORD) =>
+    http.post(`${API}/auth/login`).send({ email, password });
+  const as = (who: string) => ({
+    get: (p: string) => http.get(`${API}${p}`).set('Authorization', `Bearer ${tokens[who]}`),
+    post: (p: string) => http.post(`${API}${p}`).set('Authorization', `Bearer ${tokens[who]}`),
+    put: (p: string) => http.put(`${API}${p}`).set('Authorization', `Bearer ${tokens[who]}`),
+    patch: (p: string) => http.patch(`${API}${p}`).set('Authorization', `Bearer ${tokens[who]}`),
+    delete: (p: string) => http.delete(`${API}${p}`).set('Authorization', `Bearer ${tokens[who]}`),
+  });
+
+  beforeAll(async () => {
+    await ensureDatabase(process.env.DATABASE_URL!);
+    await seed({ reset: true });
+    const mod = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    app = mod.createNestApplication({ logger: ['error'] });
+    configureApp(app);
+    await app.init();
+    http = request(app.getHttpServer());
+
+    const users: Record<string, string> = {
+      super: 'superadmin@diagone.example',
+      ops: 'priya.natarajan@diagone.example',
+      clinic: 'ana.torres@lakeside-ent.example',
+      doctor: 'maya.patel@diagone.example',
+      tech: 'jordan.lee@diagone.example',
+    };
+    for (const [k, email] of Object.entries(users)) {
+      const r = await login(email);
+      expect(r.status, `${k} login`).toBe(200);
+      tokens[k] = r.body.data.accessToken;
+    }
+  });
+
+  afterAll(async () => {
+    await app?.close();
+  });
+
+  describe('basics', () => {
+    it('health is public and wrapped', async () => {
+      const r = await http.get('/health');
+      expect(r.status).toBe(200);
+      expect(r.body).toMatchObject({ success: true, data: { status: 'ok' } });
+    });
+
+    it('rejects anonymous requests with the error envelope', async () => {
+      const r = await http.get(`${API}/orders`);
+      expect(r.status).toBe(401);
+      expect(r.body.success).toBe(false);
+      expect(r.body.error.code).toBeDefined();
+    });
+
+    it('returns 400 with field details on bad input', async () => {
+      const r = await http.post(`${API}/auth/login`).send({ email: 'not-an-email', password: 'x', extra: 1 });
+      expect(r.status).toBe(400);
+      expect(r.body.success).toBe(false);
+      expect(r.body.error.code).toBe('VALIDATION_FAILED');
+    });
+
+    it('rejects a wrong password', async () => {
+      const r = await login('ana.torres@lakeside-ent.example', 'wrong-password-1');
+      expect(r.status).toBe(401);
+    });
+  });
+
+  describe('auth', () => {
+    it('/auth/me returns the profile and permissions', async () => {
+      const r = await as('clinic').get('/auth/me');
+      expect(r.status).toBe(200);
+      expect(JSON.stringify(r.body.data)).toContain('ana.torres@lakeside-ent.example');
+    });
+
+    it('super admin holds every permission in the catalog', async () => {
+      const [me, perms] = await Promise.all([as('super').get('/auth/me'), as('super').get('/permissions')]);
+      const mine = new Set<string>(JSON.stringify(me.body.data).match(/"[a-z_]+:[a-z_]+"/g)?.map((s) => s.slice(1, -1)) ?? []);
+      for (const p of perms.body.data as { key: string }[]) expect(mine.has(p.key), p.key).toBe(true);
+    });
+
+    it('rotates refresh tokens and revokes the family on reuse', async () => {
+      const first = await login('maya.patel@diagone.example');
+      const rt1 = first.body.data.refreshToken;
+      const second = await http.post(`${API}/auth/refresh`).send({ refreshToken: rt1 });
+      expect(second.status).toBe(200);
+      const rt2 = second.body.data.refreshToken;
+      expect(rt2).not.toBe(rt1);
+      const reuse = await http.post(`${API}/auth/refresh`).send({ refreshToken: rt1 });
+      expect(reuse.status).toBe(401);
+      const afterReuse = await http.post(`${API}/auth/refresh`).send({ refreshToken: rt2 });
+      expect(afterReuse.status).toBe(401);
+    });
+  });
+
+  describe('dynamic roles and permissions', () => {
+    it('non super admins cannot manage roles', async () => {
+      const r = await as('clinic').post('/roles').send({ key: 'x_role', label: 'X role', scope: 'practice', permissions: [] });
+      expect(r.status).toBe(403);
+    });
+
+    it('super admin creates a permission, a role and a user who gets exactly that access', async () => {
+      const perm = await as('super').post('/permissions').send({ key: 'reports:export', module: 'Reports', label: 'Export reports' });
+      expect(perm.status).toBe(201);
+
+      const role = await as('super')
+        .post('/roles')
+        .send({ key: 'billing_clerk', label: 'Billing clerk', scope: 'all', home: 'billing', permissions: ['billing:manage', 'reports:export'] });
+      expect(role.status).toBe(201);
+      expect(role.body.data.permissions).toEqual(expect.arrayContaining(['billing:manage', 'reports:export']));
+
+      const roles = await as('super').get('/roles');
+      expect((roles.body.data as { key: string }[]).map((r) => r.key)).toContain('billing_clerk');
+
+      const user = await as('super')
+        .post('/users')
+        .send({ firstName: 'Bill', lastName: 'Clerk', email: 'bill.clerk@diagone.example', roleKey: 'billing_clerk' });
+      expect(user.status).toBe(201);
+      const userId = user.body.data.id;
+
+      const imp = await as('super').post(`/auth/impersonate/${userId}`);
+      expect(imp.status).toBe(200);
+      tokens.clerk = imp.body.data.accessToken;
+
+      expect((await as('clerk').get('/invoices')).status).toBe(200);
+      expect((await as('clerk').get('/orders')).status).toBe(403);
+
+      // Grant at runtime: the next request sees it without a new token.
+      const put = await as('super').put('/roles/billing_clerk/permissions').send({ permissions: ['billing:manage', 'reports:export', 'order:view_all'] });
+      expect(put.status).toBe(200);
+      expect((await as('clerk').get('/orders')).status).toBe(200);
+
+      const del = await as('super').delete('/roles/billing_clerk');
+      expect(del.status).toBe(409);
+      expect(del.body.error.code).toBe('IN_USE');
+    });
+
+    it('the super admin role cannot be edited or deleted', async () => {
+      expect((await as('super').patch('/roles/superadmin').send({ label: 'Root' })).status).toBe(403);
+      const del = await as('super').delete('/roles/superadmin');
+      expect(del.status).toBe(409);
+      expect(del.body.error.code).toBe('ROLE_PROTECTED');
+    });
+  });
+
+  describe('data scope and PHI', () => {
+    it('clinic users only see their own practice', async () => {
+      const list = await as('clinic').get('/orders?limit=100');
+      expect(list.status).toBe(200);
+      const practices = new Set((list.body.data as { practiceId: string }[]).map((o) => o.practiceId));
+      expect([...practices]).toEqual(['pr_lakeside']);
+      expect((await as('clinic').get('/orders/DG-24052')).status).toBe(404);
+    });
+
+    it('technicians only see their assigned sessions', async () => {
+      const list = await as('tech').get('/orders?limit=100');
+      expect(list.status).toBe(200);
+      for (const o of list.body.data as { appointment?: { technicianId?: string } }[]) expect(o.appointment?.technicianId).toBe('t_jordan');
+      expect((await as('tech').get('/orders/DG-24079')).status).toBe(404);
+    });
+
+    it('masks contact details for roles without phi:view_contact', async () => {
+      const r = await as('doctor').get('/patients/p_reyes');
+      expect(r.status).toBe(200);
+      expect(r.body.data.phone).toContain('•');
+      const full = await as('clinic').get('/patients/p_reyes');
+      expect(full.body.data.phone).not.toContain('•');
+    });
+  });
+
+  describe('order lifecycle', () => {
+    let orderId = '';
+    let date = '';
+    let windowId = '';
+
+    it('finds an open window', async () => {
+      const r = await as('clinic').get('/scheduling/availability?locationId=dl_austin_s&testIds=cal,aht&days=15');
+      expect(r.status).toBe(200);
+      const day = (r.body.data as { date: string; tooSoon: boolean; windows: { windowId: string; available: boolean }[] }[]).find(
+        (d) => !d.tooSoon && d.windows.some((w) => w.available),
+      );
+      expect(day).toBeDefined();
+      date = day!.date;
+      windowId = day!.windows.find((w) => w.available)!.windowId;
+    });
+
+    it('clinic creates and submits an order', async () => {
+      const r = await as('clinic')
+        .post('/orders')
+        .send({
+          practiceLocationId: 'pl_lakeside_austin',
+          referringProviderId: 'rp_patel',
+          patientId: 'p_reyes',
+          diagoneLocationId: 'dl_austin_s',
+          testIds: ['cal', 'aht'],
+          diagnosisCodes: [{ code: 'H81.11', description: 'Benign paroxysmal vertigo, right ear' }],
+          clinicalNote: 'Episodic vertigo.',
+          appointment: { date, windowId },
+          submit: true,
+        });
+      expectOk(r);
+      orderId = r.body.data.id;
+      expect(r.body.data.status).toBe('new');
+    });
+
+    it('operations verify insurance and confirm a technician', async () => {
+      const order = await as('ops').get(`/orders/${orderId}`);
+      const testIds = (order.body.data.tests as { id: string }[]).map((t) => t.id);
+      const ins = await as('ops')
+        .put(`/orders/${orderId}/insurance`)
+        .send({ provider: 'Aetna', paymentType: 'insurance', testCode: '92537', amountOwed: 5000, verifiedTestIds: testIds });
+      expect(ins.status, JSON.stringify(ins.body)).toBe(200);
+      expect(ins.body.data.status).toBe('insurance_verified');
+
+      const elig = await as('ops').get(`/orders/${orderId}/eligible-technicians`);
+      expect(elig.status).toBe(200);
+      const techs = elig.body.data.technicians as { id: string }[];
+      expect(techs.length).toBeGreaterThan(0);
+      const pick = techs.find((t) => t.id === 't_jordan') ?? techs[0];
+
+      const conf = await as('ops').post(`/orders/${orderId}/confirm`).send({ technicianId: pick.id });
+      expectOk(conf);
+      expect(conf.body.data.status).toBe('scheduled');
+
+      // Make sure the logged-in technician owns the session for the next steps.
+      if (pick.id !== 't_jordan') {
+        const u = await as('super').get('/users?limit=100');
+        const techUser = (u.body.data as { id: string; technicianId?: string; email: string }[]).find((x) => x.technicianId === pick.id)!;
+        tokens.tech = (await login(techUser.email)).body.data.accessToken;
+      }
+    });
+
+    it('the technician runs the session and submits results', async () => {
+      const start = await as('tech').post(`/orders/${orderId}/start`);
+      expectOk(start);
+      expect(start.body.data.status).toBe('test_in_progress');
+
+      const sigs = [
+        { signerName: 'Elena Reyes', signerRole: 'patient', image: null },
+        { signerName: 'Tech', signerRole: 'technician', image: null },
+      ];
+      const mh = await as('tech')
+        .put(`/orders/${orderId}/medical-history`)
+        .send({ response: { questionSetId: 'qs_medhist', questionSetVersion: 4, answers: [] }, signatures: sigs });
+      expect(mh.status, JSON.stringify(mh.body)).toBe(200);
+
+      for (const t of start.body.data.tests as { id: string }[]) {
+        const out = await as('tech').post(`/orders/${orderId}/tests/${t.id}/outcome`).send({ status: 'performed', notes: 'Done' });
+        expectOk(out);
+        const up = await as('tech')
+          .post(`/orders/${orderId}/tests/${t.id}/result-files`)
+          .attach('file', PDF, { filename: 'result.pdf', contentType: 'application/pdf' });
+        expectOk(up);
+      }
+
+      const ts = await as('tech').put(`/orders/${orderId}/testing-signatures`).send({ signatures: sigs });
+      expect(ts.status, JSON.stringify(ts.body)).toBe(200);
+
+      const sub = await as('tech').post(`/orders/${orderId}/submit-results`).send({});
+      expectOk(sub);
+      expect(['pending_result', 'report_in_progress']).toContain(sub.body.data.status);
+    });
+
+    it('rejects a fake PDF', async () => {
+      const r = await as('tech')
+        .post(`/orders/${orderId}/documents`)
+        .attach('file', Buffer.from('MZ not a pdf'), { filename: 'x.pdf', contentType: 'application/pdf' });
+      expect([400, 403, 415]).toContain(r.status);
+    });
+
+    it('the doctor drafts and finalizes the report', async () => {
+      const draft = await as('doctor').put(`/orders/${orderId}/report`).send({ medicalHistory: 'Vertigo', recommendation: 'Vestibular rehab' });
+      expect(draft.status, JSON.stringify(draft.body)).toBe(200);
+
+      const fin = await as('doctor')
+        .post(`/orders/${orderId}/report/finalize`)
+        .send({ attested: true, recommendation: 'Vestibular rehab', signature: { signerName: 'Dr. Maya Patel', signerRole: 'doctor', image: null } });
+      expectOk(fin);
+      expect(['delivered', 'result_finalized']).toContain(fin.body.data.status);
+
+      const locked = await as('doctor').put(`/orders/${orderId}/report`).send({ recommendation: 'Changed' });
+      expect(locked.status).toBe(409);
+    });
+
+    it('billing invoices the order and closes it', async () => {
+      const inv = await as('ops').post('/invoices').send({ practiceId: 'pr_lakeside', periodStart: date, periodEnd: date });
+      expectOk(inv);
+      const o = await as('ops').get(`/orders/${orderId}`);
+      expect(o.body.data.status).toBe('closed');
+    });
+  });
+
+  describe('intake', () => {
+    it('converts a fax into an order held for missing information', async () => {
+      const list = await as('ops').get('/intake?limit=50');
+      expect(list.status).toBe(200);
+      const item = (list.body.data as { id: string; status: string }[]).find((i) => !['converted', 'deleted'].includes(i.status));
+      expect(item).toBeDefined();
+      const r = await as('ops')
+        .post(`/intake/${item!.id}/convert`)
+        .send({
+          practiceId: 'pr_lakeside',
+          practiceLocationId: 'pl_lakeside_austin',
+          referringProviderId: 'rp_okafor',
+          patientId: 'p_bennett',
+          diagoneLocationId: 'dl_austin_s',
+          testIds: ['oae'],
+          missingInfo: 'Insurance card back side',
+        });
+      expectOk(r);
+      expect(JSON.stringify(r.body.data)).toContain('needs_information');
+    });
+  });
+
+  describe('audit', () => {
+    it('records PHI access', async () => {
+      const r = await as('ops').get('/audit?category=phi_access&limit=50');
+      expect(r.status).toBe(200);
+      expect((r.body.data as unknown[]).length).toBeGreaterThan(0);
+    });
+
+    it('clinic users cannot read the audit log', async () => {
+      expect((await as('clinic').get('/audit')).status).toBe(403);
+    });
+  });
+});
