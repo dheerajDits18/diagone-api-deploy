@@ -78,6 +78,11 @@ describe('Diagone API (e2e)', () => {
       expect(r.body).toMatchObject({ success: true, data: { status: 'ok' } });
     });
 
+    it('does not expose deferred training endpoints in the MVP', async () => {
+      const r = await as('super').get('/courses');
+      expect(r.status).toBe(404);
+    });
+
     it('rejects anonymous requests with the error envelope', async () => {
       const r = await http.get(`${API}/orders`);
       expect(r.status).toBe(401);

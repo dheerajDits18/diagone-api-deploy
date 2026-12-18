@@ -23,7 +23,6 @@ import { PatientsModule } from './modules/patients/patients.module';
 import { PracticesModule } from './modules/practices/practices.module';
 import { RbacModule } from './modules/rbac/rbac.module';
 import { ReferenceModule } from './modules/reference/reference.module';
-import { TrainingModule } from './modules/training/training.module';
 import { UsersModule } from './modules/users/users.module';
 
 @Module({
@@ -47,7 +46,6 @@ import { UsersModule } from './modules/users/users.module';
     OrdersModule,
     BillingModule,
     CommsModule,
-    TrainingModule,
     AuditModule,
     DashboardModule,
     HealthModule,
