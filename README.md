@@ -30,18 +30,6 @@ npm run start:dev                    # http://localhost:4000
 
 Production: `npm run build && npm run migration:run && npm run start:prod`. Seeding is refused when `NODE_ENV=production`.
 
-## Demo logins
-
-Every seeded user has the password `Diagone!2026` (override with `SEED_PASSWORD`).
-
-| Role | Email | Sees |
-| --- | --- | --- |
-| Super Admin | superadmin@diagone.example | Everything, can manage roles and permissions |
-| Diagone Operations | priya.natarajan@diagone.example | All practices |
-| Clinic (Lakeside ENT) | ana.torres@lakeside-ent.example | Lakeside ENT only |
-| Clinic (Hill Country) | dee@hillcountry-ear.example | Hill Country only |
-| Referring Doctor | maya.patel@diagone.example | Lakeside ENT, contact details masked |
-| Technician | jordan.lee@diagone.example | Only sessions assigned to Jordan |
 
 ## Response format
 
