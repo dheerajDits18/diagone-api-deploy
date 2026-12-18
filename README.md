@@ -94,8 +94,9 @@ Roles and permissions live in the database (`role`, `permission`, `role_permissi
 | Reference data | `GET reference` (tests, ICD-10, question sets, locations, technicians, settings), plus admin writes |
 | Billing | `GET/POST invoices`, `GET invoices/:id`, `PATCH invoices/:id/status`, `GET invoices/:id/export` (CSV), `GET orders/:id/superbill` |
 | Comms | notifications, tasks, message threads |
-| Training | `GET/POST courses`, `POST courses/:id/complete` |
 | Audit | `GET audit`, `GET orders/:id/activity` |
+
+Training endpoints are deferred from the MVP and are not registered by the API in this branch.
 
 The full, typed contract is in Swagger.
 
@@ -137,7 +138,7 @@ src/
   database/         entities, migrations, data source, seed + seed data
   modules/          auth, rbac, users, practices, patients, reference, orders
                     (orders, scheduling, testing, reports, intake), billing, comms,
-                    training, audit, dashboard, health
+                    audit, dashboard, health (training is deferred and not registered)
 test/               end-to-end tests
 ```
 
