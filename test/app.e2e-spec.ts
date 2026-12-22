@@ -653,14 +653,23 @@ describe('Diagone API (e2e)', () => {
       expect(r.status).toBe(403);
     });
 
-    it('the company owner creates a permission, a role and a user who gets exactly that access', async () => {
-      // Granted to the owner's own role: nobody can grant a permission they do not hold.
-      const perm = await as('owner').post('/permissions').send({ key: 'reports:export', module: 'Reports', label: 'Export reports', grantToRoles: ['company_owner'] });
-      expect(perm.status).toBe(201);
+    it('the company owner creates a role and a user who gets exactly that access (SA10, SA11, D3)', async () => {
+      // Permission keys are one platform catalog: only a Super Admin adds one.
+      const newKey = { key: 'reports:export', module: 'Reports', label: 'Export reports' };
+      expect((await as('owner').post('/permissions').send(newKey)).status).toBe(404);
+      expect((await as('super').post('/permissions').send(newKey)).status).toBe(201);
+      expect((await as('owner').patch('/permissions/reports:export').send({ label: 'Mine' })).status).toBe(404);
+      expect((await as('owner').delete('/permissions/reports:export')).status).toBe(404);
 
-      const role = await as('owner')
-        .post('/roles')
-        .send({ key: 'billing_clerk', label: 'Billing clerk', scope: 'all', home: 'billing', permissions: ['billing:manage', 'reports:export'] });
+      // Nobody grants a permission they do not hold.
+      const clerk = { key: 'billing_clerk', label: 'Billing clerk', scope: 'all', home: 'billing', permissions: ['billing:manage', 'reports:export'] };
+      const refused = await as('owner').post('/roles').send(clerk);
+      expect(refused.status).toBe(403);
+      // The Super Admin gives this company's owner role the new key.
+      const ownerRole = (await as('super').get('/admin/companies/co_default/roles/company_owner')).body.data;
+      expectOk(await as('super').put('/admin/companies/co_default/roles/company_owner/permissions').send({ permissions: [...ownerRole.permissions, 'reports:export'] }));
+
+      const role = await as('owner').post('/roles').send(clerk);
       expect(role.status).toBe(201);
       expect(role.body.data.permissions).toEqual(expect.arrayContaining(['billing:manage', 'reports:export']));
 
@@ -700,6 +709,43 @@ describe('Diagone API (e2e)', () => {
       expect((await as('nbOwner').get('/roles/billing_clerk')).status).toBe(404);
       const r = await as('nbOwner').post('/users').send({ firstName: 'Not', lastName: 'Allowed', email: 'not.allowed@northwind-balance.example', roleKey: 'billing_clerk' });
       expect(r.status).toBe(400);
+    });
+
+    it('the owner role keeps user:manage and role:manage and cannot be deleted (SA12)', async () => {
+      const own = (await as('owner').get('/roles/company_owner')).body.data.permissions as string[];
+      const without = (key: string) => ({ permissions: own.filter((k) => k !== key) });
+      expect((await as('owner').put('/roles/company_owner/permissions').send(without('role:manage'))).body.error.code).toBe('ROLE_PROTECTED');
+      expect((await as('super').put('/admin/companies/co_default/roles/company_owner/permissions').send(without('user:manage'))).body.error.code).toBe('ROLE_PROTECTED');
+      const template = (await as('super').get('/roles/company_owner')).body.data.permissions as string[];
+      expect((await as('super').put('/roles/company_owner/permissions').send({ permissions: template.filter((k) => k !== 'role:manage') })).status).toBe(409);
+      expect((await as('owner').delete('/roles/company_owner')).body.error.code).toBe('ROLE_PROTECTED');
+      expect((await as('super').delete('/admin/companies/co_default/roles/company_owner')).status).toBe(409);
+      expectOk(await as('owner').put('/roles/company_owner/permissions').send({ permissions: own }));
+    });
+
+    it('a Super Admin works on one company\'s roles; templates do not reach existing companies (SA10, D5)', async () => {
+      for (const who of ['ops', 'owner', 'nbOwner']) expect((await as(who).get('/admin/companies/co_second/roles')).status).toBe(404);
+      expect((await as('super').get('/admin/companies/co_missing/roles')).status).toBe(404);
+      const second = (await as('super').get('/admin/companies/co_second/roles')).body.data as { key: string; userCount: number; isSuperAdmin: boolean }[];
+      expect(second.map((r) => r.key)).toEqual(expect.arrayContaining(['company_owner', 'operations', 'clinic', 'technician']));
+      expect(second.some((r) => r.key === 'superadmin' || r.isSuperAdmin)).toBe(false);
+      expect(second.reduce((n, r) => n + r.userCount, 0)).toBe(Object.keys(SECOND_COMPANY_USERS).length);
+
+      const before = (await as('nbOwner').get('/roles/clinic')).body.data.label;
+      expectOk(await as('super').patch('/roles/clinic').send({ label: 'Clinic (template)' }));
+      expect((await as('super').get('/roles/clinic')).body.data.label).toBe('Clinic (template)');
+      expect((await as('nbOwner').get('/roles/clinic')).body.data.label).toBe(before);
+      expect((await as('owner').get('/roles/clinic')).body.data.label).toBe(before);
+      expectOk(await as('super').patch('/roles/clinic').send({ label: before }));
+
+      const made = await as('super').post('/admin/companies/co_second/roles').send({ key: 'front_desk', label: 'Front desk', scope: 'practice', permissions: ['order:create'] });
+      expect(made.status).toBe(201);
+      expect(made.body.data.isSuperAdmin).toBe(false);
+      expect((await as('nbOwner').get('/roles/front_desk')).status).toBe(200);
+      expect((await as('owner').get('/roles/front_desk')).status).toBe(404);
+      expect((await as('super').get('/roles/front_desk')).status).toBe(404);
+      expect((await as('super').patch('/admin/companies/co_default/roles/front_desk').send({ label: 'Front office' })).status).toBe(404);
+      expectOk(await as('super').delete('/admin/companies/co_second/roles/front_desk'));
     });
 
     it('the super admin role cannot be edited or deleted', async () => {

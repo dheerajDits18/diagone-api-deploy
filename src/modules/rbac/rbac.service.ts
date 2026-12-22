@@ -2,19 +2,25 @@ import { Injectable } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, IsNull, type EntityManager, type Repository } from 'typeorm';
 import type { PermissionDefinition, RoleDefinition } from '../../contracts/rbac';
-import type { AuthUser } from '../../common/auth-user';
+import { assertPlatformAdmin, type AuthUser } from '../../common/auth-user';
 import { badRequest, conflict, forbidden, notFound } from '../../common/errors';
 import { newId } from '../../common/utils/ids';
 import { AuditService } from '../../core/audit.service';
-import { PermissionEntity, RoleEntity, RolePermissionEntity, UserEntity } from '../../database/entities';
+import { CompanyEntity, PermissionEntity, RoleEntity, RolePermissionEntity, UserEntity } from '../../database/entities';
 import type { CreatePermissionDto, CreateRoleDto, UpdatePermissionDto, UpdateRoleDto } from './rbac.dto';
 import { toPermissionDefinition, toRoleDefinition } from './role-mapper';
 
 /**
- * The roles a caller works on: their own company's, or for a Super Admin (no company) the
- * templates, which new companies copy. The platform Super Admin role sits with the templates.
+ * Which set of roles a call works on: a company's (its id), or the templates (null), which new
+ * companies copy. The platform Super Admin role sits with the templates. `/roles` works on the
+ * caller's own set; a Super Admin reaches a company's set through /admin/companies/:id/roles.
  */
-const roleOwner = (actor: Pick<AuthUser, 'companyId'>) => actor.companyId ?? IsNull();
+export type RoleSet = string | null;
+const inSet = (set: RoleSet) => set ?? IsNull();
+
+/** The owner role keeps these, so a company can always manage its users and roles (SA12). */
+const OWNER_ROLE = 'company_owner';
+const OWNER_KEEPS = ['user:manage', 'role:manage'];
 
 /**
  * Roles and permissions are data. A Super Admin (or any role holding
@@ -37,29 +43,39 @@ export class RbacService {
     return rows.map(toPermissionDefinition);
   }
 
-  async listRoles(actor: AuthUser): Promise<(RoleDefinition & { userCount: number })[]> {
-    const [rows, keys, counts] = await Promise.all([
-      this.roles.find({ where: { companyId: roleOwner(actor) }, relations: { permissions: true }, order: { builtIn: 'DESC', createdAt: 'ASC' } }),
+  /** A company's roles exist only for a company that exists: anything else is not found. */
+  async companySet(companyId: string): Promise<RoleSet> {
+    if (!(await this.ds.getRepository(CompanyEntity).exists({ where: { id: companyId } }))) throw notFound('Company');
+    return companyId;
+  }
+
+  async listRoles(set: RoleSet): Promise<(RoleDefinition & { userCount: number })[]> {
+    const counts = this.users.createQueryBuilder('u').select('u.roleId', 'roleId').addSelect('COUNT(*)::int', 'n');
+    if (set) counts.where('u.companyId = :set', { set });
+    else counts.where('u.companyId IS NULL');
+    const [rows, keys, n] = await Promise.all([
+      this.roles.find({ where: { companyId: inSet(set) }, relations: { permissions: true }, order: { builtIn: 'DESC', createdAt: 'ASC' } }),
       this.allPermissionKeys(),
-      this.users.createQueryBuilder('u').select('u.roleId', 'roleId').addSelect('COUNT(*)::int', 'n').groupBy('u.roleId').getRawMany<{ roleId: string; n: number }>(),
+      counts.groupBy('u.roleId').getRawMany<{ roleId: string; n: number }>(),
     ]);
-    const byRole = new Map(counts.map((c) => [c.roleId, c.n]));
+    const byRole = new Map(n.map((c) => [c.roleId, c.n]));
     return rows.map((r) => ({ ...toRoleDefinition(r, keys), userCount: byRole.get(r.id) ?? 0 }));
   }
 
-  async getRole(actor: AuthUser, key: string): Promise<RoleDefinition> {
-    return toRoleDefinition(await this.findRole(actor, key), await this.allPermissionKeys());
+  async getRole(set: RoleSet, key: string): Promise<RoleDefinition> {
+    return toRoleDefinition(await this.findRole(set, key), await this.allPermissionKeys());
   }
 
-  async createRole(actor: AuthUser, dto: CreateRoleDto): Promise<RoleDefinition> {
-    if (await this.roles.exists({ where: { key: dto.key, companyId: roleOwner(actor) } })) throw conflict('CONFLICT_UNIQUE', `A role with key "${dto.key}" already exists.`);
+  /** A new role is never a Super Admin role, whichever set it joins (SA11). */
+  async createRole(actor: AuthUser, set: RoleSet, dto: CreateRoleDto): Promise<RoleDefinition> {
+    if (await this.roles.exists({ where: { key: dto.key, companyId: inSet(set) } })) throw conflict('CONFLICT_UNIQUE', `A role with key "${dto.key}" already exists.`);
     await this.ds.transaction(async (m) => {
       await this.assertPermissionsExist(m, dto.permissions);
       this.assertCanGrant(actor, dto.permissions);
       const id = newId('role');
       await m.getRepository(RoleEntity).insert({
         id,
-        companyId: actor.companyId,
+        companyId: set,
         key: dto.key,
         label: dto.label,
         shortLabel: dto.shortLabel ?? dto.label,
@@ -72,11 +88,11 @@ export class RbacService {
       await this.replacePermissions(m, id, dto.permissions);
       await this.audit.log(actor, { category: 'admin', action: 'Role created', detail: `${dto.label} (${dto.key}), scope ${dto.scope}, ${dto.permissions.length} permission(s).`, entityId: id }, m);
     });
-    return this.getRole(actor, dto.key);
+    return this.getRole(set, dto.key);
   }
 
-  async updateRole(actor: AuthUser, key: string, dto: UpdateRoleDto): Promise<RoleDefinition> {
-    const role = await this.findRole(actor, key);
+  async updateRole(actor: AuthUser, set: RoleSet, key: string, dto: UpdateRoleDto): Promise<RoleDefinition> {
+    const role = await this.findRole(set, key);
     if (role.isSuperAdmin) throw forbidden('The Super Admin role cannot be changed.');
     await this.ds.transaction(async (m) => {
       const patch: Partial<RoleEntity> = {};
@@ -86,19 +102,20 @@ export class RbacService {
         await this.assertPermissionsExist(m, dto.permissions);
         this.assertCanGrant(actor, dto.permissions);
         this.assertNotLockingOut(actor, role, dto.permissions);
+        this.assertOwnerKeeps(role, dto.permissions);
         await this.replacePermissions(m, role.id, dto.permissions);
       }
       await this.audit.log(actor, { category: 'admin', action: 'Role updated', detail: `${role.label} (${role.key})${dto.permissions ? `: ${dto.permissions.length} permission(s)` : ''}.`, entityId: role.id }, m);
     });
-    return this.getRole(actor, key);
+    return this.getRole(set, key);
   }
 
-  async setRolePermissions(actor: AuthUser, key: string, permissions: string[]): Promise<RoleDefinition> {
-    return this.updateRole(actor, key, { permissions });
+  async setRolePermissions(actor: AuthUser, set: RoleSet, key: string, permissions: string[]): Promise<RoleDefinition> {
+    return this.updateRole(actor, set, key, { permissions });
   }
 
-  async deleteRole(actor: AuthUser, key: string): Promise<void> {
-    const role = await this.findRole(actor, key);
+  async deleteRole(actor: AuthUser, set: RoleSet, key: string): Promise<void> {
+    const role = await this.findRole(set, key);
     if (role.builtIn || role.isSuperAdmin) throw conflict('ROLE_PROTECTED', 'Built-in roles cannot be deleted.');
     const inUse = await this.users.count({ where: { roleId: role.id } });
     if (inUse > 0) throw conflict('IN_USE', `${inUse} user(s) still have this role. Move them to another role first.`, { userCount: inUse });
@@ -108,12 +125,14 @@ export class RbacService {
     });
   }
 
+  /** Permission keys are one platform catalog: Super Admins only (D3). grantToRoles names templates. */
   async createPermission(actor: AuthUser, dto: CreatePermissionDto): Promise<PermissionDefinition> {
+    assertPlatformAdmin(actor);
     if (await this.perms.exists({ where: { key: dto.key } })) throw conflict('CONFLICT_UNIQUE', `Permission "${dto.key}" already exists.`);
     await this.ds.transaction(async (m) => {
       await m.getRepository(PermissionEntity).insert({ key: dto.key, module: dto.module, label: dto.label, description: dto.description ?? '', builtIn: false });
       if (dto.grantToRoles?.length) {
-        const roles = await m.getRepository(RoleEntity).find({ where: { key: In(dto.grantToRoles), companyId: roleOwner(actor) } });
+        const roles = await m.getRepository(RoleEntity).find({ where: { key: In(dto.grantToRoles), companyId: IsNull() } });
         if (roles.length !== dto.grantToRoles.length) throw badRequest('VALIDATION_FAILED', 'One or more roles in grantToRoles do not exist.');
         const grantable = roles.filter((r) => !r.isSuperAdmin);
         if (grantable.length) await m.getRepository(RolePermissionEntity).insert(grantable.map((r) => ({ roleId: r.id, permissionKey: dto.key })));
@@ -124,6 +143,7 @@ export class RbacService {
   }
 
   async updatePermission(actor: AuthUser, key: string, dto: UpdatePermissionDto): Promise<PermissionDefinition> {
+    assertPlatformAdmin(actor);
     const p = await this.perms.findOne({ where: { key } });
     if (!p) throw notFound('Permission');
     await this.perms.update(key, { ...(dto.module ? { module: dto.module } : {}), ...(dto.label ? { label: dto.label } : {}), ...(dto.description !== undefined ? { description: dto.description } : {}) });
@@ -132,6 +152,7 @@ export class RbacService {
   }
 
   async deletePermission(actor: AuthUser, key: string): Promise<void> {
+    assertPlatformAdmin(actor);
     const p = await this.perms.findOne({ where: { key } });
     if (!p) throw notFound('Permission');
     if (p.builtIn) throw conflict('PERMISSION_PROTECTED', 'Built-in permissions are enforced by the API and cannot be deleted.');
@@ -141,8 +162,8 @@ export class RbacService {
     });
   }
 
-  private async findRole(actor: AuthUser, key: string): Promise<RoleEntity> {
-    const role = await this.roles.findOne({ where: { key, companyId: roleOwner(actor) }, relations: { permissions: true } });
+  private async findRole(set: RoleSet, key: string): Promise<RoleEntity> {
+    const role = await this.roles.findOne({ where: { key, companyId: inSet(set) }, relations: { permissions: true } });
     if (!role) throw notFound('Role');
     return role;
   }
@@ -173,6 +194,13 @@ export class RbacService {
     if (!actor.isSuperAdmin && actor.roleId === role.id && !keys.includes('role:manage')) {
       throw conflict('ROLE_PROTECTED', 'You cannot remove role:manage from your own role.');
     }
+  }
+
+  /** Nobody, a Super Admin included, takes user:manage or role:manage out of an owner role or its template. */
+  private assertOwnerKeeps(role: RoleEntity, keys: string[]): void {
+    if (role.key !== OWNER_ROLE) return;
+    const lost = OWNER_KEEPS.filter((k) => !keys.includes(k));
+    if (lost.length) throw conflict('ROLE_PROTECTED', `The owner role always keeps ${OWNER_KEEPS.join(' and ')}. Missing: ${lost.join(', ')}.`);
   }
 
   private async replacePermissions(m: EntityManager, roleId: string, keys: string[]): Promise<void> {
