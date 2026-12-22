@@ -4,7 +4,7 @@ import { JwtService } from '@nestjs/jwt';
 import { InjectRepository } from '@nestjs/typeorm';
 import * as bcrypt from 'bcryptjs';
 import { createHash, randomBytes } from 'node:crypto';
-import { IsNull, Not, type EntityManager, type Repository } from 'typeorm';
+import { IsNull, MoreThan, type EntityManager, type Repository } from 'typeorm';
 import type { RoleDefinition } from '../../contracts/rbac';
 import type { AuthUser } from '../../common/auth-user';
 import { AppException, forbidden, notFound } from '../../common/errors';
@@ -250,6 +250,15 @@ export class AuthService implements OnModuleInit {
     throw sessionExpired();
   }
 
+  /**
+   * Whether a session (refresh-token family) still has a live refresh token. Access tokens of a
+   * session that was signed out, ended for theft or ended by an account change stop working at
+   * once (R5). Rotation revokes and issues in one transaction, so a live session never looks ended.
+   */
+  async sessionIsLive(userId: string, familyId: string): Promise<boolean> {
+    return this.refreshTokens.exists({ where: { userId, familyId, revokedAt: IsNull(), expiresAt: MoreThan(new Date()) } });
+  }
+
   /** Signs out one session: the refresh token's family, else the access token's. Other devices stay signed in. */
   async logout(user: AuthUser, refreshToken?: string): Promise<void> {
     let familyId = user.sessionId;
@@ -342,14 +351,15 @@ export class AuthService implements OnModuleInit {
       // password changed while bcrypt ran (a reset, say), the current password is no longer it.
       const locked = await lockUser(m, user.id);
       if (!locked || locked.passwordHash !== row.passwordHash) throw new AppException('INVALID_CREDENTIALS', 'Current password is incorrect.', HttpStatus.BAD_REQUEST);
-      // Whole second, so tokens issued for this session below are not older than the change.
-      await m.getRepository(UserEntity).update(user.id, { passwordHash, passwordChangedAt: new Date(Math.floor(Date.now() / 1000) * 1000) });
+      // Access tokens carry their issue time in milliseconds (`ims`), so no rounding is needed (R7).
+      await m.getRepository(UserEntity).update(user.id, { passwordHash, passwordChangedAt: new Date() });
+      // Every refresh token ends, this session's too, without a successor: an old token presented
+      // later is a plain sign-out (UNAUTHENTICATED), not theft (R6). This session then continues
+      // with the new tokens issued below in the same family.
+      await repo.update({ userId: user.id, revokedAt: IsNull() }, { revokedAt: new Date() });
       const keep = user.sessionId && !user.impersonatorId ? user.sessionId : undefined;
-      await repo.update({ userId: user.id, revokedAt: IsNull(), ...(keep ? { familyId: Not(keep) } : {}) }, { revokedAt: new Date() });
       if (!keep) return null;
-      const issued = await this.issueTokens(m, user.id, row.role.key, keep, meta);
-      await repo.update({ userId: user.id, familyId: keep, revokedAt: IsNull(), id: Not(issued.rowId) }, { revokedAt: new Date(), replacedBy: issued.rowId });
-      return issued.tokens;
+      return (await this.issueTokens(m, user.id, row.role.key, keep, meta)).tokens;
     });
     await this.audit.log(user, { category: 'session', action: 'Password changed', detail: 'Password changed; other sessions signed out.' });
     return tokens;
@@ -362,7 +372,7 @@ export class AuthService implements OnModuleInit {
     const target = await this.loadAuthUser(userId);
     if (!target) throw notFound('User');
     if (target.isSuperAdmin) throw forbidden('A Super Admin cannot be impersonated.');
-    const payload: AccessTokenPayload = { sub: target.id, role: target.roleKey, imp: admin.id, typ: 'access' };
+    const payload: AccessTokenPayload = { sub: target.id, role: target.roleKey, imp: admin.id, typ: 'access', ims: Date.now() };
     const accessToken = await this.jwt.signAsync(payload, { expiresIn: IMPERSONATION_TTL_SECONDS });
     await this.audit.log(admin, { category: 'admin', action: 'Impersonation started', detail: `Acting as ${target.name} (${target.roleLabel}).`, entityId: target.id, sensitive: true });
     return {
@@ -418,7 +428,7 @@ export class AuthService implements OnModuleInit {
     meta: { ip?: string; userAgent?: string },
   ): Promise<{ tokens: TokenPair; rowId: string }> {
     const ttl = this.config.get('JWT_ACCESS_TTL_SECONDS', { infer: true });
-    const payload: AccessTokenPayload = { sub: userId, role: roleKey, sid: familyId, typ: 'access' };
+    const payload: AccessTokenPayload = { sub: userId, role: roleKey, sid: familyId, typ: 'access', ims: Date.now() };
     const accessToken = await this.jwt.signAsync(payload, { expiresIn: ttl });
     const refreshToken = randomBytes(48).toString('base64url');
     const refreshExpires = new Date(Date.now() + this.config.get('REFRESH_TTL_HOURS', { infer: true }) * 3_600_000);
