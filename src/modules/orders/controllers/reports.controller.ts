@@ -21,7 +21,7 @@ export class ReportsController {
   @Post('finalize')
   @RequirePermissions('report:diagnose')
   @HttpCode(200)
-  @ResponseMessage('Report finalized and sent to the practice.')
+  @ResponseMessage('Report finalized and saved as a PDF.')
   @ApiOperation({ summary: 'Attest ("I have read and confirmed"), e-sign and finalize; queues email and fax delivery.' })
   finalize(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: FinalizeReportDto) {
     return this.reports.finalize(user, id, dto);
