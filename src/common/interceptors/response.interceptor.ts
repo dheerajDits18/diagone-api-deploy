@@ -44,6 +44,21 @@ export function hideTechniciansFromPractice(value: unknown): unknown {
   return out;
 }
 
+/**
+ * A4 / B8: a draft diagnosis is visible only to people who can diagnose. Everyone else gets the order
+ * without `report` until the report is finalized.
+ */
+export function hideDraftReport(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(hideDraftReport);
+  if (!isObject(value)) return value;
+  const out: Json = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (k === 'report' && isObject(v) && 'attested' in v && !v.finalizedAt) continue;
+    out[k] = hideDraftReport(v);
+  }
+  return out;
+}
+
 /** Wraps every successful response as { success: true, data, message?, meta? }. */
 @Injectable()
 export class ResponseInterceptor implements NestInterceptor {
@@ -52,15 +67,22 @@ export class ResponseInterceptor implements NestInterceptor {
   intercept(context: ExecutionContext, next: CallHandler): Observable<ApiEnvelope<unknown>> {
     const user = context.switchToHttp().getRequest<{ user?: AuthUser }>().user;
     const practiceUser = !!user?.practiceId;
+    const mayDiagnose = !!user?.permissions?.has('report:diagnose');
+    const redact = (data: unknown) => {
+      let out = data;
+      if (practiceUser) out = hideTechniciansFromPractice(out);
+      if (user && !mayDiagnose) out = hideDraftReport(out);
+      return out;
+    };
     const message = this.reflector.get<string | undefined>(RESPONSE_MESSAGE, context.getHandler());
     return next.handle().pipe(
       map((body: unknown) => {
         // A file download is the file itself, not JSON (B2).
         if (body instanceof StreamableFile) return body as unknown as ApiEnvelope<unknown>;
         if (body instanceof Paged) {
-          return { success: true as const, data: practiceUser ? (hideTechniciansFromPractice(body.items) as unknown[]) : body.items, meta: { total: body.total, limit: body.limit, offset: body.offset }, ...(message ? { message } : {}) };
+          return { success: true as const, data: redact(body.items) as unknown[], meta: { total: body.total, limit: body.limit, offset: body.offset }, ...(message ? { message } : {}) };
         }
-        return { success: true as const, data: practiceUser ? hideTechniciansFromPractice(body ?? null) : (body ?? null), ...(message ? { message } : {}) };
+        return { success: true as const, data: redact(body ?? null), ...(message ? { message } : {}) };
       }),
     );
   }

@@ -1036,25 +1036,76 @@ describe('Diagone API (e2e)', () => {
       expect([400, 403, 415]).toContain(r.status);
     });
 
-    it('the doctor drafts and finalizes the report', async () => {
-      const draft = await as('doctor').put(`/orders/${orderId}/report`).send({ medicalHistory: 'Vertigo', recommendation: 'Vestibular rehab' });
+    it('the doctor drafts, finalizes and signs a real PDF report (P1-P8, B3, B8, B10)', async () => {
+      const bin = (res: { on: (e: string, f: (c?: Buffer) => void) => void }, cb: (e: Error | null, b: Buffer) => void) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c) => chunks.push(c!));
+        res.on('end', () => cb(null, Buffer.concat(chunks)));
+      };
+      const outsider = await login('ebrandt@hillcountry-ear.example', 'Changed-Password-42');
+      const outsiderGet = (p: string) => http.get(`${API}${p}`).set('Authorization', `Bearer ${outsider.body.data.accessToken}`).buffer(true).parse(bin as never);
+
+      // P8: the doctor opens every result file before signing.
+      const before = await as('doctor').get(`/orders/${orderId}`);
+      const withFile = (before.body.data.tests as { id: string; resultFiles: { id: string }[] }[]).find((t) => t.resultFiles.length)!;
+      const rf = await as('doctor').get(`/orders/${orderId}/tests/${withFile.id}/result-files/${withFile.resultFiles[0].id}/download`).buffer(true).parse(bin as never);
+      expect(rf.status).toBe(200);
+      expect((rf.body as Buffer).subarray(0, 5).toString()).toBe('%PDF-');
+
+      // A4 / B8: a draft diagnosis is visible to the doctor only.
+      const draft = await as('doctor').put(`/orders/${orderId}/report`).send({ medicalHistory: 'Vertigo for two weeks', recommendation: 'Vestibular rehab', cstResult: 'abnormal', ctsibInterpretation: true });
       expect(draft.status, JSON.stringify(draft.body)).toBe(200);
+      expect(draft.body.data.report.medicalHistory).toBe('Vertigo for two weeks');
+      for (const who of ['clinic', 'tech', 'ops']) expect((await as(who).get(`/orders/${orderId}`)).body.data.report).toBeUndefined();
 
-      const fin = await as('doctor')
-        .post(`/orders/${orderId}/report/finalize`)
-        .send({ attested: true, recommendation: 'Vestibular rehab', signature: { signerName: 'Dr. Maya Patel', signerRole: 'doctor', image: null } });
+      // P1: refused without the tick, and with a required field empty (CTSIB result is needed once interpretation is on).
+      const sign = { signerName: 'Someone Else', signerRole: 'doctor', image: null };
+      const noTick = await as('doctor').post(`/orders/${orderId}/report/finalize`).send({ attested: false, signature: sign });
+      expect(noTick.status).toBe(400);
+      const noField = await as('doctor').post(`/orders/${orderId}/report/finalize`).send({ attested: true, signature: sign });
+      expect(noField.status).toBe(400);
+      expect(noField.body.error.details.fields).toEqual(['ctsibResult']);
+      expect((await as('doctor').get(`/orders/${orderId}`)).body.data.status).toBe('report_in_progress');
+
+      // Only the doctor can finalize.
+      expect((await as('clinic').post(`/orders/${orderId}/report/finalize`).send({ attested: true, ctsibResult: 'normal', signature: sign })).status).toBe(403);
+
+      const fin = await as('doctor').post(`/orders/${orderId}/report/finalize`).send({ attested: true, ctsibResult: 'normal', signature: sign });
       expectOk(fin);
-      expect(['delivered', 'result_finalized']).toContain(fin.body.data.status);
+      // P7 / B10: nothing is sent and the order stays result_finalized.
+      expect(fin.body.data.status).toBe('result_finalized');
+      expect(fin.body.data.report.deliveries).toEqual([]);
+      expect(fin.body.message).not.toMatch(/sent/i);
+      // P4: the signer's name comes from the account.
+      expect(fin.body.data.report.signature.signerName).not.toBe('Someone Else');
+      expect(fin.body.data.report.signature.signerName).toBe(fin.body.data.report.finalizedBy);
 
+      // P2, P3, P6: a real PDF, with the order's details, that people with access can download.
+      const doc = (fin.body.data.documents as { id: string; kind: string; sizeKb: number }[]).find((d) => d.kind === 'final_report')!;
+      const pdf = await as('clinic').get(`/orders/${orderId}/documents/${doc.id}/download`).buffer(true).parse(bin as never);
+      expect(pdf.status).toBe(200);
+      expect(pdf.headers['content-type']).toContain('application/pdf');
+      const bytes = pdf.body as Buffer;
+      expect(bytes.subarray(0, 5).toString()).toBe('%PDF-');
+      expect(bytes.length).toBeGreaterThan(1500);
+      // Text is written as hex strings inside TJ arrays; decode them to read it back.
+      const shown = [...bytes.toString('latin1').matchAll(/\[([^\]]*)\]\s*TJ/g)]
+        .map((m) => [...m[1].matchAll(/<([0-9a-f]+)>/gi)].map((h) => Buffer.from(h[1], 'hex').toString('latin1')).join(''))
+        .join(' ');
+      for (const needle of [orderId, 'Lakeside', 'Vertigo for two weeks', 'Vestibular rehab', fin.body.data.report.finalizedBy.split(' ').pop()]) expect(shown, needle).toContain(needle);
+      expect((await outsiderGet(`/orders/${orderId}/documents/${doc.id}/download`)).status).toBe(404);
+      // The finalized report is now visible to clinic staff.
+      expect((await as('clinic').get(`/orders/${orderId}`)).body.data.report.finalizedAt).toBeDefined();
+
+      // P5: a signed report cannot be edited.
       const locked = await as('doctor').put(`/orders/${orderId}/report`).send({ recommendation: 'Changed' });
       expect(locked.status).toBe(409);
     });
 
-    it('billing invoices the order and closes it', async () => {
+    it('billing still invoices the finalized order but only closes delivered ones (out of scope; shows the effect of delivery being off)', async () => {
       const inv = await as('ops').post('/invoices').send({ practiceId: 'pr_lakeside', periodStart: date, periodEnd: date });
       expectOk(inv);
-      const o = await as('ops').get(`/orders/${orderId}`);
-      expect(o.body.data.status).toBe('closed');
+      expect((await as('ops').get(`/orders/${orderId}`)).body.data.status).toBe('result_finalized');
     });
   });
 

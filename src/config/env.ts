@@ -11,6 +11,8 @@ export interface Env {
   REFRESH_TTL_HOURS: number;
   APP_URL: string;
   RUN_SCHEDULER: boolean;
+  /** Send the final report by email and fax. Off by default: nothing is sent and the order stays result_finalized (B10). */
+  REPORT_DELIVERY_ENABLED: boolean;
   /** Proxies in front of the API whose X-Forwarded-For is trusted (Render: 1). 0 trusts none. */
   TRUST_PROXY_HOPS: number;
   /** Shared with the frontend server. When it is sent, the client IP the frontend reports is trusted. Optional. */
@@ -66,6 +68,7 @@ export function validateEnv(raw: Record<string, unknown>): Env {
     REFRESH_TTL_HOURS: num('REFRESH_TTL_HOURS', 12),
     APP_URL: str('APP_URL', 'http://localhost:3000'),
     RUN_SCHEDULER: bool('RUN_SCHEDULER', nodeEnv !== 'test'),
+    REPORT_DELIVERY_ENABLED: bool('REPORT_DELIVERY_ENABLED', false),
     TRUST_PROXY_HOPS: hops,
     PROXY_SHARED_SECRET: proxySecret,
     S3,
