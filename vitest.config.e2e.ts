@@ -14,6 +14,8 @@ export default defineConfig({
       RUN_SCHEDULER: 'false',
       DATABASE_URL: process.env.TEST_DATABASE_URL ?? 'postgres://diagone:diagone@localhost:5432/diagone_test',
       STORAGE_DIR: './storage-test',
+      // Local test database only; seed refuses SEED_PASSWORD for any other database.
+      SEED_PASSWORD: 'e2e-Local-Only-Password-1',
     },
   },
   plugins: [swc.vite({ module: { type: 'es6' } })],

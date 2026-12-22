@@ -3,9 +3,15 @@ import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { Client } from 'pg';
 import request from 'supertest';
+import { DataSource } from 'typeorm';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
-import { DEMO_PASSWORD, seed } from '../src/database/seed';
+import { PasswordResetTokenEntity } from '../src/database/entities';
+import { seed } from '../src/database/seed';
+import { issueInvitation } from '../src/modules/auth/invitation';
+
+/** Local test database only: set in vitest.config.e2e.ts. */
+const DEMO_PASSWORD = process.env.SEED_PASSWORD!;
 
 const API = '/api/v1';
 
@@ -127,6 +133,28 @@ describe('Diagone API (e2e)', () => {
       expect(reuse.status).toBe(401);
       const afterReuse = await http.post(`${API}/auth/refresh`).send({ refreshToken: rt2 });
       expect(afterReuse.status).toBe(401);
+    });
+  });
+
+  describe('invitations (A1, B11)', () => {
+    const tokenOf = (link: string) => new URL(link).searchParams.get('token')!;
+    const invite = async (userId: string) =>
+      tokenOf((await issueInvitation(app.get(DataSource).getRepository(PasswordResetTokenEntity), userId, 'http://localhost:3000')).link);
+
+    it('an invitation link sets the password once, and the new password signs in', async () => {
+      const token = await invite('us_dee');
+      const set = await http.post(`${API}/auth/reset-password`).send({ token, newPassword: 'Invited-Person-42' });
+      expectOk(set);
+      expect((await login('dee@hillcountry-ear.example', 'Invited-Person-42')).status).toBe(200);
+      const again = await http.post(`${API}/auth/reset-password`).send({ token, newPassword: 'Another-Person-42' });
+      expect(again.status).toBe(400);
+      expect((await login('dee@hillcountry-ear.example', 'Another-Person-42')).status).toBe(401);
+    });
+
+    it('refuses an invitation link whose token is not exact', async () => {
+      const token = await invite('us_brandt');
+      const r = await http.post(`${API}/auth/reset-password`).send({ token: `${token}x`, newPassword: 'Invited-Person-42' });
+      expect(r.status).toBe(400);
     });
   });
 

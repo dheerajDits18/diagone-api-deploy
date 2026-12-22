@@ -6,7 +6,7 @@ export const PASSWORD_MESSAGE = 'Password must be 10-128 characters with upper-c
 
 export class LoginDto {
   @ApiProperty({ example: 'ana.torres@lakeside-ent.example' }) @IsEmail() @MaxLength(254) email!: string;
-  @ApiProperty({ example: 'Diagone!2026' }) @IsString() @MinLength(1) @MaxLength(128) password!: string;
+  @ApiProperty({ example: 'example-password' }) @IsString() @MinLength(1) @MaxLength(128) password!: string;
 }
 
 export class RefreshDto {

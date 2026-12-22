@@ -1,0 +1,25 @@
+import { DEV_ACCESS_SECRET, validateEnv } from './env';
+
+const strong = 'x'.repeat(48);
+
+describe('validateEnv', () => {
+  it('uses development defaults only when NODE_ENV says so', () => {
+    expect(validateEnv({ NODE_ENV: 'development' }).JWT_ACCESS_SECRET).toBe(DEV_ACCESS_SECRET);
+    expect(validateEnv({ NODE_ENV: 'test' }).DATABASE_URL).toContain('localhost');
+  });
+
+  it('applies production rules when NODE_ENV is missing', () => {
+    expect(() => validateEnv({ DATABASE_URL: 'postgres://db/x' })).toThrow(/JWT_ACCESS_SECRET/);
+    expect(validateEnv({ DATABASE_URL: 'postgres://db/x', JWT_ACCESS_SECRET: strong }).NODE_ENV).toBe('production');
+  });
+
+  it('refuses the development or example secret outside development', () => {
+    expect(() => validateEnv({ NODE_ENV: 'production', DATABASE_URL: 'postgres://db/x', JWT_ACCESS_SECRET: DEV_ACCESS_SECRET })).toThrow(/development or example/);
+    expect(() => validateEnv({ NODE_ENV: 'production', DATABASE_URL: 'postgres://db/x', JWT_ACCESS_SECRET: 'change-me-to-a-long-random-string-of-32-plus-chars' })).toThrow(/development or example/);
+  });
+
+  it('requires a database outside development and refuses unknown environments', () => {
+    expect(() => validateEnv({ NODE_ENV: 'production', JWT_ACCESS_SECRET: strong })).toThrow(/DATABASE_URL/);
+    expect(() => validateEnv({ NODE_ENV: 'staging', JWT_ACCESS_SECRET: strong })).toThrow(/NODE_ENV/);
+  });
+});
