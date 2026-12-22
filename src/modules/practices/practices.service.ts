@@ -91,15 +91,13 @@ export class PracticesService {
   }
 
   async get(user: AuthUser, id: string): Promise<Practice> {
-    this.access.assertPractice(user, id);
-    const p = await this.ds.getRepository(PracticeEntity).findOne({ where: { id }, relations: RELATIONS });
-    if (!p) throw notFound('Practice');
+    const p = this.access.assertPractice(user, await this.ds.getRepository(PracticeEntity).findOne({ where: { id }, relations: RELATIONS }));
     return practiceDto(p, await this.tests());
   }
 
   /** Practice admins edit their own practice; Diagone admins edit any. */
-  private assertCanEdit(user: AuthUser, practiceId: string): void {
-    this.access.assertPractice(user, practiceId);
+  private async assertCanEdit(user: AuthUser, practiceId: string): Promise<void> {
+    this.access.assertPractice(user, await this.ds.getRepository(PracticeEntity).findOne({ where: { id: practiceId }, select: { id: true, companyId: true } }));
     if (hasPermission(user, 'practice:admin')) return;
     if (hasPermission(user, 'practice:manage') && user.practiceId === practiceId) return;
     throw forbidden('You cannot change this practice.');
@@ -136,7 +134,7 @@ export class PracticesService {
   }
 
   async update(user: AuthUser, id: string, dto: UpdatePracticeDto): Promise<Practice> {
-    this.assertCanEdit(user, id);
+    await this.assertCanEdit(user, id);
     await this.ds.transaction(async (m) => {
       const p = await m.getRepository(PracticeEntity).findOne({ where: { id }, lock: { mode: 'pessimistic_write' } });
       if (!p) throw notFound('Practice');
@@ -152,7 +150,7 @@ export class PracticesService {
   }
 
   async addLocation(user: AuthUser, practiceId: string, dto: PracticeLocationDto): Promise<Practice> {
-    this.assertCanEdit(user, practiceId);
+    await this.assertCanEdit(user, practiceId);
     await this.ds.transaction(async (m) => {
       await m.getRepository(PracticeLocationEntity).insert({ id: newId('pl'), practiceId, name: dto.name, addressLine1: dto.address.line1, city: dto.address.city, state: dto.address.state, postalCode: dto.address.zip, lat: dto.geo.lat, lng: dto.geo.lng });
       await this.audit.log(user, { category: 'admin', action: 'Location added', detail: dto.name, entityId: practiceId }, m);
@@ -161,7 +159,7 @@ export class PracticesService {
   }
 
   async upsertContact(user: AuthUser, practiceId: string, dto: ContactDto): Promise<Practice> {
-    this.assertCanEdit(user, practiceId);
+    await this.assertCanEdit(user, practiceId);
     await this.ds.transaction(async (m) => {
       if (!(await m.getRepository(PracticeLocationEntity).exists({ where: { id: dto.locationId, practiceId } }))) throw notFound('Practice location');
       const repo = m.getRepository(PracticeContactEntity);
@@ -206,7 +204,7 @@ export class PracticesService {
   }
 
   async addDocument(user: AuthUser, practiceId: string, kind: DocumentKind, file: Express.Multer.File): Promise<Practice> {
-    this.assertCanEdit(user, practiceId);
+    await this.assertCanEdit(user, practiceId);
     const stored = await this.storage.put(`practices/${practiceId}`, file.originalname, file.buffer);
     await this.ds.transaction(async (m) => {
       await m.getRepository(DocumentEntity).insert({ id: newId('doc'), orderId: null, practiceId, kind, fileName: file.originalname.slice(0, 255), sizeKb: stored.sizeKb, storageKey: stored.storageKey, sha256: stored.sha256, uploadedAt: new Date(), uploadedBy: user.name, locked: false, version: null });
@@ -222,7 +220,7 @@ export class PracticesService {
   }
 
   async addProvider(user: AuthUser, dto: ProviderDto): Promise<ReferringProvider> {
-    this.assertCanEdit(user, dto.practiceId);
+    await this.assertCanEdit(user, dto.practiceId);
     if (!isValidNpi(dto.npi)) throw badRequest('VALIDATION_FAILED', 'That NPI fails the check-digit test.');
     const row = this.ds.getRepository(ReferringProviderEntity).create({ id: newId('rp'), companyId: companyOf(user), ...dto, email: dto.email ?? null, phone: dto.phone ?? null, providerType: dto.providerType ?? null });
     await this.ds.transaction(async (m) => {

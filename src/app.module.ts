@@ -15,9 +15,6 @@ import { dataSourceOptions } from './database/data-source';
 import { ENTITIES } from './database/entities';
 import { AuditModule } from './modules/audit/audit.module';
 import { AuthModule } from './modules/auth/auth.module';
-import { BillingModule } from './modules/billing/billing.module';
-import { CommsModule } from './modules/comms/comms.module';
-import { DashboardModule } from './modules/dashboard/dashboard.module';
 import { HealthModule } from './modules/health/health.module';
 import { OrdersModule } from './modules/orders/orders.module';
 import { PatientsModule } from './modules/patients/patients.module';
@@ -45,10 +42,10 @@ import { UsersModule } from './modules/users/users.module';
     PatientsModule,
     ReferenceModule,
     OrdersModule,
-    BillingModule,
-    CommsModule,
+    // Closed until their records are kept apart by company (D4): billing and invoices, messages,
+    // tasks and notifications, and the dashboard. Training is closed the same way. Their code is
+    // kept as it is; import a module here again only once its reads are filtered by company.
     AuditModule,
-    DashboardModule,
     HealthModule,
   ],
   providers: [

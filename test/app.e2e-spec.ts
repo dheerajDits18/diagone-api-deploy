@@ -7,7 +7,7 @@ import { DataSource } from 'typeorm';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
 import { createHash, randomBytes } from 'node:crypto';
-import { AuditEventEntity, StoredFileEntity, PasswordResetTokenEntity, RefreshTokenEntity } from '../src/database/entities';
+import { AuditEventEntity, CompanyEntity, StoredFileEntity, PasswordResetTokenEntity, RefreshTokenEntity } from '../src/database/entities';
 import { JwtService } from '@nestjs/jwt';
 import { AuthService } from '../src/modules/auth/auth.service';
 import { seed } from '../src/database/seed';
@@ -676,7 +676,6 @@ describe('Diagone API (e2e)', () => {
       expect(imp.status).toBe(200);
       tokens.clerk = imp.body.data.accessToken;
 
-      expect((await as('clerk').get('/invoices')).status).toBe(200);
       expect((await as('clerk').get('/orders')).status).toBe(403);
 
       // Grant at runtime: the next request sees it without a new token.
@@ -1135,32 +1134,68 @@ describe('Diagone API (e2e)', () => {
       expect(locked.status).toBe(409);
     });
 
-    it('billing still invoices the finalized order but only closes delivered ones (out of scope; shows the effect of delivery being off)', async () => {
-      const inv = await as('ops').post('/invoices').send({ practiceId: 'pr_lakeside', periodStart: date, periodEnd: date });
-      expectOk(inv);
-      expect((await as('ops').get(`/orders/${orderId}`)).body.data.status).toBe('result_finalized');
+  });
+
+  describe('closed modules (D4)', () => {
+    it('billing, intake, messages, tasks, notifications and the dashboard answer 404 until they are kept apart by company', async () => {
+      for (const path of ['/invoices', '/intake', '/threads', '/tasks', '/notifications', '/dashboard/summary', '/courses']) {
+        expect((await as('ops').get(path)).status, path).toBe(404);
+        expect((await as('owner').get(path)).status, path).toBe(404);
+      }
+      expect((await as('ops').post('/invoices').send({ practiceId: 'pr_lakeside' })).status).toBe(404);
     });
   });
 
-  describe('intake', () => {
-    it('converts a fax into an order held for missing information', async () => {
-      const list = await as('ops').get('/intake?limit=50');
+  describe('company boundary (SA3, SA4)', () => {
+    const second = (who: keyof typeof SECOND_COMPANY_USERS) => login(SECOND_COMPANY_USERS[who]);
+    const setStatus = (status: 'active' | 'suspended') => app.get(DataSource).getRepository(CompanyEntity).update('co_second', { status });
+
+    beforeAll(async () => {
+      tokens.nbOps = (await second('ops')).body.data.accessToken;
+      tokens.nbClinic = (await second('clinic')).body.data.accessToken;
+    });
+
+    it("another company's users see none of this company's orders, and each one is not found", async () => {
+      const list = await as('nbOps').get('/orders?limit=100');
       expect(list.status).toBe(200);
-      const item = (list.body.data as { id: string; status: string }[]).find((i) => !['converted', 'deleted'].includes(i.status));
-      expect(item).toBeDefined();
-      const r = await as('ops')
-        .post(`/intake/${item!.id}/convert`)
-        .send({
-          practiceId: 'pr_lakeside',
-          practiceLocationId: 'pl_lakeside_austin',
-          referringProviderId: 'rp_okafor',
-          patientId: 'p_bennett',
-          diagoneLocationId: 'dl_austin_s',
-          testIds: ['oae'],
-          missingInfo: 'Insurance card back side',
-        });
-      expectOk(r);
-      expect(JSON.stringify(r.body.data)).toContain('needs_information');
+      expect(list.body.data).toEqual([]);
+      expect((await as('nbOps').get('/orders/DG-24117')).status).toBe(404);
+      expect((await as('nbClinic').get('/orders/DG-24117')).status).toBe(404);
+      expect((await as('ops').get('/orders?limit=100')).body.data.length).toBeGreaterThan(0);
+    });
+
+    it("another company's users cannot open this company's patients or practices", async () => {
+      expect((await as('nbOps').get('/patients/p_reyes')).status).toBe(404);
+      expect((await as('nbOps').get('/practices/pr_lakeside')).status).toBe(404);
+      expect((await as('nbOps').patch('/practices/pr_lakeside').send({ phone: '(512) 555-0000' })).status).toBe(404);
+      expect((await as('ops').get('/practices/pr_nb_riverside')).status).toBe(404);
+    });
+
+    it('a Super Admin sees no company records (D2)', async () => {
+      const list = await as('super').get('/orders?limit=100');
+      expect(list.status).toBe(200);
+      expect(list.body.data).toEqual([]);
+      expect((await as('super').get('/orders/DG-24117')).status).toBe(404);
+      expect((await as('super').get('/patients/p_reyes')).status).toBe(404);
+    });
+
+    it('a suspended company cannot sign in, and its tokens stop working', async () => {
+      const before = await second('ops');
+      expect(before.status).toBe(200);
+      await setStatus('suspended');
+      try {
+        const refused = await second('ops');
+        expect(refused.status).toBe(403);
+        expect(refused.body.error.code).toBe('COMPANY_SUSPENDED');
+        expect((await second('ops').then(() => login(SECOND_COMPANY_USERS.ops, 'wrong-password-1'))).body.error.code).toBe('INVALID_CREDENTIALS');
+        expect((await http.get(`${API}/auth/me`).set('Authorization', `Bearer ${before.body.data.accessToken}`)).status).toBe(401);
+        expect((await http.post(`${API}/auth/refresh`).send({ refreshToken: before.body.data.refreshToken })).status).toBe(401);
+        // Other companies are not affected.
+        expect((await as('ops').get('/auth/me')).status).toBe(200);
+      } finally {
+        await setStatus('active');
+      }
+      expect((await second('ops')).status).toBe(200);
     });
   });
 

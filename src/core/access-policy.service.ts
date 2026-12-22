@@ -5,15 +5,29 @@ import { hasPermission, type AuthUser } from '../common/auth-user';
 import { notFound } from '../common/errors';
 import type { OrderEntity } from '../database/entities';
 
+/** The caller's company id for query filters. A Super Admin has none, so matches no company record (D2). */
+export function companyKey(user: Pick<AuthUser, 'companyId'>): string {
+  return user.companyId ?? '__no_company__';
+}
+
+/** True only when the record belongs to the caller's own company. */
+export function sameCompany(user: Pick<AuthUser, 'companyId'>, companyId: string | null | undefined): boolean {
+  return !!user.companyId && user.companyId === companyId;
+}
+
 /**
  * Data scoping (LLD §6.6). Every order/patient/practice read goes through here.
  * Records outside the caller's scope are reported as 404 so the API never
  * reveals that they exist.
+ *
+ * Two layers: the company comes first and binds everyone, Super Admins included (they see no
+ * company records, D2). Within the company, the role's scope picks practice, assigned or location.
  */
 @Injectable()
 export class AccessPolicyService {
   /** Adds the caller's scope to an order query. `alias` is the order alias, `apptAlias` a joined appointment. */
   scopeOrders<T extends object>(qb: SelectQueryBuilder<T>, user: AuthUser, alias = 'o', apptAlias = 'appt'): SelectQueryBuilder<T> {
+    qb.andWhere(`${alias}.companyId = :scopeCompany`, { scopeCompany: companyKey(user) });
     if (user.isSuperAdmin) return qb;
     switch (user.scope) {
       case 'practice':
@@ -27,7 +41,8 @@ export class AccessPolicyService {
     }
   }
 
-  canSeeOrder(user: AuthUser, order: Pick<OrderEntity, 'practiceId' | 'diagoneLocationId'> & { appointment?: { technicianId: string | null } | null }): boolean {
+  canSeeOrder(user: AuthUser, order: Pick<OrderEntity, 'companyId' | 'practiceId' | 'diagoneLocationId'> & { appointment?: { technicianId: string | null } | null }): boolean {
+    if (!sameCompany(user, order.companyId)) return false;
     if (user.isSuperAdmin) return true;
     switch (user.scope) {
       case 'practice':
@@ -46,14 +61,16 @@ export class AccessPolicyService {
     return order;
   }
 
-  /** Practice-scoped users only see their own practice. */
-  canSeePractice(user: AuthUser, practiceId: string): boolean {
+  /** Practices of the caller's company; practice-scoped users only their own practice. */
+  canSeePractice(user: AuthUser, practice: { id: string; companyId: string }): boolean {
+    if (!sameCompany(user, practice.companyId)) return false;
     if (user.isSuperAdmin || user.scope !== 'practice') return true;
-    return user.practiceId === practiceId;
+    return user.practiceId === practice.id;
   }
 
-  assertPractice(user: AuthUser, practiceId: string): void {
-    if (!this.canSeePractice(user, practiceId)) throw notFound('Practice');
+  assertPractice<T extends { id: string; companyId: string }>(user: AuthUser, practice: T | null | undefined): T {
+    if (!practice || !this.canSeePractice(user, practice)) throw notFound('Practice');
+    return practice;
   }
 
   /**

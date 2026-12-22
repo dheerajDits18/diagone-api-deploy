@@ -35,7 +35,7 @@ export class PatientsService {
 
   async get(user: AuthUser, id: string): Promise<Patient> {
     const p = await this.ds.getRepository(PatientEntity).findOne({ where: { id } });
-    if (!p || !this.access.canSeePractice(user, p.practiceId)) throw notFound('Patient');
+    if (!p || !this.access.canSeePractice(user, { id: p.practiceId, companyId: p.companyId })) throw notFound('Patient');
     await this.audit.log(user, { category: 'phi_access', action: 'Patient viewed', detail: `Patient record ${p.mrn} opened.`, entityId: id, sensitive: true });
     return this.access.maskPatient(user, patientDto(p));
   }
@@ -56,7 +56,7 @@ export class PatientsService {
   async update(user: AuthUser, id: string, dto: UpdatePatientDto): Promise<Patient> {
     await this.ds.transaction(async (m) => {
       const p = await m.getRepository(PatientEntity).findOne({ where: { id }, lock: { mode: 'pessimistic_write' } });
-      if (!p || !this.access.canSeePractice(user, p.practiceId)) throw notFound('Patient');
+      if (!p || !this.access.canSeePractice(user, { id: p.practiceId, companyId: p.companyId })) throw notFound('Patient');
       if (dto.version !== undefined && dto.version !== p.version) throw conflict('VERSION_CONFLICT', 'Someone else changed this patient. Reload and try again.');
       const { version: _v, ...patch } = dto;
       void _v;
