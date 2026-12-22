@@ -717,6 +717,16 @@ describe('Diagone API (e2e)', () => {
     let date = '';
     let windowId = '';
 
+    it('Active Head Rotation (92546) is in the practice panel but not preselected on new orders', async () => {
+      const r = await as('clinic').get('/practices/pr_lakeside');
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      const panel = r.body.data.customPanel as { testId: string; inPanel: boolean; defaultSelected: boolean }[];
+      const ahr = panel.find((e) => e.testId === 'aht')!;
+      expect(ahr.inPanel).toBe(true);
+      expect(ahr.defaultSelected).toBe(false);
+      expect(panel.filter((e) => e.defaultSelected).length).toBeGreaterThan(0);
+    });
+
     it('finds an open window', async () => {
       const r = await as('clinic').get('/scheduling/availability?locationId=dl_austin_s&testIds=cal,aht&days=15');
       expect(r.status).toBe(200);
