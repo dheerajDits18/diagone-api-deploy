@@ -649,7 +649,31 @@ describe('Diagone API (e2e)', () => {
       expect((await as('tech').post(`/orders/${draft.body.data.id}/submit`)).status).toBe(403);
     });
 
-    it('operations verify insurance and confirm a technician', async () => {
+    let bookedTech = '';
+
+    it('a denied test keeps the order at new, and a test not on the order is refused (F1)', async () => {
+      const order = await as('ops').get(`/orders/${orderId}`);
+      const testIds = (order.body.data.tests as { id: string }[]).map((t) => t.id);
+      const partial = await as('ops')
+        .put(`/orders/${orderId}/insurance`)
+        .send({ provider: 'Aetna', paymentType: 'insurance', testCode: '92537', amountOwed: 5000, verifiedTestIds: [testIds[0]], deniedTestIds: [testIds[1]] });
+      expect(partial.status, JSON.stringify(partial.body)).toBe(200);
+      expect(partial.body.data.status).toBe('new');
+      const results = (partial.body.data.tests as { id: string; insurance: { result: string } }[]).map((t) => t.insurance.result);
+      expect(results).toEqual(['covered', 'denied']);
+
+      const unknown = await as('ops')
+        .put(`/orders/${orderId}/insurance`)
+        .send({ provider: 'Aetna', paymentType: 'insurance', testCode: '92537', amountOwed: 5000, verifiedTestIds: ['nope'] });
+      expect(unknown.status).toBe(400);
+      const both = await as('ops')
+        .put(`/orders/${orderId}/insurance`)
+        .send({ provider: 'Aetna', paymentType: 'insurance', testCode: '92537', amountOwed: 5000, verifiedTestIds: [testIds[0]], deniedTestIds: [testIds[0]] });
+      expect(both.status).toBe(400);
+      expect((await as('clinic').put(`/orders/${orderId}/insurance`).send({ provider: 'x', paymentType: 'insurance', testCode: 'x', amountOwed: 0, verifiedTestIds: [] })).status).toBe(403);
+    });
+
+    it('confirm is refused until the patient has been called (F2)', async () => {
       const order = await as('ops').get(`/orders/${orderId}`);
       const testIds = (order.body.data.tests as { id: string }[]).map((t) => t.id);
       const ins = await as('ops')
@@ -662,23 +686,79 @@ describe('Diagone API (e2e)', () => {
       expect(elig.status).toBe(200);
       const techs = elig.body.data.technicians as { id: string }[];
       expect(techs.length).toBeGreaterThan(0);
-      const pick = techs.find((t) => t.id === 't_jordan') ?? techs[0];
+      bookedTech = (techs.find((t) => t.id === 't_jordan') ?? techs[0]).id;
 
-      const conf = await as('ops').post(`/orders/${orderId}/confirm`).send({ technicianId: pick.id });
+      expect((await as('clinic').post(`/orders/${orderId}/confirm`).send({ technicianId: bookedTech })).status).toBe(403);
+      const early = await as('ops').post(`/orders/${orderId}/confirm`).send({ technicianId: bookedTech });
+      expect(early.status).toBe(409);
+      expect(early.body.error.code).toBe('ORDER_INVALID_STATE');
+      expect((await as('ops').get(`/orders/${orderId}`)).body.data.status).toBe('insurance_verified');
+    });
+
+    it('operations confirm a technician after the call (F4)', async () => {
+      const call = await as('ops').put(`/orders/${orderId}/call-confirmed`).send({ value: true });
+      expect(call.status, JSON.stringify(call.body)).toBe(200);
+      expect(call.body.data.patientCallConfirmed).toBe(true);
+
+      const conf = await as('ops').post(`/orders/${orderId}/confirm`).send({ technicianId: bookedTech });
       expectOk(conf);
       expect(conf.body.data.status).toBe('scheduled');
+      expect(conf.body.data.appointment.technicianId).toBe(bookedTech);
 
       // B5: submitting a confirmed order again must not undo the booking.
       const resubmit = await as('clinic').post(`/orders/${orderId}/submit`);
       expect(resubmit.status).toBe(409);
       expect((await as('ops').get(`/orders/${orderId}`)).body.data.status).toBe('scheduled');
 
+      // Insurance and the call are not changed once the booking is confirmed.
+      const late = await as('ops').put(`/orders/${orderId}/call-confirmed`).send({ value: false });
+      expect(late.status).toBe(409);
+      const lateIns = await as('ops').post(`/orders/${orderId}/self-pay`);
+      expect(lateIns.status).toBe(409);
+
       // Make sure the logged-in technician owns the session for the next steps.
-      if (pick.id !== 't_jordan') {
+      if (bookedTech !== 't_jordan') {
         const u = await as('super').get('/users?limit=100');
-        const techUser = (u.body.data as { id: string; technicianId?: string; email: string }[]).find((x) => x.technicianId === pick.id)!;
+        const techUser = (u.body.data as { id: string; technicianId?: string; email: string }[]).find((x) => x.technicianId === bookedTech)!;
         tokens.tech = (await login(techUser.email)).body.data.accessToken;
       }
+    });
+
+    it('the same technician cannot be booked twice in one window, and moving frees the time (F5, F6)', async () => {
+      const patients = await as('clinic').get('/patients?limit=50');
+      const other = (patients.body.data as { id: string }[]).find((p) => p.id !== 'p_reyes')!;
+      const created = await as('clinic')
+        .post('/orders')
+        .send({
+          practiceLocationId: 'pl_lakeside_austin',
+          referringProviderId: 'rp_patel',
+          patientId: other.id,
+          diagoneLocationId: 'dl_austin_s',
+          testIds: ['cal', 'aht'],
+          diagnosisCodes: [{ code: 'H81.11', description: 'Benign paroxysmal vertigo, right ear' }],
+          appointment: { date, windowId },
+          submit: true,
+        });
+      expectOk(created);
+      const second = created.body.data.id as string;
+      const ids = (created.body.data.tests as { id: string }[]).map((t) => t.id);
+      await as('ops').put(`/orders/${second}/insurance`).send({ provider: 'Aetna', paymentType: 'insurance', testCode: '92537', amountOwed: 1000, verifiedTestIds: ids });
+      await as('ops').put(`/orders/${second}/call-confirmed`).send({ value: true });
+      const clash = await as('ops').post(`/orders/${second}/confirm`).send({ technicianId: bookedTech });
+      expect(clash.status).toBe(409);
+      expect(clash.body.error.code).toBe('TECHNICIAN_NOT_ELIGIBLE');
+
+      // Move it to another window: the call must be repeated, and the old time is released.
+      const avail = await as('ops').get(`/scheduling/availability?locationId=dl_austin_s&testIds=cal,aht&from=${date}&days=10&excludeOrderId=${second}`);
+      const target = (avail.body.data as { date: string; tooSoon: boolean; windows: { windowId: string; available: boolean }[] }[])
+        .flatMap((d) => d.windows.filter((w) => w.available && !(d.date === date && w.windowId === windowId)).map((w) => ({ date: d.date, windowId: w.windowId })))[0];
+      const moved = await as('ops').post(`/orders/${second}/move`).send(target);
+      expectOk(moved);
+      expect(moved.body.data.appointment.date).toBe(target.date);
+      expect(moved.body.data.patientCallConfirmed).toBe(false);
+      expect(moved.body.data.hold.status).toBe('active');
+      const gone = await as('ops').post(`/orders/${second}/move`).send({ date: 'not-a-date', windowId: 'w1' });
+      expect(gone.status).toBe(400);
     });
 
     it('the technician runs the session and submits results', async () => {

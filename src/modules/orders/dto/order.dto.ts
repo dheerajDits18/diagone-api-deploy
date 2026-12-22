@@ -77,6 +77,8 @@ export class InsuranceDetailsDto {
   @ApiProperty() @IsString() @MaxLength(40) testCode!: string;
   @ApiProperty({ description: 'Total cents owed, split across tests' }) @IsInt() @Min(0) amountOwed!: number;
   @ApiProperty({ type: [String] }) @IsArray() @IsString({ each: true }) verifiedTestIds!: string[];
+  @ApiPropertyOptional({ type: [String], description: 'Tests the insurer denied. They stay unverified, so the order stays "new".' })
+  @IsOptional() @IsArray() @IsString({ each: true }) deniedTestIds?: string[];
 }
 
 export { STATUSES as ORDER_STATUSES };

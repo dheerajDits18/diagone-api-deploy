@@ -34,6 +34,8 @@ import { AvailabilityService } from './availability.service';
 import { OrderStore } from './order-store.service';
 
 const EDITABLE_BY_PRACTICE = new Set(['draft', 'received', 'needs_information']);
+/** Insurance and the patient call are recorded only before the booking is confirmed. */
+const INSURANCE_OPEN = new Set(['received', 'needs_information', 'new', 'insurance_verified']);
 /** Only these can be submitted. A second submit must never undo a booking (B5, B6). */
 const SUBMITTABLE = new Set(['draft', 'received', 'needs_information']);
 
@@ -265,6 +267,7 @@ export class OrdersService {
   async setTestInsurance(user: AuthUser, id: string, orderTestId: string, dto: TestInsuranceDto): Promise<OrderDto> {
     await this.ds.transaction(async (m) => {
       const order = await this.store.load(m, user, id, { lock: true });
+      this.assertInsuranceOpen(order);
       const t = order.tests.find((x) => x.id === orderTestId);
       if (!t) throw notFound('Order test');
       const tests = await this.store.testCodes(m);
@@ -287,14 +290,20 @@ export class OrdersService {
   async setInsuranceDetails(user: AuthUser, id: string, dto: InsuranceDetailsDto): Promise<OrderDto> {
     await this.ds.transaction(async (m) => {
       const order = await this.store.load(m, user, id, { lock: true });
+      this.assertInsuranceOpen(order);
+      const denied = dto.deniedTestIds ?? [];
+      const known = new Set(order.tests.map((t) => t.id));
+      if ([...dto.verifiedTestIds, ...denied].some((tid) => !known.has(tid))) throw badRequest('VALIDATION_FAILED', 'A test in the list is not on this order.');
+      if (denied.some((tid) => dto.verifiedTestIds.includes(tid))) throw badRequest('VALIDATION_FAILED', 'A test cannot be both verified and denied.');
       const share = order.tests.length ? Math.round(dto.amountOwed / order.tests.length) : 0;
       for (const t of order.tests) {
         const verified = dto.verifiedTestIds.includes(t.id);
-        t.insuranceResult = verified ? (dto.paymentType === 'self_pay' ? 'self_pay' : 'covered') : 'checking';
+        const isDenied = denied.includes(t.id);
+        t.insuranceResult = isDenied ? 'denied' : verified ? (dto.paymentType === 'self_pay' ? 'self_pay' : 'covered') : 'checking';
         await m.getRepository(OrderTestEntity).update(t.id, {
           insuranceResult: t.insuranceResult,
-          amountOwed: share,
-          ...(verified ? { verifiedBy: user.name, verifiedAt: new Date() } : {}),
+          amountOwed: isDenied ? 0 : share,
+          ...(verified || isDenied ? { verifiedBy: user.name, verifiedAt: new Date() } : {}),
         });
       }
       await this.store.touch(m, order, { insuranceProvider: dto.provider, insurancePaymentType: dto.paymentType, testCode: dto.testCode });
@@ -316,6 +325,7 @@ export class OrdersService {
   async switchToSelfPay(user: AuthUser, id: string): Promise<OrderDto> {
     await this.ds.transaction(async (m) => {
       const order = await this.store.load(m, user, id, { lock: true });
+      this.assertInsuranceOpen(order);
       const panel = await m.getRepository(PanelEntryEntity).find({ where: { practiceId: order.practiceId } });
       for (const t of order.tests) {
         if (t.insuranceResult === 'checking' || t.insuranceResult === 'denied') {
@@ -334,10 +344,19 @@ export class OrdersService {
   async setCallConfirmed(user: AuthUser, id: string, value: boolean): Promise<OrderDto> {
     await this.ds.transaction(async (m) => {
       const order = await this.store.load(m, user, id, { lock: true });
+      if (!['new', 'insurance_verified'].includes(order.status)) {
+        throw conflict('ORDER_INVALID_STATE', 'The patient call is recorded before the booking is confirmed.', { from: order.status });
+      }
       await this.store.touch(m, order, { patientCallConfirmed: value });
       if (value) await this.audit.log(user, { category: 'booking', action: 'Patient called', detail: 'Patient confirmed the appointment by phone.', entityId: order.id }, m);
     });
     return toOrderDto(await this.store.load(this.ds.manager, user, id));
+  }
+
+  private assertInsuranceOpen(order: OrderEntity): void {
+    if (!INSURANCE_OPEN.has(order.status)) {
+      throw conflict('ORDER_INVALID_STATE', 'Insurance can only be recorded before the booking is confirmed.', { from: order.status });
+    }
   }
 
   private async reconcileInsuranceStatus(m: EntityManager, user: AuthUser, order: OrderEntity, fromDetails = false): Promise<void> {
