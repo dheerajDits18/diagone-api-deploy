@@ -302,6 +302,41 @@ describe('Diagone API (e2e)', () => {
     });
   });
 
+  describe('timing (R1)', () => {
+    const timed = async (email: string) => {
+      const started = Date.now();
+      const r = await login(email, 'Wrong-Password-1');
+      return { status: r.status, code: r.body.error?.code as string, ms: Date.now() - started };
+    };
+
+    it('an unknown email takes as long as a wrong password for a real account', async () => {
+      const unknown = await timed('nobody.timing@example.com');
+      const known = await timed('mei.chen@diagone.example');
+      expect([unknown.status, known.status]).toEqual([401, 401]);
+      expect([unknown.code, known.code]).toEqual(['INVALID_CREDENTIALS', 'INVALID_CREDENTIALS']);
+      // Both pay for a cost-12 bcrypt compare; the old broken dummy hash answered in about 1 ms.
+      expect(unknown.ms).toBeGreaterThan(known.ms / 3);
+    });
+
+    it('forgot-password answers before its work and still creates the link', async () => {
+      const links = app.get(DataSource).getRepository(PasswordResetTokenEntity);
+      const before = await links.count({ where: { userId: 'us_luis' } });
+      expectOk(await http.post(`${API}/auth/forgot-password`).send({ email: 'luis.ortega@diagone.example' }));
+      let after = before;
+      for (let i = 0; i < 20 && after === before; i++) {
+        await new Promise((r) => setTimeout(r, 50));
+        after = await links.count({ where: { userId: 'us_luis' } });
+      }
+      expect(after).toBe(before + 1);
+    });
+
+    it('refuses a junk reset link before any password hashing', async () => {
+      const r = await http.post(`${API}/auth/reset-password`).send({ token: 'x'.repeat(43), newPassword: 'Junk-Link-Password-1' });
+      expect(r.status).toBe(400);
+      expect(r.body.error.code).toBe('LINK_INVALID');
+    });
+  });
+
   describe('account lock (A-9)', () => {
     const email = 'nora.haddad@diagone.example';
 

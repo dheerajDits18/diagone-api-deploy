@@ -61,8 +61,8 @@ export class AuthController {
   @HttpCode(200)
   @ResponseMessage('Reset emails are not set up yet, so no email was sent. Ask your administrator for a new sign-in link.')
   @ApiOperation({ summary: 'Creates a reset link if the email has an account. No email is sent yet; the answer is the same whether or not the account exists.' })
-  async forgot(@Body() dto: ForgotPasswordDto) {
-    await this.auth.forgotPassword(dto.email);
+  forgot(@Body() dto: ForgotPasswordDto) {
+    this.auth.requestPasswordReset(dto.email);
     return null;
   }
 
