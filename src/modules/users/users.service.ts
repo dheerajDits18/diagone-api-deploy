@@ -112,7 +112,7 @@ export class UsersService {
         mfaRequired: role.scope !== 'practice' || role.isSuperAdmin,
       });
       await this.setGroups(m, id, dto.groupIds ?? []);
-      await this.audit.log(actor, { category: 'admin', action: 'User added', detail: `${dto.firstName} ${dto.lastName} (${role.label})`, entityId: id }, m);
+      await this.audit.log(actor, { category: 'admin', action: 'User added', detail: `User ${id} added with role ${role.label}.`, entityId: id }, m);
     });
     await this.sendInvitation(actor, id);
     return this.get(id);
@@ -147,18 +147,20 @@ export class UsersService {
       if (dto.groupIds) await this.setGroups(m, id, dto.groupIds);
       // A deactivated user or a role change ends existing sessions.
       if (dto.status === 'inactive' || patch.roleId) await m.getRepository(RefreshTokenEntity).update({ userId: id, revokedAt: IsNull() }, { revokedAt: new Date() });
-      await this.audit.log(actor, { category: 'admin', action: 'User updated', detail: `${u.firstName} ${u.lastName}: ${[...Object.keys(patch), ...(dto.groupIds ? ['groups'] : [])].join(', ')}`, entityId: id }, m);
+      await this.audit.log(actor, { category: 'admin', action: 'User updated', detail: `User ${id} changed: ${[...Object.keys(patch), ...(dto.groupIds ? ['groups'] : [])].join(', ')}.`, entityId: id }, m);
     });
     return this.get(id);
   }
 
   /** Creates a set-password link. Not emailed: no gateway exists yet, so the reply says delivered=false. */
   async sendInvitation(actor: AuthUser, id: string): Promise<InvitationResult> {
-    const u = await this.ds.getRepository(UserEntity).findOne({ where: { id } });
+    const u = await this.ds.getRepository(UserEntity).findOne({ where: { id }, relations: { role: true } });
     if (!u) throw notFound('User');
+    // Same rule as update: a set-password link takes over the account.
+    if (u.role.isSuperAdmin && !actor.isSuperAdmin) throw forbidden('Only a Super Admin can invite a Super Admin.');
     const { link, expiresAt } = await issueInvitation(this.ds.getRepository(PasswordResetTokenEntity), id, this.config.get('APP_URL', { infer: true }));
     if (this.config.get('NODE_ENV', { infer: true }) !== 'production') this.logger.log(`Invitation link for ${id}: ${link}`);
-    await this.audit.log(actor, { category: 'admin', action: 'Invitation link created', detail: `${u.firstName} ${u.lastName}`, entityId: id });
+    await this.audit.log(actor, { category: 'admin', action: 'Invitation link created', detail: `Set-password link created for user ${id}.`, entityId: id });
     return { delivered: false, expiresAt: expiresAt.toISOString() };
   }
 

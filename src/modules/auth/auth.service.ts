@@ -374,7 +374,7 @@ export class AuthService implements OnModuleInit {
     if (target.isSuperAdmin) throw forbidden('A Super Admin cannot be impersonated.');
     const payload: AccessTokenPayload = { sub: target.id, role: target.roleKey, imp: admin.id, typ: 'access', ims: Date.now() };
     const accessToken = await this.jwt.signAsync(payload, { expiresIn: IMPERSONATION_TTL_SECONDS });
-    await this.audit.log(admin, { category: 'admin', action: 'Impersonation started', detail: `Acting as ${target.name} (${target.roleLabel}).`, entityId: target.id, sensitive: true });
+    await this.audit.log(admin, { category: 'admin', action: 'Impersonation started', detail: `Acting as user ${target.id} (${target.roleLabel}).`, entityId: target.id, sensitive: true });
     return {
       accessToken,
       accessTokenExpiresAt: new Date(Date.now() + IMPERSONATION_TTL_SECONDS * 1000).toISOString(),

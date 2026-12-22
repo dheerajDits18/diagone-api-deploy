@@ -1,4 +1,4 @@
-/** Shared with the frontend"s types/auth.ts: change both together. */
+/** Shared with the frontend's types/auth.ts: change both together. */
 
 /** 10 to 128 characters with an upper-case letter, a lower-case letter and a number. */
 export const PASSWORD_RULE = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{10,128}$/;
