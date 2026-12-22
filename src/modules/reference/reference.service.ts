@@ -2,7 +2,8 @@ import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, In } from 'typeorm';
 import type { QuestionSet, Technician, TestType } from '../../contracts/domain';
-import { companyOf, type AuthUser } from '../../common/auth-user';
+import { assertPlatformAdmin, companyOf, type AuthUser } from '../../common/auth-user';
+import { companyKey } from '../../core/access-policy.service';
 import { badRequest, conflict, notFound } from '../../common/errors';
 import { getHolidays } from '../../common/utils/dates';
 import { newId } from '../../common/utils/ids';
@@ -41,12 +42,20 @@ export class ReferenceService {
     private readonly audit: AuditService,
   ) {}
 
-  async bundle() {
+  /** The shared catalog, plus the caller's own company's locations, technicians and leave. */
+  async bundle(user: AuthUser) {
+    const company = companyKey(user);
     const [tests, locations, technicians, leave, questionSets, icd, declineReasons, cstOptions] = await Promise.all([
       this.ds.getRepository(TestTypeEntity).find({ order: { createdAt: 'ASC' } }),
-      this.ds.getRepository(DiagoneLocationEntity).find({ where: { isActive: true }, order: { name: 'ASC' } }),
-      this.ds.getRepository(TechnicianEntity).find({ order: { name: 'ASC' } }),
-      this.ds.getRepository(TechnicianLeaveEntity).find({ order: { date: 'ASC' } }),
+      this.ds.getRepository(DiagoneLocationEntity).find({ where: { isActive: true, companyId: company }, order: { name: 'ASC' } }),
+      this.ds.getRepository(TechnicianEntity).find({ where: { companyId: company }, order: { name: 'ASC' } }),
+      this.ds
+        .getRepository(TechnicianLeaveEntity)
+        .createQueryBuilder('l')
+        .innerJoin(TechnicianEntity, 't', 't.id = l.technicianId')
+        .where('t.companyId = :company', { company })
+        .orderBy('l.date', 'ASC')
+        .getMany(),
       this.ds.getRepository(QuestionSetEntity).find({ order: { name: 'ASC', version: 'DESC' } }),
       this.ds.getRepository(IcdCodeEntity).find({ order: { code: 'ASC' } }),
       this.settings.get<string[]>('declineReasons'),
@@ -78,6 +87,7 @@ export class ReferenceService {
   }
 
   async createTest(user: AuthUser, dto: TestTypeDto) {
+    assertPlatformAdmin(user);
     if (await this.ds.getRepository(TestTypeEntity).exists({ where: { id: dto.id } })) throw conflict('CONFLICT_UNIQUE', `Test ${dto.id} already exists.`);
     await this.ds.getRepository(TestTypeEntity).insert({ ...dto, isActive: true });
     await this.audit.log(user, { category: 'admin', action: 'Test added', detail: `${dto.code} (${dto.cpt})`, entityId: dto.id });
@@ -86,6 +96,7 @@ export class ReferenceService {
 
   /** Deactivating a test hides it from panels; existing orders are unaffected. */
   async updateTest(user: AuthUser, id: string, dto: UpdateTestTypeDto) {
+    assertPlatformAdmin(user);
     const res = await this.ds.getRepository(TestTypeEntity).update(id, dto);
     if (!res.affected) throw notFound('Test');
     await this.audit.log(user, { category: 'admin', action: 'Test updated', detail: `${id}: ${Object.keys(dto).join(', ')}`, entityId: id });
@@ -93,7 +104,7 @@ export class ReferenceService {
   }
 
   async setSkills(user: AuthUser, technicianId: string, skills: string[]) {
-    const t = await this.ds.getRepository(TechnicianEntity).findOne({ where: { id: technicianId } });
+    const t = await this.ds.getRepository(TechnicianEntity).findOne({ where: { id: technicianId, companyId: companyKey(user) } });
     if (!t) throw notFound('Technician');
     const unique = [...new Set(skills)];
     const known = await this.ds.getRepository(TestTypeEntity).count({ where: { id: In(unique) } });
@@ -104,13 +115,14 @@ export class ReferenceService {
   }
 
   async addLeave(user: AuthUser, technicianId: string, date: string, reason: string) {
-    if (!(await this.ds.getRepository(TechnicianEntity).exists({ where: { id: technicianId } }))) throw notFound('Technician');
+    if (!(await this.ds.getRepository(TechnicianEntity).exists({ where: { id: technicianId, companyId: companyKey(user) } }))) throw notFound('Technician');
     await this.ds.getRepository(TechnicianLeaveEntity).upsert({ id: newId('lv'), technicianId, date, reason }, ['technicianId', 'date']);
     await this.audit.log(user, { category: 'booking', action: 'Technician unavailable', detail: `${date}: ${reason}`, entityId: technicianId });
     return { technicianId, date, reason };
   }
 
   async removeLeave(user: AuthUser, technicianId: string, date: string) {
+    if (!(await this.ds.getRepository(TechnicianEntity).exists({ where: { id: technicianId, companyId: companyKey(user) } }))) throw notFound('Technician');
     await this.ds.getRepository(TechnicianLeaveEntity).delete({ technicianId, date });
     await this.audit.log(user, { category: 'booking', action: 'Technician available again', detail: date, entityId: technicianId });
     return null;
@@ -118,6 +130,7 @@ export class ReferenceService {
 
   /** Question sets are versioned: a new version is a new row; published versions never change. */
   async createQuestionSet(user: AuthUser, dto: QuestionSetDto) {
+    assertPlatformAdmin(user);
     let version = 1;
     if (dto.basedOn) {
       const base = await this.ds.getRepository(QuestionSetEntity).findOne({ where: { id: dto.basedOn } });
@@ -140,6 +153,7 @@ export class ReferenceService {
   }
 
   async setSetting(user: AuthUser, key: string, value: unknown) {
+    assertPlatformAdmin(user);
     const allowed = ['holidays', 'declineReasons', 'cstOptions'];
     if (!allowed.includes(key)) throw badRequest('VALIDATION_FAILED', `Unknown setting. Use one of: ${allowed.join(', ')}.`);
     if (!Array.isArray(value) || !value.every((v) => typeof v === 'string')) throw badRequest('VALIDATION_FAILED', 'Value must be a list of strings.');

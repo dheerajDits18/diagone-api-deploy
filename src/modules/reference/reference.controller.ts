@@ -13,8 +13,8 @@ export class ReferenceController {
 
   @Get('reference')
   @ApiOperation({ summary: 'Everything the app loads at start: test catalog, Diagone locations, technicians and leave, question sets, ICD-10 library, decline reasons, time windows, hold rules, holidays.' })
-  bundle() {
-    return this.ref.bundle();
+  bundle(@CurrentUser() user: AuthUser) {
+    return this.ref.bundle(user);
   }
 
   @Post('reference/icd-codes')

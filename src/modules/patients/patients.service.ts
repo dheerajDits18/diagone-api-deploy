@@ -5,7 +5,7 @@ import type { Patient } from '../../contracts/domain';
 import type { AuthUser } from '../../common/auth-user';
 import { badRequest, conflict, forbidden, notFound } from '../../common/errors';
 import { Paged } from '../../common/interceptors/response.interceptor';
-import { AccessPolicyService } from '../../core/access-policy.service';
+import { AccessPolicyService, companyKey } from '../../core/access-policy.service';
 import { AuditService } from '../../core/audit.service';
 import { CounterService } from '../../core/counter.service';
 import { PatientEntity, PracticeEntity } from '../../database/entities';
@@ -22,7 +22,7 @@ export class PatientsService {
   ) {}
 
   async list(user: AuthUser, q: ListPatientsQueryDto): Promise<Paged<Patient>> {
-    const qb = this.ds.getRepository(PatientEntity).createQueryBuilder('p');
+    const qb = this.ds.getRepository(PatientEntity).createQueryBuilder('p').where('p.companyId = :company', { company: companyKey(user) });
     if (user.scope === 'practice' && !user.isSuperAdmin) qb.andWhere('p.practiceId = :pid', { pid: user.practiceId ?? '__none__' });
     else if (q.practiceId) qb.andWhere('p.practiceId = :pid', { pid: q.practiceId });
     if (user.scope === 'assigned' && !user.isSuperAdmin) {
@@ -35,7 +35,7 @@ export class PatientsService {
 
   async get(user: AuthUser, id: string): Promise<Patient> {
     const p = await this.ds.getRepository(PatientEntity).findOne({ where: { id } });
-    if (!p || !this.access.canSeePractice(user, p.practiceId)) throw notFound('Patient');
+    if (!p || !this.access.canSeePractice(user, { id: p.practiceId, companyId: p.companyId })) throw notFound('Patient');
     await this.audit.log(user, { category: 'phi_access', action: 'Patient viewed', detail: `Patient record ${p.mrn} opened.`, entityId: id, sensitive: true });
     return this.access.maskPatient(user, patientDto(p));
   }
@@ -45,7 +45,7 @@ export class PatientsService {
     if (!practiceId) throw badRequest('VALIDATION_FAILED', 'practiceId is required.');
     if (dto.practiceId && dto.practiceId !== practiceId) throw forbidden('You can only add patients to your own practice.');
     const row = await this.ds.transaction(async (m) => {
-      if (!(await m.getRepository(PracticeEntity).exists({ where: { id: practiceId } }))) throw notFound('Practice');
+      if (!(await m.getRepository(PracticeEntity).exists({ where: { id: practiceId, companyId: companyKey(user) } }))) throw notFound('Practice');
       const p = await createPatientRow(m, this.counters, practiceId, dto);
       await this.audit.log(user, { category: 'order', action: 'Patient added', detail: `Patient ${p.mrn} added.`, entityId: p.id, sensitive: true }, m);
       return p;
@@ -56,7 +56,7 @@ export class PatientsService {
   async update(user: AuthUser, id: string, dto: UpdatePatientDto): Promise<Patient> {
     await this.ds.transaction(async (m) => {
       const p = await m.getRepository(PatientEntity).findOne({ where: { id }, lock: { mode: 'pessimistic_write' } });
-      if (!p || !this.access.canSeePractice(user, p.practiceId)) throw notFound('Patient');
+      if (!p || !this.access.canSeePractice(user, { id: p.practiceId, companyId: p.companyId })) throw notFound('Patient');
       if (dto.version !== undefined && dto.version !== p.version) throw conflict('VERSION_CONFLICT', 'Someone else changed this patient. Reload and try again.');
       const { version: _v, ...patch } = dto;
       void _v;

@@ -27,4 +27,6 @@ export type AuthErrorCode =
 export interface InvitationResult {
   delivered: false;
   expiresAt: string;
+  /** The set-password link itself. Only on /admin routes, for a Super Admin to pass on; shown once, never stored. */
+  link?: string;
 }

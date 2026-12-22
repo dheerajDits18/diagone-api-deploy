@@ -12,6 +12,7 @@ import { newId } from '../../common/utils/ids';
 import type { Env } from '../../config/env';
 import { AuditService } from '../../core/audit.service';
 import {
+  CompanyEntity,
   DiagoneLocationEntity,
   PasswordResetTokenEntity,
   PermissionEntity,
@@ -70,6 +71,8 @@ const sha256 = (v: string) => createHash('sha256').update(v).digest('hex');
 const linkInvalid = () => new AppException('LINK_INVALID', 'This link has expired or was already used.', HttpStatus.BAD_REQUEST);
 const sessionExpired = () => new AppException('UNAUTHENTICATED', 'Session expired. Sign in again.', HttpStatus.UNAUTHORIZED);
 type RefreshOutcome = { ok: TokenPair } | { race: true } | { reused: { familyId: string; userId: string } } | { expired: true };
+const companySuspended = () =>
+  new AppException('COMPANY_SUSPENDED', "Your company's access is suspended. Contact your administrator.", HttpStatus.FORBIDDEN);
 const genericLoginError = () => new AppException('INVALID_CREDENTIALS', 'Email or password is incorrect.', HttpStatus.UNAUTHORIZED);
 
 @Injectable()
@@ -99,8 +102,10 @@ export class AuthService implements OnModuleInit {
 
   /** Loads an active user with role, permissions and groups. */
   async loadAuthUser(userId: string): Promise<AuthUser | null> {
-    const u = await this.users.findOne({ where: { id: userId }, relations: { role: { permissions: true }, groups: true } });
+    const u = await this.users.findOne({ where: { id: userId }, relations: { role: { permissions: true }, groups: true, company: true } });
     if (!u || u.status !== 'active') return null;
+    // A suspended company's users are refused on every request, whatever token they hold (SA3).
+    if (u.company && u.company.status !== 'active') return null;
     return {
       id: u.id,
       email: u.email,
@@ -157,6 +162,8 @@ export class AuthService implements OnModuleInit {
       throw genericLoginError();
     }
     if (user.status !== 'active') throw genericLoginError();
+    // After the password check, like the lock: only the account holder learns of the suspension.
+    if (user.companyId && !(await this.companyActive(this.users.manager, user.companyId))) throw companySuspended();
 
     // The lock was read before bcrypt ran, and parallel wrong guesses may have set it since (R4).
     // Claim the success with one conditional update: it waits for their updates and re-checks the
@@ -208,6 +215,7 @@ export class AuthService implements OnModuleInit {
       // Read again under the user's lock: a flow that held it may have revoked or rotated the token.
       const row = await repo.findOne({ where: { id: found.id }, relations: { user: { role: true } } });
       if (!user || !row || row.expiresAt < new Date() || user.status !== 'active') return { expired: true };
+      if (user.companyId && !(await this.companyActive(m, user.companyId))) return { expired: true };
       // Second guard: a token older than the last password change never refreshes, revoked or not.
       if (user.passwordChangedAt && user.passwordChangedAt > row.createdAt) return { expired: true };
       if (!row.revokedAt) {
@@ -260,6 +268,10 @@ export class AuthService implements OnModuleInit {
    */
   async sessionIsLive(userId: string, familyId: string): Promise<boolean> {
     return this.refreshTokens.exists({ where: { userId, familyId, revokedAt: IsNull(), expiresAt: MoreThan(new Date()) } });
+  }
+
+  private async companyActive(m: EntityManager, companyId: string): Promise<boolean> {
+    return m.getRepository(CompanyEntity).exists({ where: { id: companyId, status: 'active' } });
   }
 
   /** Signs out one session: the refresh token's family, else the access token's. Other devices stay signed in. */

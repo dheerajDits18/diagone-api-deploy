@@ -38,6 +38,11 @@ export function companyOf(user: Pick<AuthUser, 'companyId'>): string {
   return user.companyId;
 }
 
+/** Platform actions (the shared catalog, companies, role templates): Super Admins only; others get 404. */
+export function assertPlatformAdmin(user: Pick<AuthUser, 'isSuperAdmin'>): void {
+  if (!user.isSuperAdmin) throw notFound();
+}
+
 export function hasPermission(user: AuthUser, permission: Permission): boolean {
   return user.isSuperAdmin || user.permissions.has(permission);
 }

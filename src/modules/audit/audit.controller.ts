@@ -31,8 +31,11 @@ export class AuditController {
   @Get('audit')
   @RequirePermissions('audit:view')
   @ApiOperation({ summary: 'Append-only activity log, newest first.' })
-  async list(@Query() q: AuditQueryDto) {
+  async list(@CurrentUser() user: AuthUser, @Query() q: AuditQueryDto) {
+    // A company sees its own events; a Super Admin sees platform events (no company).
     const qb = this.ds.getRepository(AuditEventEntity).createQueryBuilder('e');
+    if (user.companyId) qb.where('e.companyId = :company', { company: user.companyId });
+    else qb.where('e.companyId IS NULL');
     if (q.category) qb.andWhere('e.category = :c', { c: q.category });
     if (q.entityId) qb.andWhere('e.entityId = :id', { id: q.entityId });
     if (q.actorUserId) qb.andWhere('e.actorUserId = :a', { a: q.actorUserId });

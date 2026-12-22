@@ -7,7 +7,7 @@ import { DataSource } from 'typeorm';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
 import { createHash, randomBytes } from 'node:crypto';
-import { AuditEventEntity, StoredFileEntity, PasswordResetTokenEntity, RefreshTokenEntity } from '../src/database/entities';
+import { AuditEventEntity, CompanyEntity, StoredFileEntity, PasswordResetTokenEntity, RefreshTokenEntity } from '../src/database/entities';
 import { JwtService } from '@nestjs/jwt';
 import { AuthService } from '../src/modules/auth/auth.service';
 import { seed } from '../src/database/seed';
@@ -629,8 +629,9 @@ describe('Diagone API (e2e)', () => {
     });
 
     it('only a Super Admin can create an invitation link for a Super Admin (R11a)', async () => {
+      // A Super Admin belongs to no company, so a company's user admin cannot even find one (SA5).
       const refused = await as('ops').post('/users/us_super/resend-invitation');
-      expect(refused.status).toBe(403);
+      expect(refused.status).toBe(404);
       expect((await as('super').post('/users/us_super/resend-invitation')).status).toBe(200);
       // Other accounts still work for operations.
       expect((await as('ops').post('/users/us_luis/resend-invitation')).status).toBe(200);
@@ -652,14 +653,23 @@ describe('Diagone API (e2e)', () => {
       expect(r.status).toBe(403);
     });
 
-    it('the company owner creates a permission, a role and a user who gets exactly that access', async () => {
-      // Granted to the owner's own role: nobody can grant a permission they do not hold.
-      const perm = await as('owner').post('/permissions').send({ key: 'reports:export', module: 'Reports', label: 'Export reports', grantToRoles: ['company_owner'] });
-      expect(perm.status).toBe(201);
+    it('the company owner creates a role and a user who gets exactly that access (SA10, SA11, D3)', async () => {
+      // Permission keys are one platform catalog: only a Super Admin adds one.
+      const newKey = { key: 'reports:export', module: 'Reports', label: 'Export reports' };
+      expect((await as('owner').post('/permissions').send(newKey)).status).toBe(404);
+      expect((await as('super').post('/permissions').send(newKey)).status).toBe(201);
+      expect((await as('owner').patch('/permissions/reports:export').send({ label: 'Mine' })).status).toBe(404);
+      expect((await as('owner').delete('/permissions/reports:export')).status).toBe(404);
 
-      const role = await as('owner')
-        .post('/roles')
-        .send({ key: 'billing_clerk', label: 'Billing clerk', scope: 'all', home: 'billing', permissions: ['billing:manage', 'reports:export'] });
+      // Nobody grants a permission they do not hold.
+      const clerk = { key: 'billing_clerk', label: 'Billing clerk', scope: 'all', home: 'billing', permissions: ['billing:manage', 'reports:export'] };
+      const refused = await as('owner').post('/roles').send(clerk);
+      expect(refused.status).toBe(403);
+      // The Super Admin gives this company's owner role the new key.
+      const ownerRole = (await as('super').get('/admin/companies/co_default/roles/company_owner')).body.data;
+      expectOk(await as('super').put('/admin/companies/co_default/roles/company_owner/permissions').send({ permissions: [...ownerRole.permissions, 'reports:export'] }));
+
+      const role = await as('owner').post('/roles').send(clerk);
       expect(role.status).toBe(201);
       expect(role.body.data.permissions).toEqual(expect.arrayContaining(['billing:manage', 'reports:export']));
 
@@ -676,7 +686,6 @@ describe('Diagone API (e2e)', () => {
       expect(imp.status).toBe(200);
       tokens.clerk = imp.body.data.accessToken;
 
-      expect((await as('clerk').get('/invoices')).status).toBe(200);
       expect((await as('clerk').get('/orders')).status).toBe(403);
 
       // Grant at runtime: the next request sees it without a new token.
@@ -700,6 +709,43 @@ describe('Diagone API (e2e)', () => {
       expect((await as('nbOwner').get('/roles/billing_clerk')).status).toBe(404);
       const r = await as('nbOwner').post('/users').send({ firstName: 'Not', lastName: 'Allowed', email: 'not.allowed@northwind-balance.example', roleKey: 'billing_clerk' });
       expect(r.status).toBe(400);
+    });
+
+    it('the owner role keeps user:manage and role:manage and cannot be deleted (SA12)', async () => {
+      const own = (await as('owner').get('/roles/company_owner')).body.data.permissions as string[];
+      const without = (key: string) => ({ permissions: own.filter((k) => k !== key) });
+      expect((await as('owner').put('/roles/company_owner/permissions').send(without('role:manage'))).body.error.code).toBe('ROLE_PROTECTED');
+      expect((await as('super').put('/admin/companies/co_default/roles/company_owner/permissions').send(without('user:manage'))).body.error.code).toBe('ROLE_PROTECTED');
+      const template = (await as('super').get('/roles/company_owner')).body.data.permissions as string[];
+      expect((await as('super').put('/roles/company_owner/permissions').send({ permissions: template.filter((k) => k !== 'role:manage') })).status).toBe(409);
+      expect((await as('owner').delete('/roles/company_owner')).body.error.code).toBe('ROLE_PROTECTED');
+      expect((await as('super').delete('/admin/companies/co_default/roles/company_owner')).status).toBe(409);
+      expectOk(await as('owner').put('/roles/company_owner/permissions').send({ permissions: own }));
+    });
+
+    it('a Super Admin works on one company\'s roles; templates do not reach existing companies (SA10, D5)', async () => {
+      for (const who of ['ops', 'owner', 'nbOwner']) expect((await as(who).get('/admin/companies/co_second/roles')).status).toBe(404);
+      expect((await as('super').get('/admin/companies/co_missing/roles')).status).toBe(404);
+      const second = (await as('super').get('/admin/companies/co_second/roles')).body.data as { key: string; userCount: number; isSuperAdmin: boolean }[];
+      expect(second.map((r) => r.key)).toEqual(expect.arrayContaining(['company_owner', 'operations', 'clinic', 'technician']));
+      expect(second.some((r) => r.key === 'superadmin' || r.isSuperAdmin)).toBe(false);
+      expect(second.reduce((n, r) => n + r.userCount, 0)).toBe(Object.keys(SECOND_COMPANY_USERS).length);
+
+      const before = (await as('nbOwner').get('/roles/clinic')).body.data.label;
+      expectOk(await as('super').patch('/roles/clinic').send({ label: 'Clinic (template)' }));
+      expect((await as('super').get('/roles/clinic')).body.data.label).toBe('Clinic (template)');
+      expect((await as('nbOwner').get('/roles/clinic')).body.data.label).toBe(before);
+      expect((await as('owner').get('/roles/clinic')).body.data.label).toBe(before);
+      expectOk(await as('super').patch('/roles/clinic').send({ label: before }));
+
+      const made = await as('super').post('/admin/companies/co_second/roles').send({ key: 'front_desk', label: 'Front desk', scope: 'practice', permissions: ['order:create'] });
+      expect(made.status).toBe(201);
+      expect(made.body.data.isSuperAdmin).toBe(false);
+      expect((await as('nbOwner').get('/roles/front_desk')).status).toBe(200);
+      expect((await as('owner').get('/roles/front_desk')).status).toBe(404);
+      expect((await as('super').get('/roles/front_desk')).status).toBe(404);
+      expect((await as('super').patch('/admin/companies/co_default/roles/front_desk').send({ label: 'Front office' })).status).toBe(404);
+      expectOk(await as('super').delete('/admin/companies/co_second/roles/front_desk'));
     });
 
     it('the super admin role cannot be edited or deleted', async () => {
@@ -1135,32 +1181,273 @@ describe('Diagone API (e2e)', () => {
       expect(locked.status).toBe(409);
     });
 
-    it('billing still invoices the finalized order but only closes delivered ones (out of scope; shows the effect of delivery being off)', async () => {
-      const inv = await as('ops').post('/invoices').send({ practiceId: 'pr_lakeside', periodStart: date, periodEnd: date });
-      expectOk(inv);
-      expect((await as('ops').get(`/orders/${orderId}`)).body.data.status).toBe('result_finalized');
+  });
+
+  describe('closed modules (D4)', () => {
+    it('billing, intake, messages, tasks, notifications and the dashboard answer 404 until they are kept apart by company', async () => {
+      for (const path of ['/invoices', '/intake', '/threads', '/tasks', '/notifications', '/dashboard/summary', '/courses']) {
+        expect((await as('ops').get(path)).status, path).toBe(404);
+        expect((await as('owner').get(path)).status, path).toBe(404);
+      }
+      expect((await as('ops').post('/invoices').send({ practiceId: 'pr_lakeside' })).status).toBe(404);
     });
   });
 
-  describe('intake', () => {
-    it('converts a fax into an order held for missing information', async () => {
-      const list = await as('ops').get('/intake?limit=50');
+  describe('company boundary (SA3, SA4)', () => {
+    const second = (who: keyof typeof SECOND_COMPANY_USERS) => login(SECOND_COMPANY_USERS[who]);
+    const setStatus = (status: 'active' | 'suspended') => app.get(DataSource).getRepository(CompanyEntity).update('co_second', { status });
+
+    beforeAll(async () => {
+      tokens.nbOps = (await second('ops')).body.data.accessToken;
+      tokens.nbClinic = (await second('clinic')).body.data.accessToken;
+      tokens.nbOwner = (await second('owner')).body.data.accessToken;
+    });
+
+    it("another company's users see none of this company's orders, and each one is not found", async () => {
+      const list = await as('nbOps').get('/orders?limit=100');
       expect(list.status).toBe(200);
-      const item = (list.body.data as { id: string; status: string }[]).find((i) => !['converted', 'deleted'].includes(i.status));
-      expect(item).toBeDefined();
-      const r = await as('ops')
-        .post(`/intake/${item!.id}/convert`)
-        .send({
-          practiceId: 'pr_lakeside',
-          practiceLocationId: 'pl_lakeside_austin',
-          referringProviderId: 'rp_okafor',
-          patientId: 'p_bennett',
-          diagoneLocationId: 'dl_austin_s',
-          testIds: ['oae'],
-          missingInfo: 'Insurance card back side',
-        });
-      expectOk(r);
-      expect(JSON.stringify(r.body.data)).toContain('needs_information');
+      expect(list.body.data).toEqual([]);
+      expect((await as('nbOps').get('/orders/DG-24117')).status).toBe(404);
+      expect((await as('nbClinic').get('/orders/DG-24117')).status).toBe(404);
+      expect((await as('ops').get('/orders?limit=100')).body.data.length).toBeGreaterThan(0);
+    });
+
+    it("another company's users cannot open this company's patients or practices", async () => {
+      expect((await as('nbOps').get('/patients/p_reyes')).status).toBe(404);
+      expect((await as('nbOps').get('/practices/pr_lakeside')).status).toBe(404);
+      expect((await as('nbOps').patch('/practices/pr_lakeside').send({ phone: '(512) 555-0000' })).status).toBe(404);
+      expect((await as('ops').get('/practices/pr_nb_riverside')).status).toBe(404);
+    });
+
+    it('a Super Admin sees no company records (D2)', async () => {
+      const list = await as('super').get('/orders?limit=100');
+      expect(list.status).toBe(200);
+      expect(list.body.data).toEqual([]);
+      expect((await as('super').get('/orders/DG-24117')).status).toBe(404);
+      expect((await as('super').get('/patients/p_reyes')).status).toBe(404);
+    });
+
+    it('orders are made only from the caller\'s own company records (SA4)', async () => {
+      const own = { practiceLocationId: 'pl_nb_riverside', referringProviderId: 'rp_nb_cho', patientId: 'p_nb_quinn', diagoneLocationId: 'dl_nb_tulsa', testIds: ['cal'] };
+      const draft = await as('nbClinic').post('/orders').send(own);
+      expectOk(draft);
+      expect(draft.body.data.practiceId).toBe('pr_nb_riverside');
+      // The other company's own users see it; this company's do not.
+      expect((await as('nbOps').get(`/orders/${draft.body.data.id}`)).status).toBe(200);
+      expect((await as('ops').get(`/orders/${draft.body.data.id}`)).status).toBe(404);
+      // Another company's patient, location or practice is refused.
+      expect((await as('nbClinic').post('/orders').send({ ...own, patientId: 'p_reyes' })).status).toBe(400);
+      expect((await as('nbClinic').post('/orders').send({ ...own, diagoneLocationId: 'dl_austin_s' })).status).toBe(400);
+      expect((await as('nbOps').post('/orders').send({ ...own, practiceId: 'pr_lakeside', practiceLocationId: 'pl_lakeside_austin', referringProviderId: 'rp_patel', patientId: 'p_reyes' })).status).toBe(404);
+      expect((await as('nbClinic').patch(`/orders/${draft.body.data.id}`).send({ diagoneLocationId: 'dl_austin_s', version: draft.body.data.version })).status).toBe(400);
+    });
+
+    it('patient search and patient creation stay inside the company (SA4)', async () => {
+      const found = await as('nbOps').get('/patients?q=Reyes');
+      expect(found.status).toBe(200);
+      expect(found.body.data).toEqual([]);
+      expect((await as('nbOps').get('/patients?limit=100')).body.data.map((p: { id: string }) => p.id)).toEqual(['p_nb_quinn']);
+      const patient = { firstName: 'Test', lastName: 'Person', dob: '1980-01-01', sex: 'F', phone: '(918) 555-0199', email: 'test.person@mail.example', language: 'English', address: { line1: '1 Main St', city: 'Tulsa', state: 'OK', zip: '74103' } };
+      expect((await as('nbOps').post('/patients').send({ ...patient, practiceId: 'pr_lakeside' })).status).toBe(404);
+      expectOk(await as('nbOps').post('/patients').send({ ...patient, practiceId: 'pr_nb_riverside' }));
+    });
+
+    it('scheduling counts only the company\'s own locations and technicians (SA4)', async () => {
+      const own = await as('nbOps').get('/scheduling/availability?locationId=dl_nb_tulsa&testIds=cal&days=3');
+      expect(own.status).toBe(200);
+      expect((await as('nbOps').get('/scheduling/availability?locationId=dl_austin_s&testIds=cal&days=3')).status).toBe(404);
+      const sugg = await as('nbClinic').get('/scheduling/suggestions?practiceLocationId=pl_nb_riverside');
+      expect(sugg.status).toBe(200);
+      expect((sugg.body.data.items as { location: { id: string } }[]).map((i) => i.location.id)).toEqual(['dl_nb_tulsa']);
+      expect((await as('nbClinic').get('/scheduling/suggestions?practiceLocationId=pl_lakeside_austin')).status).toBe(404);
+      const from = new Date().toISOString().slice(0, 10);
+      const to = new Date(Date.now() + 60 * 86_400_000).toISOString().slice(0, 10);
+      const cal = await as('nbOps').get(`/scheduling/calendar?from=2026-01-01&to=${to}`);
+      expect(cal.status).toBe(200);
+      expect(cal.body.data).toEqual([]);
+      expect((await as('ops').get(`/scheduling/calendar?from=${from}&to=${to}`)).body.data.length).toBeGreaterThan(0);
+      expect((await as('nbOps').get('/slot-configs')).body.data).toEqual([]);
+      expect((await as('nbOps').post('/slot-configs').send({ locationId: 'dl_austin_s', occurrence: 'Daily', startDate: from, endDate: from, windows: ['w1'] })).status).toBe(404);
+    });
+
+    it('another company cannot list technicians for, confirm or move this company\'s orders (SA4)', async () => {
+      expect((await as('nbOps').get('/orders/DG-24117/eligible-technicians')).status).toBe(404);
+      expect((await as('nbOps').post('/orders/DG-24117/confirm').send({ technicianId: 't_nb_ada' })).status).toBe(404);
+      expect((await as('nbOps').post('/orders/DG-24117/move').send({ date: '2027-02-01', windowId: 'w1' })).status).toBe(404);
+    });
+
+    it('reference data, practices and providers list only the company\'s own (SA5)', async () => {
+      const ref = (await as('nbOps').get('/reference')).body.data;
+      expect(ref.diagoneLocations.map((l: { id: string }) => l.id)).toEqual(['dl_nb_tulsa']);
+      expect(ref.technicians.every((t: { id: string }) => t.id.startsWith('t_nb_'))).toBe(true);
+      expect(ref.testCatalog.length).toBeGreaterThan(0); // the catalog is shared
+      expect((await as('nbOps').get('/practices?limit=100')).body.data.map((p: { id: string }) => p.id)).toEqual(['pr_nb_riverside']);
+      expect((await as('nbOps').get('/providers?limit=100')).body.data.map((p: { id: string }) => p.id)).toEqual(['rp_nb_cho']);
+      expect((await as('ops').get('/practices?limit=100')).body.data.map((p: { id: string }) => p.id)).not.toContain('pr_nb_riverside');
+    });
+
+    it('another company cannot change this company\'s technicians or practices (SA5)', async () => {
+      expect((await as('nbOps').put('/technicians/t_jordan/skills').send({ skills: ['cal'] })).status).toBe(404);
+      expect((await as('nbOps').post('/technicians/t_jordan/leave').send({ date: '2027-03-01', reason: 'x' })).status).toBe(404);
+      expect((await as('nbOps').delete('/technicians/t_jordan/leave/2027-03-01')).status).toBe(404);
+      expect((await as('nbOps').post('/practices/pr_lakeside/bundles').send({ name: 'Nope', whenCpts: ['92517', '92518'], billAsCpt: '92519', price: 100 })).status).toBe(404);
+      expectOk(await as('nbOps').put('/technicians/t_nb_ben/skills').send({ skills: ['cal', 'tymp'] }));
+    });
+
+    it('only a Super Admin changes the shared catalog (SA5)', async () => {
+      const test = { id: 'sa5_probe', code: 'SA5', name: 'Probe', cpt: '92599', description: 'x', testingPrompt: 'x' };
+      expect((await as('nbOwner').post('/tests').send(test)).status).toBe(404);
+      expect((await as('ops').put('/settings/holidays').send({ value: [] })).status).toBe(404);
+      expect((await as('nbOwner').patch('/tests/cal').send({ name: 'Renamed' })).status).toBe(404);
+      expect((await as('super').post('/tests').send(test)).status).toBe(201);
+    });
+
+    it('users, groups, role matrix and audit stay inside the company (SA5)', async () => {
+      const users = (await as('nbOwner').get('/users?limit=100')).body.data.map((u: { id: string }) => u.id);
+      expect(users.length).toBeGreaterThan(0);
+      expect(users.every((id: string) => id.startsWith('us_nb_'))).toBe(true);
+      expect((await as('ops').get('/users?limit=100')).body.data.map((u: { id: string }) => u.id)).not.toContain('us_nb_owner');
+      expect((await as('super').get('/users?limit=100')).body.data.map((u: { id: string }) => u.id)).toEqual(['us_super']);
+      expect((await as('nbOwner').get('/users/us_luis')).status).toBe(404);
+      expect((await as('nbOwner').patch('/users/us_luis').send({ firstName: 'X' })).status).toBe(404);
+      expect((await as('nbOwner').post('/users/us_luis/resend-invitation')).status).toBe(404);
+      expect((await as('nbOwner').get('/user-groups')).body.data).toEqual([]);
+      const groupId = (await as('ops').get('/user-groups')).body.data[0].id;
+      expect((await as('nbOwner').patch(`/user-groups/${groupId}`).send({ name: 'Taken' })).status).toBe(404);
+      expect((await as('nbOwner').delete(`/user-groups/${groupId}`)).status).toBe(404);
+      expect((await as('nbOwner').post('/users').send({ firstName: 'Gi', lastName: 'Ro', email: 'gi.ro@northwind-balance.example', roleKey: 'operations', groupIds: [groupId] })).status).toBe(400);
+      expect((await as('nbOwner').get('/role-matrix')).body.data).toEqual({});
+      const audit = (await as('nbOwner').get('/audit?limit=200')).body.data.map((e: { entityId: string }) => e.entityId);
+      expect(audit).not.toContain('DG-24117');
+      expect((await as('ops').get('/audit?limit=200')).body.data.length).toBeGreaterThan(0);
+    });
+
+    it('a suspended company cannot sign in, and its tokens stop working', async () => {
+      const before = await second('ops');
+      expect(before.status).toBe(200);
+      await setStatus('suspended');
+      try {
+        const refused = await second('ops');
+        expect(refused.status).toBe(403);
+        expect(refused.body.error.code).toBe('COMPANY_SUSPENDED');
+        expect((await second('ops').then(() => login(SECOND_COMPANY_USERS.ops, 'wrong-password-1'))).body.error.code).toBe('INVALID_CREDENTIALS');
+        expect((await http.get(`${API}/auth/me`).set('Authorization', `Bearer ${before.body.data.accessToken}`)).status).toBe(401);
+        expect((await http.post(`${API}/auth/refresh`).send({ refreshToken: before.body.data.refreshToken })).status).toBe(401);
+        // Other companies are not affected.
+        expect((await as('ops').get('/auth/me')).status).toBe(200);
+      } finally {
+        await setStatus('active');
+      }
+      expect((await second('ops')).status).toBe(200);
+    });
+  });
+
+  describe('companies (SA6 to SA9)', () => {
+    const tokenOf = (link: string) => new URL(link).searchParams.get('token')!;
+    const make = (name: string, email: string) =>
+      as('super').post('/admin/companies').send({ name, owner: { firstName: 'Avery', lastName: 'Stone', email } });
+
+    it('every /admin route answers 404 to anyone but a Super Admin (SA6)', async () => {
+      for (const who of ['ops', 'owner', 'clinic', 'nbOwner']) {
+        expect((await as(who).get('/admin/overview')).status).toBe(404);
+        expect((await as(who).get('/admin/companies')).status).toBe(404);
+        expect((await as(who).get('/admin/companies/co_default')).status).toBe(404);
+        expect((await as(who).post('/admin/companies').send({ name: 'Sneaky', owner: { firstName: 'A', lastName: 'B', email: 'sneaky@example.com' } })).status).toBe(404);
+        expect((await as(who).patch('/admin/companies/co_second').send({ status: 'suspended', version: 1 })).status).toBe(404);
+        expect((await as(who).post('/admin/companies/co_second/owner/invitation')).status).toBe(404);
+      }
+      expect((await http.get(`${API}/admin/companies`)).status).toBe(401);
+      expect((await as('super').get('/admin/companies/co_missing')).status).toBe(404);
+    });
+
+    it('creates a company with its roles and owner, and the owner signs in from the link to an empty company (SA7, SA9)', async () => {
+      const r = await make('Harbor Vestibular', 'avery@harbor-vestibular.example');
+      expect(r.status).toBe(201);
+      expect(r.headers['cache-control']).toBe('no-store');
+      const { company, invitation } = r.body.data;
+      expect(invitation.delivered).toBe(false);
+      expect(invitation.link).toMatch(/\/reset-password\?token=.+&invite=1$/);
+      expect(company).toMatchObject({ name: 'Harbor Vestibular', status: 'active', userCount: 1, owner: { email: 'avery@harbor-vestibular.example', invitation: 'pending' } });
+      expect(r.body.message).toMatch(/No email was sent/);
+
+      // The link is never stored or audited.
+      const audit = await app.get(DataSource).getRepository(AuditEventEntity).find({ where: { entityId: company.id } });
+      expect(audit.map((e) => e.action).sort()).toEqual(['Company created', 'Owner invited']);
+      expect(audit.every((e) => e.companyId === null && !e.detail.includes(tokenOf(invitation.link)) && !/Avery|Stone|Harbor/.test(e.detail))).toBe(true);
+
+      expectOk(await http.post(`${API}/auth/reset-password`).send({ token: tokenOf(invitation.link), newPassword: 'Harbor-Owner-42' }));
+      const signedIn = await login('avery@harbor-vestibular.example', 'Harbor-Owner-42');
+      expect(signedIn.status).toBe(200);
+      tokens.harbor = signedIn.body.data.accessToken;
+      expect((await as('harbor').get('/auth/me')).body.data.company).toEqual({ id: company.id, name: 'Harbor Vestibular' });
+      const roles = (await as('harbor').get('/roles')).body.data.map((x: { key: string }) => x.key);
+      expect(roles).toEqual(expect.arrayContaining(['company_owner', 'operations', 'clinic', 'technician']));
+      expect(roles).not.toContain('superadmin');
+      expect((await as('harbor').get('/users?limit=100')).body.data.map((u: { email: string }) => u.email)).toEqual(['avery@harbor-vestibular.example']);
+      expect((await as('harbor').get('/orders?limit=100')).body.data).toEqual([]);
+      expect((await as('harbor').get('/practices?limit=100')).body.data).toEqual([]);
+      expect((await as('harbor').get('/reference')).body.data.diagoneLocations).toEqual([]);
+
+      const detail = (await as('super').get(`/admin/companies/${company.id}`)).body.data;
+      expect(detail.owner.invitation).toBe('accepted');
+      const again = await as('super').post(`/admin/companies/${company.id}/owner/invitation`);
+      expect(again.status).toBe(409);
+    });
+
+    it('refuses a taken company name or email, and a bad request (SA7)', async () => {
+      expect((await make('harbor VESTIBULAR ', 'someone.else@example.com')).body.error.code).toBe('CONFLICT_UNIQUE');
+      expect((await make('Brand New Co', 'PRIYA.Natarajan@diagone.example')).status).toBe(409);
+      expect((await as('super').get('/admin/companies?q=Brand')).body.data).toEqual([]);
+      expect((await as('super').post('/admin/companies').send({ name: 'No Owner' })).status).toBe(400);
+      expect((await as('super').post('/admin/companies').send({ name: 'Bad Email', owner: { firstName: 'A', lastName: 'B', email: 'nope' } })).status).toBe(400);
+    });
+
+    it('a new owner link ends the earlier one, and an expired link is refused (SA8)', async () => {
+      const first = (await make('Summit Balance', 'jo@summit-balance.example')).body.data;
+      const second = await as('super').post(`/admin/companies/${first.company.id}/owner/invitation`);
+      expect(second.status).toBe(200);
+      expect(second.headers['cache-control']).toBe('no-store');
+      const old = await http.post(`${API}/auth/reset-password`).send({ token: tokenOf(first.invitation.link), newPassword: 'Summit-Owner-42' });
+      expect(old.body.error.code).toBe('LINK_INVALID');
+      const third = (await as('super').post(`/admin/companies/${first.company.id}/owner/invitation`)).body.data;
+      await app.get(DataSource).getRepository(PasswordResetTokenEntity).update(
+        { tokenHash: createHash('sha256').update(tokenOf(third.link)).digest('hex') },
+        { expiresAt: new Date(Date.now() - 1000) },
+      );
+      expect((await as('super').get(`/admin/companies/${first.company.id}`)).body.data.owner.invitation).toBe('expired');
+      expect((await http.post(`${API}/auth/reset-password`).send({ token: tokenOf(third.link), newPassword: 'Summit-Owner-42' })).body.error.code).toBe('LINK_INVALID');
+      expect((await as('super').get('/admin/companies?invitation=expired')).body.data.map((c: { id: string }) => c.id)).toContain(first.company.id);
+    });
+
+    it('suspending ends the company\'s sessions and blocks sign-in; reactivating restores it (SA6)', async () => {
+      const id = (await as('super').get('/admin/companies?q=Harbor')).body.data[0].id;
+      const { version } = (await as('super').get(`/admin/companies/${id}`)).body.data;
+      expect((await as('super').patch(`/admin/companies/${id}`).send({ status: 'suspended', version: version + 5 })).body.error.code).toBe('VERSION_CONFLICT');
+      expect((await as('super').patch(`/admin/companies/${id}`).send({ name: 'Northwind Balance', version })).status).toBe(409);
+      const suspended = await as('super').patch(`/admin/companies/${id}`).send({ status: 'suspended', version });
+      expect(suspended.status).toBe(200);
+      expect(suspended.body.data.status).toBe('suspended');
+      expect((await as('harbor').get('/auth/me')).status).toBe(401);
+      expect((await login('avery@harbor-vestibular.example', 'Harbor-Owner-42')).body.error.code).toBe('COMPANY_SUSPENDED');
+      expect((await as('super').get('/admin/companies?status=suspended')).body.data.map((c: { id: string }) => c.id)).toEqual([id]);
+      const back = await as('super').patch(`/admin/companies/${id}`).send({ status: 'active', name: 'Harbor Vestibular Group', version: suspended.body.data.version });
+      expect(back.body.data).toMatchObject({ status: 'active', name: 'Harbor Vestibular Group' });
+      expect((await login('avery@harbor-vestibular.example', 'Harbor-Owner-42')).status).toBe(200);
+      const actions = (await app.get(DataSource).getRepository(AuditEventEntity).find({ where: { entityId: id } })).map((e) => e.action);
+      expect(actions).toEqual(expect.arrayContaining(['Company suspended', 'Company reactivated', 'Company renamed']));
+    });
+
+    it('the dashboard shows counts and platform events, never patient data (SA6, D2)', async () => {
+      const o = (await as('super').get('/admin/overview')).body.data;
+      expect(o.companies.total).toBeGreaterThanOrEqual(4);
+      expect(o.companies.active + o.companies.suspended).toBe(o.companies.total);
+      expect(o.ownerInvitationsPending).toBeGreaterThanOrEqual(0);
+      expect(o.recentCompanies[0].name).toBe('Summit Balance');
+      expect(o.activity.length).toBeGreaterThan(0);
+      expect(JSON.stringify(o)).not.toMatch(/p_reyes|DG-24117|Reyes/);
+      const page = await as('super').get('/admin/companies?limit=2&offset=0');
+      expect(page.body.data).toHaveLength(2);
+      expect(page.body.meta.total).toBe(o.companies.total);
     });
   });
 
