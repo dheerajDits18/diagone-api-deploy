@@ -7,6 +7,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
 import { PermissionsGuard } from './common/guards/permissions.guard';
+import { THROTTLERS } from './common/throttle';
 import { ResponseInterceptor } from './common/interceptors/response.interceptor';
 import { validateEnv, type Env } from './config/env';
 import { CoreModule } from './core/core.module';
@@ -34,7 +35,7 @@ import { UsersModule } from './modules/users/users.module';
         dataSourceOptions(config.get('DATABASE_URL', { infer: true }), { ssl: config.get('DB_SSL', { infer: true }), logging: config.get('DB_LOGGING', { infer: true }) }),
     }),
     TypeOrmModule.forFeature(ENTITIES),
-    ThrottlerModule.forRoot([{ name: 'default', ttl: 60_000, limit: 300 }]),
+    ThrottlerModule.forRoot(THROTTLERS),
     ScheduleModule.forRoot(),
     CoreModule,
     AuthModule,
@@ -51,8 +52,9 @@ import { UsersModule } from './modules/users/users.module';
     HealthModule,
   ],
   providers: [
-    { provide: APP_GUARD, useClass: ThrottlerGuard },
+    // JWT first, so the throttler can key signed-in calls by user (see common/throttle.ts).
     { provide: APP_GUARD, useClass: JwtAuthGuard },
+    { provide: APP_GUARD, useClass: ThrottlerGuard },
     { provide: APP_GUARD, useClass: PermissionsGuard },
     { provide: APP_INTERCEPTOR, useClass: ResponseInterceptor },
     { provide: APP_FILTER, useClass: AllExceptionsFilter },

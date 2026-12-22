@@ -15,6 +15,7 @@
     "migration:revert": "npm run typeorm -- migration:revert",
     "seed": "ts-node src/database/seed.cli.ts",
     "seed:reset": "ts-node src/database/seed.cli.ts --reset",
+    "invite": "ts-node src/database/invite.cli.ts",
     "test": "vitest run",
     "test:e2e": "vitest run --config vitest.config.e2e.ts"
   },

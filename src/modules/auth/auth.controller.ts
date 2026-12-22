@@ -4,8 +4,9 @@ import { Throttle } from '@nestjs/throttler';
 import type { Request } from 'express';
 import type { AuthUser } from '../../common/auth-user';
 import { CurrentUser, Public, ResponseMessage } from '../../common/decorators';
+import { byIp, byIpAndEmail, byIpAndToken, SIGN_IN_IP_LIMIT } from '../../common/throttle';
 import { AuthService } from './auth.service';
-import { ChangePasswordDto, ForgotPasswordDto, LoginDto, RefreshDto, ResetPasswordDto } from './auth.dto';
+import { ChangePasswordDto, ForgotPasswordDto, LoginDto, LogoutDto, RefreshDto, ResetPasswordDto } from './auth.dto';
 
 type Req_ = Request & { requestId?: string };
 const meta = (req: Req_) => ({ ip: req.ip, userAgent: req.header('user-agent'), requestId: req.requestId });
@@ -16,7 +17,7 @@ export class AuthController {
   constructor(private readonly auth: AuthService) {}
 
   @Public()
-  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @Throttle({ default: { limit: 10, ttl: 60_000, getTracker: byIpAndEmail }, ...SIGN_IN_IP_LIMIT })
   @Post('login')
   @HttpCode(200)
   @ApiOperation({ summary: 'Sign in with email and password. Returns access + refresh tokens and the session profile (user, role, permissions).' })
@@ -25,10 +26,14 @@ export class AuthController {
   }
 
   @Public()
-  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  // Refresh tokens are single-use, so a per-token key means nothing: limit per IP, sized for one shared frontend.
+  @Throttle({ default: { limit: 300, ttl: 60_000, getTracker: byIp } })
   @Post('refresh')
   @HttpCode(200)
-  @ApiOperation({ summary: 'Rotate the refresh token and get a new access token. Reusing an old refresh token signs out that session family.' })
+  @ApiOperation({
+    summary:
+      'Rotate the refresh token and get a new access token. A token rotated in the last 30 seconds answers REFRESH_RACE (retry with the newer token); reusing an older one signs out that session.',
+  })
   refresh(@Body() dto: RefreshDto, @Req() req: Req_) {
     return this.auth.refresh(dto.refreshToken, meta(req));
   }
@@ -37,7 +42,8 @@ export class AuthController {
   @Post('logout')
   @HttpCode(200)
   @ResponseMessage('Signed out.')
-  async logout(@CurrentUser() user: AuthUser, @Body() dto: Partial<RefreshDto>) {
+  @ApiOperation({ summary: 'Sign out this session only. Other devices stay signed in.' })
+  async logout(@CurrentUser() user: AuthUser, @Body() dto: LogoutDto) {
     await this.auth.logout(user, dto?.refreshToken);
     return null;
   }
@@ -50,7 +56,7 @@ export class AuthController {
   }
 
   @Public()
-  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @Throttle({ default: { limit: 5, ttl: 60_000, getTracker: byIpAndEmail }, ...SIGN_IN_IP_LIMIT })
   @Post('forgot-password')
   @HttpCode(200)
   @ResponseMessage('If that email has an account, a reset link is on its way.')
@@ -60,7 +66,7 @@ export class AuthController {
   }
 
   @Public()
-  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @Throttle({ default: { limit: 10, ttl: 60_000, getTracker: byIpAndToken }, ...SIGN_IN_IP_LIMIT })
   @Post('reset-password')
   @HttpCode(200)
   @ResponseMessage('Password updated. Sign in with your new password.')
@@ -70,12 +76,14 @@ export class AuthController {
   }
 
   @ApiBearerAuth()
+  // Checks the current password, so limit guessing per signed-in user.
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @Post('change-password')
   @HttpCode(200)
-  @ResponseMessage('Password changed.')
-  async change(@CurrentUser() user: AuthUser, @Body() dto: ChangePasswordDto) {
-    await this.auth.changePassword(user, dto.currentPassword, dto.newPassword);
-    return null;
+  @ResponseMessage('Password changed. Other devices were signed out.')
+  @ApiOperation({ summary: 'Change the password. This session stays signed in with the new tokens returned; every other session is signed out.' })
+  change(@CurrentUser() user: AuthUser, @Body() dto: ChangePasswordDto, @Req() req: Req_) {
+    return this.auth.changePassword(user, dto.currentPassword, dto.newPassword, meta(req));
   }
 
   @ApiBearerAuth()

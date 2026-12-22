@@ -12,10 +12,19 @@ export interface Env {
   STORAGE_DIR: string;
   APP_URL: string;
   RUN_SCHEDULER: boolean;
+  /** Proxies in front of the API whose X-Forwarded-For is trusted (Render: 1). 0 trusts none. */
+  TRUST_PROXY_HOPS: number;
 }
 
+/** Signing secret used only when NODE_ENV is explicitly development or test. It is public: never accept it elsewhere. */
+export const DEV_ACCESS_SECRET = 'dev-only-access-secret-change-me-0123456789';
+const NODE_ENVS: readonly Env['NODE_ENV'][] = ['development', 'test', 'production'];
+
 export function validateEnv(raw: Record<string, unknown>): Env {
-  const nodeEnv = (raw.NODE_ENV as Env['NODE_ENV']) ?? 'development';
+  // A missing NODE_ENV gets production's rules, so a hosted service that forgets it cannot fall back to the public dev secret.
+  const nodeEnv = (raw.NODE_ENV ?? 'production') as Env['NODE_ENV'];
+  if (!NODE_ENVS.includes(nodeEnv)) throw new Error(`NODE_ENV must be one of ${NODE_ENVS.join(', ')}`);
+  const local = nodeEnv === 'development' || nodeEnv === 'test';
   const str = (k: string, d?: string) => {
     const v = raw[k];
     if (typeof v === 'string' && v.length > 0) return v;
@@ -28,12 +37,13 @@ export function validateEnv(raw: Record<string, unknown>): Env {
     if (!Number.isFinite(n)) throw new Error(`${k} must be a number`);
     return n;
   };
-  const secret = str('JWT_ACCESS_SECRET', nodeEnv === 'production' ? undefined : 'dev-only-access-secret-change-me-0123456789');
-  if (nodeEnv === 'production' && secret.length < 32) throw new Error('JWT_ACCESS_SECRET must be at least 32 characters');
+  const secret = str('JWT_ACCESS_SECRET', local ? DEV_ACCESS_SECRET : undefined);
+  if (!local && secret.length < 32) throw new Error('JWT_ACCESS_SECRET must be at least 32 characters');
+  if (!local && (secret === DEV_ACCESS_SECRET || secret.includes('change-me'))) throw new Error('JWT_ACCESS_SECRET must not be the development or example secret');
   return {
     NODE_ENV: nodeEnv,
     PORT: num('PORT', 4000),
-    DATABASE_URL: str('DATABASE_URL', nodeEnv === 'production' ? undefined : 'postgres://diagone:diagone@localhost:5432/diagone'),
+    DATABASE_URL: str('DATABASE_URL', !local ? undefined : 'postgres://diagone:diagone@localhost:5432/diagone'),
     DB_SSL: bool('DB_SSL', false),
     DB_LOGGING: bool('DB_LOGGING', false),
     CORS_ORIGINS: str('CORS_ORIGINS', 'http://localhost:3000').split(',').map((s) => s.trim()).filter(Boolean),
@@ -43,5 +53,6 @@ export function validateEnv(raw: Record<string, unknown>): Env {
     STORAGE_DIR: str('STORAGE_DIR', './storage'),
     APP_URL: str('APP_URL', 'http://localhost:3000'),
     RUN_SCHEDULER: bool('RUN_SCHEDULER', nodeEnv !== 'test'),
+    TRUST_PROXY_HOPS: num('TRUST_PROXY_HOPS', local ? 0 : 1),
   };
 }

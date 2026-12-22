@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { DataSource, In, IsNull, Not, type EntityManager } from 'typeorm';
 import type { AppUser, ModulePermission, RoleMatrix, UserGroup, UserRole } from '../../contracts/domain';
 import type { AuthUser } from '../../common/auth-user';
@@ -20,11 +20,10 @@ import {
   UserGroupMemberEntity,
 } from '../../database/entities';
 import { AuthService } from '../auth/auth.service';
+import { issueInvitation } from '../auth/invitation';
 import type { CreateUserDto, GroupDto, GroupPermissionDto, ListUsersQueryDto, UserFieldsDto } from './users.dto';
 
 export type AppUserDto = Omit<AppUser, 'role'> & { role: UserRole | null; roleKey: string; roleLabel: string; practiceId?: string; referringProviderId?: string };
-
-const INVITE_TTL_HOURS = 72;
 
 export function userDto(u: UserEntity): AppUserDto {
   return {
@@ -151,10 +150,7 @@ export class UsersService {
   async sendInvitation(actor: AuthUser, id: string): Promise<{ sent: true; expiresAt: string }> {
     const u = await this.ds.getRepository(UserEntity).findOne({ where: { id } });
     if (!u) throw notFound('User');
-    const token = randomBytes(32).toString('base64url');
-    const expiresAt = new Date(Date.now() + INVITE_TTL_HOURS * 3_600_000);
-    await this.ds.getRepository(PasswordResetTokenEntity).insert({ id: newId('inv'), userId: id, tokenHash: createHash('sha256').update(token).digest('hex'), expiresAt, usedAt: null });
-    const link = `${this.config.get('APP_URL', { infer: true })}/reset-password?token=${token}&invite=1`;
+    const { link, expiresAt } = await issueInvitation(this.ds.getRepository(PasswordResetTokenEntity), id, this.config.get('APP_URL', { infer: true }));
     if (this.config.get('NODE_ENV', { infer: true }) !== 'production') this.logger.log(`Invitation link for ${id}: ${link}`);
     await this.audit.log(actor, { category: 'admin', action: 'Invitation sent', detail: `${u.firstName} ${u.lastName}`, entityId: id });
     return { sent: true, expiresAt: expiresAt.toISOString() };
