@@ -1,4 +1,4 @@
-import { HttpStatus, Injectable, Logger } from '@nestjs/common';
+import { HttpStatus, Injectable, Logger, type OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -28,6 +28,15 @@ const RESET_TTL_MINUTES = 60;
 const IMPERSONATION_TTL_SECONDS = 30 * 60;
 /** A refresh token rotated this recently is a parallel request, not theft: refuse it without ending the session. */
 export const REFRESH_GRACE_MS = 30_000;
+
+let dummyHash: Promise<string> | undefined;
+/**
+ * A real cost-12 bcrypt hash of a random value. Sign-in compares unknown emails against it, so
+ * they take as long as real accounts and the response time does not reveal which emails exist.
+ */
+export function timingDummyHash(): Promise<string> {
+  return (dummyHash ??= bcrypt.hash(randomBytes(32).toString('base64url'), 12));
+}
 
 export interface TokenPair {
   accessToken: string;
@@ -61,7 +70,7 @@ type RefreshOutcome = { ok: TokenPair } | { race: true } | { reused: { familyId:
 const genericLoginError = () => new AppException('INVALID_CREDENTIALS', 'Email or password is incorrect.', HttpStatus.UNAUTHORIZED);
 
 @Injectable()
-export class AuthService {
+export class AuthService implements OnModuleInit {
   private readonly logger = new Logger('Auth');
 
   constructor(
@@ -75,6 +84,11 @@ export class AuthService {
     private readonly config: ConfigService<Env, true>,
     private readonly audit: AuditService,
   ) {}
+
+  /** Computes the timing hash at start-up, so the first unknown email is not slower than the rest. */
+  onModuleInit(): void {
+    void timingDummyHash();
+  }
 
   static hashPassword(password: string): Promise<string> {
     return bcrypt.hash(password, 12);
@@ -111,7 +125,9 @@ export class AuthService {
       .where('lower(u.email) = lower(:email)', { email })
       .getOne();
     if (!user) {
-      await bcrypt.compare(password, '$2a$12$abcdefghijklmnopqrstuuJ0QJkCjV2kH6r5Q4z6pY9M8q1i0bNa'); // equalise timing
+      // Same work as a wrong password for a real account (bcrypt plus a write), so timing reveals nothing.
+      await bcrypt.compare(password, await timingDummyHash());
+      await this.audit.log({ system: 'Auth' }, { category: 'session', action: 'Sign-in failed', detail: 'Failed sign-in for an unknown account.' });
       throw genericLoginError();
     }
     const ok = await bcrypt.compare(password, user.passwordHash);
@@ -212,6 +228,16 @@ export class AuthService {
   }
 
   /** Always succeeds so the endpoint cannot be used to discover accounts. */
+  /**
+   * Answers at once and does the lookup and link after the reply, so the response time is the same
+   * whether or not the email has an account. Errors are logged by name only: never the email.
+   */
+  requestPasswordReset(email: string): void {
+    setImmediate(() => {
+      this.forgotPassword(email).catch((e: unknown) => this.logger.error(`Password reset request failed: ${e instanceof Error ? e.name : 'unknown error'}`));
+    });
+  }
+
   async forgotPassword(email: string): Promise<void> {
     const user = await this.users.createQueryBuilder('u').where('lower(u.email) = lower(:email)', { email }).getOne();
     if (!user || user.status !== 'active') return;
@@ -230,6 +256,9 @@ export class AuthService {
    * working, and every session is signed out.
    */
   async resetPassword(token: string, newPassword: string): Promise<void> {
+    // Cheap check first, so a junk or used link costs no bcrypt work. The transaction below re-checks atomically.
+    const found = await this.resetTokens.findOne({ where: { tokenHash: sha256(token) } });
+    if (!found || found.usedAt || found.expiresAt < new Date()) throw linkInvalid();
     const passwordHash = await AuthService.hashPassword(newPassword);
     const { userId, invite } = await this.resetTokens.manager.transaction(async (m) => {
       const links = m.getRepository(PasswordResetTokenEntity);
