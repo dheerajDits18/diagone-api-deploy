@@ -6,8 +6,8 @@ import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
-import { createHash } from 'node:crypto';
-import { PasswordResetTokenEntity, RefreshTokenEntity } from '../src/database/entities';
+import { createHash, randomBytes } from 'node:crypto';
+import { AuditEventEntity, PasswordResetTokenEntity, RefreshTokenEntity } from '../src/database/entities';
 import { AuthService } from '../src/modules/auth/auth.service';
 import { seed } from '../src/database/seed';
 import { issueInvitation } from '../src/modules/auth/invitation';
@@ -216,18 +216,72 @@ describe('Diagone API (e2e)', () => {
     });
   });
 
-  describe('rate limits (A-4)', () => {
-    const attempt = (email: string, forwardedFor: string) =>
-      http.post(`${API}/auth/login`).set('X-Forwarded-For', forwardedFor).send({ email, password: 'Wrong-Password-1' });
+  describe('rate limits (A-4, R2)', () => {
+    const SECRET = process.env.PROXY_SHARED_SECRET!;
+    const wrong = (email: string) => http.post(`${API}/auth/login`).send({ email, password: 'Wrong-Password-1' });
+    const viaFrontend = (email: string, clientIp: string, secret = SECRET) =>
+      wrong(email).set('X-Diagone-Proxy-Secret', secret).set('X-Diagone-Client-IP', clientIp);
+    const express = () => app.getHttpAdapter().getInstance() as { set(key: string, value: unknown): void };
 
-    it('limits sign-in per account, ignores a spoofed X-Forwarded-For, and leaves other accounts alone', async () => {
-      const statuses: number[] = [];
-      for (let i = 0; i < 11; i++) statuses.push((await attempt('nobody.limit@example.com', `203.0.113.${i}`)).status);
-      expect(statuses.slice(0, 10).every((st) => st === 401)).toBe(true);
-      const limited = await attempt('nobody.limit@example.com', '198.51.100.7');
-      expect(limited.status).toBe(429);
-      expect(limited.body.error.code).toBe('RATE_LIMITED');
-      expect((await attempt('nobody.other@example.com', '203.0.113.1')).status).toBe(401);
+    it('behind one proxy hop, limits sign-in per account and ignores a spoofed X-Forwarded-For', async () => {
+      express().set('trust proxy', 1); // as on Render: the last X-Forwarded-For entry is the real client
+      try {
+        const attempt = (email: string, spoofed: string) => wrong(email).set('X-Forwarded-For', `${spoofed}, 198.51.100.50`);
+        const statuses: number[] = [];
+        for (let i = 0; i < 10; i++) statuses.push((await attempt('nobody.limit@example.com', `203.0.113.${i}`)).status);
+        expect(statuses.every((st) => st === 401)).toBe(true);
+        const limited = await attempt('nobody.limit@example.com', '203.0.113.200');
+        expect(limited.status).toBe(429);
+        expect(limited.body.error.code).toBe('RATE_LIMITED');
+        expect((await attempt('nobody.other@example.com', '203.0.113.1')).status).toBe(401);
+      } finally {
+        express().set('trust proxy', false);
+      }
+    });
+
+    it('ignores X-Diagone-Client-IP without the right proxy secret', async () => {
+      for (let i = 0; i < 5; i++) expect((await viaFrontend('nobody.wrongsecret@example.com', `203.0.113.${i}`, 'w'.repeat(48))).status).toBe(401);
+      for (let i = 5; i < 10; i++) expect((await wrong('nobody.wrongsecret@example.com').set('X-Diagone-Client-IP', `203.0.113.${i}`)).status).toBe(401);
+      expect((await viaFrontend('nobody.wrongsecret@example.com', '203.0.113.99', 'w'.repeat(48))).status).toBe(429);
+    });
+
+    it('with the right proxy secret, keeps each client IP in its own bucket', async () => {
+      for (let i = 0; i < 10; i++) expect((await viaFrontend('nobody.proxied@example.com', '192.0.2.10')).status).toBe(401);
+      expect((await viaFrontend('nobody.proxied@example.com', '192.0.2.10')).status).toBe(429);
+      expect((await viaFrontend('nobody.proxied@example.com', '192.0.2.11')).status).toBe(401);
+    });
+
+    it('records the client IP the frontend reports in the session and audit', async () => {
+      const requestId = 'e2e-proxy-client-ip-1';
+      const r = await http
+        .post(`${API}/auth/login`)
+        .set('X-Diagone-Proxy-Secret', SECRET)
+        .set('X-Diagone-Client-IP', '192.0.2.77')
+        .set('X-Request-Id', requestId)
+        .send({ email: 'ana.torres@lakeside-ent.example', password: DEMO_PASSWORD });
+      expect(r.status).toBe(200);
+      const ds = app.get(DataSource);
+      const hash = createHash('sha256').update(r.body.data.refreshToken).digest('hex');
+      expect((await ds.getRepository(RefreshTokenEntity).findOneByOrFail({ tokenHash: hash })).ip).toBe('192.0.2.77');
+      const audit = await ds.getRepository(AuditEventEntity).findOneByOrFail({ requestId, action: 'Signed in' });
+      expect(audit.ipAddress).toBe('192.0.2.77');
+
+      const spoofed = await http
+        .get(`${API}/auth/me`)
+        .set('Authorization', `Bearer ${r.body.data.accessToken}`)
+        .set('X-Diagone-Client-IP', '192.0.2.78');
+      expect(spoofed.status).toBe(200);
+    });
+
+    it('300 junk refresh tokens do not block a real refresh', async () => {
+      const s = await session('ebrandt@hillcountry-ear.example', 'Changed-Password-42'); // set in sessions (W2)
+      for (let batch = 0; batch < 6; batch++) {
+        const junk = await Promise.all(
+          Array.from({ length: 50 }, () => http.post(`${API}/auth/refresh`).send({ refreshToken: randomBytes(48).toString('base64url') })),
+        );
+        expect(junk.every((j) => j.status === 401)).toBe(true);
+      }
+      expect((await http.post(`${API}/auth/refresh`).send({ refreshToken: s.refreshToken })).status).toBe(200);
     });
   });
 
