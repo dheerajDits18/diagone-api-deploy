@@ -12,6 +12,8 @@ export interface Env {
   STORAGE_DIR: string;
   APP_URL: string;
   RUN_SCHEDULER: boolean;
+  /** Proxies in front of the API whose X-Forwarded-For is trusted (Render: 1). 0 trusts none. */
+  TRUST_PROXY_HOPS: number;
 }
 
 /** Signing secret used only when NODE_ENV is explicitly development or test. It is public: never accept it elsewhere. */
@@ -51,5 +53,6 @@ export function validateEnv(raw: Record<string, unknown>): Env {
     STORAGE_DIR: str('STORAGE_DIR', './storage'),
     APP_URL: str('APP_URL', 'http://localhost:3000'),
     RUN_SCHEDULER: bool('RUN_SCHEDULER', nodeEnv !== 'test'),
+    TRUST_PROXY_HOPS: num('TRUST_PROXY_HOPS', local ? 0 : 1),
   };
 }

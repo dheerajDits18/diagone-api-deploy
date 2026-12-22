@@ -18,6 +18,11 @@ describe('validateEnv', () => {
     expect(() => validateEnv({ NODE_ENV: 'production', DATABASE_URL: 'postgres://db/x', JWT_ACCESS_SECRET: 'change-me-to-a-long-random-string-of-32-plus-chars' })).toThrow(/development or example/);
   });
 
+  it('trusts one proxy hop outside development and none locally', () => {
+    expect(validateEnv({ NODE_ENV: 'development' }).TRUST_PROXY_HOPS).toBe(0);
+    expect(validateEnv({ NODE_ENV: 'production', DATABASE_URL: 'postgres://db/x', JWT_ACCESS_SECRET: strong }).TRUST_PROXY_HOPS).toBe(1);
+  });
+
   it('requires a database outside development and refuses unknown environments', () => {
     expect(() => validateEnv({ NODE_ENV: 'production', JWT_ACCESS_SECRET: strong })).toThrow(/DATABASE_URL/);
     expect(() => validateEnv({ NODE_ENV: 'staging', JWT_ACCESS_SECRET: strong })).toThrow(/NODE_ENV/);

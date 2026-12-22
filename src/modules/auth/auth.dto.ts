@@ -1,5 +1,5 @@
-import { ApiProperty } from '@nestjs/swagger';
-import { IsEmail, IsString, Matches, MaxLength, MinLength } from 'class-validator';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { IsEmail, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
 
 export const PASSWORD_RULE = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{10,128}$/;
 export const PASSWORD_MESSAGE = 'Password must be 10-128 characters with upper-case, lower-case and a number.';
@@ -11,6 +11,11 @@ export class LoginDto {
 
 export class RefreshDto {
   @ApiProperty() @IsString() @MinLength(20) @MaxLength(200) refreshToken!: string;
+}
+
+export class LogoutDto {
+  @ApiPropertyOptional({ description: "The session's refresh token. Without it, the session of the access token is signed out." })
+  @IsOptional() @IsString() @MinLength(20) @MaxLength(200) refreshToken?: string;
 }
 
 export class ForgotPasswordDto {
