@@ -5,7 +5,7 @@ import type { Patient } from '../../contracts/domain';
 import type { AuthUser } from '../../common/auth-user';
 import { badRequest, conflict, forbidden, notFound } from '../../common/errors';
 import { Paged } from '../../common/interceptors/response.interceptor';
-import { AccessPolicyService } from '../../core/access-policy.service';
+import { AccessPolicyService, companyKey } from '../../core/access-policy.service';
 import { AuditService } from '../../core/audit.service';
 import { CounterService } from '../../core/counter.service';
 import { PatientEntity, PracticeEntity } from '../../database/entities';
@@ -22,7 +22,7 @@ export class PatientsService {
   ) {}
 
   async list(user: AuthUser, q: ListPatientsQueryDto): Promise<Paged<Patient>> {
-    const qb = this.ds.getRepository(PatientEntity).createQueryBuilder('p');
+    const qb = this.ds.getRepository(PatientEntity).createQueryBuilder('p').where('p.companyId = :company', { company: companyKey(user) });
     if (user.scope === 'practice' && !user.isSuperAdmin) qb.andWhere('p.practiceId = :pid', { pid: user.practiceId ?? '__none__' });
     else if (q.practiceId) qb.andWhere('p.practiceId = :pid', { pid: q.practiceId });
     if (user.scope === 'assigned' && !user.isSuperAdmin) {
@@ -45,7 +45,7 @@ export class PatientsService {
     if (!practiceId) throw badRequest('VALIDATION_FAILED', 'practiceId is required.');
     if (dto.practiceId && dto.practiceId !== practiceId) throw forbidden('You can only add patients to your own practice.');
     const row = await this.ds.transaction(async (m) => {
-      if (!(await m.getRepository(PracticeEntity).exists({ where: { id: practiceId } }))) throw notFound('Practice');
+      if (!(await m.getRepository(PracticeEntity).exists({ where: { id: practiceId, companyId: companyKey(user) } }))) throw notFound('Practice');
       const p = await createPatientRow(m, this.counters, practiceId, dto);
       await this.audit.log(user, { category: 'order', action: 'Patient added', detail: `Patient ${p.mrn} added.`, entityId: p.id, sensitive: true }, m);
       return p;

@@ -1179,6 +1179,31 @@ describe('Diagone API (e2e)', () => {
       expect((await as('super').get('/patients/p_reyes')).status).toBe(404);
     });
 
+    it('orders are made only from the caller\'s own company records (SA4)', async () => {
+      const own = { practiceLocationId: 'pl_nb_riverside', referringProviderId: 'rp_nb_cho', patientId: 'p_nb_quinn', diagoneLocationId: 'dl_nb_tulsa', testIds: ['cal'] };
+      const draft = await as('nbClinic').post('/orders').send(own);
+      expectOk(draft);
+      expect(draft.body.data.practiceId).toBe('pr_nb_riverside');
+      // The other company's own users see it; this company's do not.
+      expect((await as('nbOps').get(`/orders/${draft.body.data.id}`)).status).toBe(200);
+      expect((await as('ops').get(`/orders/${draft.body.data.id}`)).status).toBe(404);
+      // Another company's patient, location or practice is refused.
+      expect((await as('nbClinic').post('/orders').send({ ...own, patientId: 'p_reyes' })).status).toBe(400);
+      expect((await as('nbClinic').post('/orders').send({ ...own, diagoneLocationId: 'dl_austin_s' })).status).toBe(400);
+      expect((await as('nbOps').post('/orders').send({ ...own, practiceId: 'pr_lakeside', practiceLocationId: 'pl_lakeside_austin', referringProviderId: 'rp_patel', patientId: 'p_reyes' })).status).toBe(404);
+      expect((await as('nbClinic').patch(`/orders/${draft.body.data.id}`).send({ diagoneLocationId: 'dl_austin_s', version: draft.body.data.version })).status).toBe(400);
+    });
+
+    it('patient search and patient creation stay inside the company (SA4)', async () => {
+      const found = await as('nbOps').get('/patients?q=Reyes');
+      expect(found.status).toBe(200);
+      expect(found.body.data).toEqual([]);
+      expect((await as('nbOps').get('/patients?limit=100')).body.data.map((p: { id: string }) => p.id)).toEqual(['p_nb_quinn']);
+      const patient = { firstName: 'Test', lastName: 'Person', dob: '1980-01-01', sex: 'F', phone: '(918) 555-0199', email: 'test.person@mail.example', language: 'English', address: { line1: '1 Main St', city: 'Tulsa', state: 'OK', zip: '74103' } };
+      expect((await as('nbOps').post('/patients').send({ ...patient, practiceId: 'pr_lakeside' })).status).toBe(404);
+      expectOk(await as('nbOps').post('/patients').send({ ...patient, practiceId: 'pr_nb_riverside' }));
+    });
+
     it('a suspended company cannot sign in, and its tokens stop working', async () => {
       const before = await second('ops');
       expect(before.status).toBe(200);

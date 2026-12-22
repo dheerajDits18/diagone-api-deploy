@@ -22,6 +22,7 @@ import {
   OrderTestEntity,
   PanelEntryEntity,
   PatientEntity,
+  PracticeEntity,
   PracticeLocationEntity,
   ReferringProviderEntity,
   TestTypeEntity,
@@ -86,7 +87,7 @@ export class OrdersService {
   async create(user: AuthUser, dto: CreateOrderDto): Promise<OrderDto> {
     const id = await this.ds.transaction(async (m) => {
       const practiceId = this.resolvePracticeId(user, dto.practiceId);
-      await this.validateRefs(m, practiceId, dto);
+      await this.validateRefs(m, companyOf(user), practiceId, dto);
       const orderId = await this.counters.nextOrderId(m);
       await m.getRepository(OrderEntity).insert({
         id: orderId,
@@ -127,7 +128,7 @@ export class OrdersService {
       }
       if (!isOps && !hasPermission(user, 'order:create')) throw forbidden();
       if (dto.practiceId && dto.practiceId !== order.practiceId) throw badRequest('VALIDATION_FAILED', 'An order cannot move to another practice.');
-      await this.validateRefs(m, order.practiceId, dto);
+      await this.validateRefs(m, order.companyId, order.practiceId, dto);
 
       const patch: Partial<OrderEntity> = {};
       const fields = ['practiceLocationId', 'referringProviderId', 'patientId', 'diagoneLocationId', 'diagnosisCodes', 'clinicalNote', 'technicianNote', 'insurancePaymentType', 'missingInfo'] as const;
@@ -399,8 +400,12 @@ export class OrdersService {
     return requested;
   }
 
-  /** Every referenced record must exist and belong to the order's practice. */
-  private async validateRefs(m: EntityManager, practiceId: string, dto: OrderFieldsDto): Promise<void> {
+  /**
+   * Every referenced record must exist, belong to the order's company and, for practice records,
+   * to the order's practice. Another company's records answer like missing ones.
+   */
+  private async validateRefs(m: EntityManager, companyId: string, practiceId: string, dto: OrderFieldsDto): Promise<void> {
+    if (!(await m.getRepository(PracticeEntity).exists({ where: { id: practiceId, companyId } }))) throw notFound('Practice');
     const checks: Promise<void>[] = [];
     const must = async (p: Promise<boolean>, msg: string) => {
       if (!(await p)) throw badRequest('VALIDATION_FAILED', msg);
@@ -408,7 +413,7 @@ export class OrdersService {
     if (dto.practiceLocationId) checks.push(must(m.getRepository(PracticeLocationEntity).exists({ where: { id: dto.practiceLocationId, practiceId } }), 'Practice location not found for this practice.'));
     if (dto.referringProviderId) checks.push(must(m.getRepository(ReferringProviderEntity).exists({ where: { id: dto.referringProviderId, practiceId } }), 'Referring provider not found for this practice.'));
     if (dto.patientId) checks.push(must(m.getRepository(PatientEntity).exists({ where: { id: dto.patientId, practiceId } }), 'Patient not found for this practice.'));
-    if (dto.diagoneLocationId) checks.push(must(m.getRepository(DiagoneLocationEntity).exists({ where: { id: dto.diagoneLocationId, isActive: true } }), 'Diagone location not found.'));
+    if (dto.diagoneLocationId) checks.push(must(m.getRepository(DiagoneLocationEntity).exists({ where: { id: dto.diagoneLocationId, companyId, isActive: true } }), 'Diagone location not found.'));
     if (dto.testIds?.length) {
       const unique = [...new Set(dto.testIds)];
       checks.push(must(m.getRepository(TestTypeEntity).count({ where: { id: In(unique), isActive: true } }).then((n) => n === unique.length), 'One or more tests are unknown or inactive.'));
