@@ -263,6 +263,21 @@ export class OrdersService {
     return { fileName: doc.fileName, data: await this.storage.get(doc.storageKey), meta: documentDto(doc) };
   }
 
+  /** Result PDFs open for anyone who may see the order (A2). A missing file is "not found", never a server error. */
+  async downloadResultFile(user: AuthUser, id: string, orderTestId: string, fileId: string): Promise<{ fileName: string; data: Buffer }> {
+    const order = await this.store.load(this.ds.manager, user, id);
+    const file = order.tests.find((t) => t.id === orderTestId)?.resultFiles.find((f) => f.id === fileId);
+    if (!file?.storageKey) throw notFound('File');
+    let data: Buffer;
+    try {
+      data = await this.storage.get(file.storageKey);
+    } catch {
+      throw notFound('File');
+    }
+    await this.audit.log(user, { category: 'phi_access', action: 'Result file downloaded', detail: file.id, entityId: order.id, sensitive: true });
+    return { fileName: file.fileName, data };
+  }
+
   /** Per-test insurance result (LLD 4.4.6). The order becomes insurance_verified when every test is covered or self-pay. */
   async setTestInsurance(user: AuthUser, id: string, orderTestId: string, dto: TestInsuranceDto): Promise<OrderDto> {
     await this.ds.transaction(async (m) => {

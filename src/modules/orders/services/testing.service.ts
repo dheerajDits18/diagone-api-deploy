@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, type EntityManager } from 'typeorm';
-import type { QuestionnaireResponse } from '../../../contracts/domain';
+import type { Question, QuestionnaireResponse } from '../../../contracts/domain';
 import type { AuthUser } from '../../../common/auth-user';
 import { badRequest, conflict, forbidden, notFound } from '../../../common/errors';
 import { addBusinessDays, todayISO } from '../../../common/utils/dates';
@@ -17,6 +17,7 @@ import {
   OrderTestEntity,
   ReportEntity,
   ResultFileEntity,
+  QuestionSetEntity,
   SignatureEntity,
   type DiagnosisForm,
 } from '../../../database/entities';
@@ -58,6 +59,26 @@ export class TestingService {
     private readonly storage: StorageService,
   ) {}
 
+  /**
+   * B7: a signature is a drawn image, never a typed name. The technician's name comes from the
+   * signed-in account, not from the request. Only the patient and the technician sign testing records.
+   */
+  private checkedSignature(user: AuthUser, s: SignatureInputDto, allowed: SignatureInputDto['signerRole'][] = ['patient', 'technician']): SignatureInputDto {
+    if (!allowed.includes(s.signerRole)) throw badRequest('VALIDATION_FAILED', 'This signature role is not allowed here.');
+    if (!s.image) throw badRequest('VALIDATION_FAILED', 'A drawn signature is required.');
+    return s.signerRole === 'technician' ? { ...s, signerName: user.name } : s;
+  }
+
+  /** B7: every visible required question of the question set must be answered. Returns the missing ids. */
+  private async missingAnswers(m: EntityManager, history: QuestionnaireResponse): Promise<string[]> {
+    const set = await m.getRepository(QuestionSetEntity).findOne({ where: { id: history.questionSetId, version: history.questionSetVersion } });
+    if (!set) throw badRequest('VALIDATION_FAILED', 'The medical history question set was not found.');
+    const answers = new Map(history.answers.map((a) => [a.questionId, a.value]));
+    const has = (q: Question) => (answers.get(q.id) ?? '').trim().length > 0;
+    const holds = (q: Question) => !q.showIf || (answers.get(q.showIf.questionId) ?? '').split('|').includes(q.showIf.value);
+    return (set.questions as Question[]).filter((q) => q.required && holds(q) && !has(q)).map((q) => q.id);
+  }
+
   async start(user: AuthUser, id: string): Promise<OrderDto> {
     return this.mutate(user, id, async (m, o) => {
       assertTransition(o.status, 'test_in_progress');
@@ -93,7 +114,7 @@ export class TestingService {
       await this.store.touch(m, o, { medicalHistoryDraft: value, resultsMedicalHistory: value });
       if (signatures) {
         await m.getRepository(SignatureEntity).delete({ orderId: o.id, purpose: 'medical_history', locked: false });
-        for (const s of signatures) await this.store.addSignature(m, user, o.id, 'medical_history', s, value);
+        for (const s of signatures) await this.store.addSignature(m, user, o.id, 'medical_history', this.checkedSignature(user, s), value);
       }
       await this.audit.log(user, { category: 'testing', action: 'Medical history saved', detail: `${value.answers.filter((a) => a.value).length} answers, ${signatures?.length ?? 0} signature(s).`, entityId: o.id, sensitive: true }, m);
     });
@@ -102,9 +123,10 @@ export class TestingService {
   async saveTestingSignatures(user: AuthUser, id: string, signatures: SignatureInputDto[]): Promise<OrderDto> {
     return this.mutate(user, id, async (m, o) => {
       this.assertInSession(o);
+      const checked = signatures.map((s) => this.checkedSignature(user, s));
       await m.getRepository(SignatureEntity).delete({ orderId: o.id, purpose: 'testing_information', locked: false });
       const content = { tests: o.tests.map((t) => ({ id: t.id, status: t.status })) };
-      for (const s of signatures) await this.store.addSignature(m, user, o.id, 'testing_information', s, content);
+      for (const s of checked) await this.store.addSignature(m, user, o.id, 'testing_information', s, content);
       await this.audit.log(user, { category: 'signature', action: 'Testing information signed', detail: `${signatures.length} signature(s) captured.`, entityId: o.id, sensitive: true }, m);
     });
   }
@@ -125,7 +147,7 @@ export class TestingService {
         resolvedAt: dto.status === 'pending' ? null : new Date(),
       });
       if (dto.declination) {
-        await this.store.addSignature(m, user, o.id, 'declination', dto.declination.signature, { testId: t.testId, reason: dto.declination.reason, explanation: dto.declination.explanation }, { orderTestId: t.id });
+        await this.store.addSignature(m, user, o.id, 'declination', this.checkedSignature(user, dto.declination.signature, ['patient']), { testId: t.testId, reason: dto.declination.reason, explanation: dto.declination.explanation }, { orderTestId: t.id });
       }
       await this.store.touch(m, o);
       const action = dto.status === 'declined' ? 'Test declined' : dto.status === 'pending' ? 'Test outcome reset' : dto.status === 'skipped' ? 'Test skipped' : 'Test performed';
@@ -191,11 +213,13 @@ export class TestingService {
       if (missingFiles.length) throw conflict('TESTS_NOT_RESOLVED', 'Upload the result PDF for every performed test.', { orderTestIds: missingFiles.map((t) => t.id) });
       const history = o.medicalHistoryDraft ?? o.resultsMedicalHistory;
       if (!history) throw conflict('SIGNATURES_MISSING', 'Record the medical history before submitting.');
+      const unanswered = await this.missingAnswers(m, history);
+      if (unanswered.length) throw badRequest('VALIDATION_FAILED', 'Answer every required medical history question before submitting.', { questionIds: unanswered });
 
       if (signatures?.length) {
         await m.getRepository(SignatureEntity).delete({ orderId: o.id, purpose: 'testing_information', locked: false });
         const content = { tests: o.tests.map((t) => ({ id: t.id, status: t.status })) };
-        for (const s of signatures) await this.store.addSignature(m, user, o.id, 'testing_information', s, content);
+        for (const s of signatures) await this.store.addSignature(m, user, o.id, 'testing_information', this.checkedSignature(user, s), content);
       }
       const testingSigs = await m.getRepository(SignatureEntity).find({ where: { orderId: o.id, purpose: 'testing_information' } });
       const roles = new Set(testingSigs.map((s) => s.signerRole));
@@ -219,10 +243,9 @@ export class TestingService {
         ...o.tests
           .filter((t) => t.status === 'declined' || t.declineReason)
           .map((t) => ({ kind: 'declination_report' as const, fileName: `Declination_${codes.get(t.testId)?.code ?? t.testId}_${o.id}_v1.pdf`, sizeKb: 96, locked: true, version: 1 })),
-        { kind: 'superbill', fileName: `Superbill_${o.id}.pdf`, sizeKb: 64, locked: false, version: null },
       ];
       for (const d of docs) {
-        await m.getRepository(DocumentEntity).insert({ id: newId('doc'), orderId: o.id, practiceId: null, uploadedAt: now, uploadedBy: d.kind === 'superbill' ? 'System' : user.name, storageKey: null, sha256: null, ...d } as DocumentEntity);
+        await m.getRepository(DocumentEntity).insert({ id: newId('doc'), orderId: o.id, practiceId: null, uploadedAt: now, uploadedBy: user.name, storageKey: null, sha256: null, ...d } as DocumentEntity);
       }
       const performed = o.tests.filter((t) => t.status === 'performed').length;
       await this.audit.log(user, { category: 'signature', action: 'Testing information signed', detail: 'Patient and technician signatures captured. Document v1 locked.', entityId: o.id, sensitive: true }, m);

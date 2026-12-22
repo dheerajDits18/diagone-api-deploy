@@ -29,5 +29,11 @@ export class FileTypePipe implements PipeTransform<Express.Multer.File | undefin
   }
 }
 
+/** The real content type of a stored file, by its first bytes (never by its name). */
+export function sniffContentType(data: Buffer): string {
+  for (const [type, matches] of Object.entries(SIGNATURES)) if (matches(data)) return type;
+  return 'application/octet-stream';
+}
+
 export const PDF_ONLY = new FileTypePipe(['application/pdf']);
 export const DOCUMENT_TYPES = new FileTypePipe(['application/pdf', 'image/png', 'image/jpeg']);

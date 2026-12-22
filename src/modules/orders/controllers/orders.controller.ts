@@ -6,7 +6,7 @@ import { ApiProperty } from '@nestjs/swagger';
 import type { Response } from 'express';
 import type { AuthUser } from '../../../common/auth-user';
 import { CurrentUser, RequireAnyPermission, RequirePermissions, ResponseMessage } from '../../../common/decorators';
-import { DOCUMENT_TYPES, uploadOptions } from '../../../common/upload';
+import { DOCUMENT_TYPES, sniffContentType, uploadOptions } from '../../../common/upload';
 import type { DocumentKind } from '../../../database/entities';
 import { FlagDto, ReasonDto } from '../dto/common.dto';
 import { CreateOrderDto, InsuranceDetailsDto, ListOrdersQueryDto, OrderNoteDto, TestInsuranceDto, UpdateOrderDto } from '../dto/order.dto';
@@ -89,6 +89,18 @@ export class OrdersController {
   @RequireAnyPermission(...VIEW_ORDERS)
   async download(@CurrentUser() user: AuthUser, @Param('id') id: string, @Param('docId') docId: string, @Res({ passthrough: true }) res: Response) {
     const f = await this.orders.downloadDocument(user, id, docId);
+    res.setHeader('Content-Type', sniffContentType(f.data));
+    res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(f.fileName)}"`);
+    res.setHeader('Cache-Control', 'no-store');
+    return new StreamableFile(f.data);
+  }
+
+  @Get(':id/tests/:orderTestId/result-files/:fileId/download')
+  @RequireAnyPermission(...VIEW_ORDERS)
+  @ApiOperation({ summary: 'Download a result PDF. Same access check and audit entry as order documents.' })
+  async downloadResult(@CurrentUser() user: AuthUser, @Param('id') id: string, @Param('orderTestId') orderTestId: string, @Param('fileId') fileId: string, @Res({ passthrough: true }) res: Response) {
+    const f = await this.orders.downloadResultFile(user, id, orderTestId, fileId);
+    res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(f.fileName)}"`);
     res.setHeader('Cache-Control', 'no-store');
     return new StreamableFile(f.data);
