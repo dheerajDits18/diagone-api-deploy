@@ -79,7 +79,9 @@ Order code is in `src/modules/orders/`:
 
 ## Scope
 
-Build only what `docs/frd.md` lists. Leave intake, billing, invoices, messages, tasks, training and super admin code as it is. Do not extend or delete it.
+Build only what `docs/frd.md` lists. Intake, billing, invoices, messages, tasks and training are closed (not registered, D4): leave their code as it is. Do not extend or delete it.
+
+**Companies (SA1 to SA12).** Each operator is a company, and its data never reaches another company. A new table that holds a company's data gets `company_id`; a child row (an order's tests, a practice's locations) does not, and is reached only through its checked parent. Filter every list with `companyKey(user)`, set `company_id` on every insert with `companyOf(user)`, and answer 404 for another company's record. Super admin routes go under `/admin` with `@PlatformAdmin()`. Every new route needs a test where a second company's user gets 404 (seed: `co_second`, `SECOND_COMPANY_USERS`).
 
 "Operator" means the company that buys Diagone. Names such as `DiagoneLocation` and the `operations` role mean the operator's. Do not rename them without asking.
 
