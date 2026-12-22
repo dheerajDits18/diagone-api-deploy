@@ -22,6 +22,8 @@ const API = '/api/v1';
 function expectOk(r: { status: number; body: unknown }): void {
   expect([200, 201], JSON.stringify(r.body)).toContain(r.status);
 }
+const SIGNATURE_PNG =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 const PDF = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n');
 
 async function ensureDatabase(url: string): Promise<void> {
@@ -877,35 +879,104 @@ describe('Diagone API (e2e)', () => {
       expect(gone.status).toBe(400);
     });
 
-    it('the technician runs the session and submits results', async () => {
+    it('the technician runs the session and submits results (R1-R9, B1, B2, B7)', async () => {
+      // R1: starting opens the session.
       const start = await as('tech').post(`/orders/${orderId}/start`);
       expectOk(start);
       expect(start.body.data.status).toBe('test_in_progress');
+      const testIds = (start.body.data.tests as { id: string }[]).map((t) => t.id);
 
+      // The medical history comes from the reference list; answer every visible required question.
+      const ref = await as('tech').get('/reference');
+      const set = ref.body.data.medicalHistorySet as { id: string; version: number; questions: { id: string; type: string; options?: string[]; required: boolean }[] };
+      const fullAnswers = set.questions
+        .filter((q) => q.required)
+        .map((q) => ({ questionId: q.id, value: q.type === 'yes_no' ? 'no' : q.type === 'multi_choice' ? q.options![0] : q.type === 'single_choice' ? q.options![0] : 'n/a' }));
+      const history = (answers: unknown[]) => ({ questionSetId: set.id, questionSetVersion: set.version, answers });
+      const drawn = SIGNATURE_PNG;
       const sigs = [
-        { signerName: 'Elena Reyes', signerRole: 'patient', image: null },
-        { signerName: 'Tech', signerRole: 'technician', image: null },
+        { signerName: 'Elena Reyes', signerRole: 'patient', image: drawn },
+        { signerName: 'Typed By Request', signerRole: 'technician', image: drawn },
       ];
-      const mh = await as('tech')
-        .put(`/orders/${orderId}/medical-history`)
-        .send({ response: { questionSetId: 'qs_medhist', questionSetVersion: 4, answers: [] }, signatures: sigs });
+
+      // B7: a signature without a drawn image is refused, a doctor cannot sign here.
+      const blank = await as('tech').put(`/orders/${orderId}/medical-history`).send({ response: history(fullAnswers), signatures: [{ ...sigs[0], image: null }] });
+      expect(blank.status).toBe(400);
+      const wrongRole = await as('tech').put(`/orders/${orderId}/testing-signatures`).send({ signatures: [{ ...sigs[0], signerRole: 'doctor' }] });
+      expect(wrongRole.status).toBe(400);
+
+      // Another practice cannot see the order at all.
+      const outsider = await login('ebrandt@hillcountry-ear.example', 'Changed-Password-42');
+      const hidden = await http.get(`${API}/orders/${orderId}`).set('Authorization', `Bearer ${outsider.body.data.accessToken}`);
+      expect(hidden.status).toBe(404);
+
+      // Save the history with every required answer, then withhold one for the refusal case.
+      const mh = await as('tech').put(`/orders/${orderId}/medical-history`).send({ response: history(fullAnswers), signatures: sigs });
       expect(mh.status, JSON.stringify(mh.body)).toBe(200);
 
-      for (const t of start.body.data.tests as { id: string }[]) {
-        const out = await as('tech').post(`/orders/${orderId}/tests/${t.id}/outcome`).send({ status: 'performed', notes: 'Done' });
-        expectOk(out);
-        const up = await as('tech')
-          .post(`/orders/${orderId}/tests/${t.id}/result-files`)
-          .attach('file', PDF, { filename: 'result.pdf', contentType: 'application/pdf' });
-        expectOk(up);
+      // R3: a renamed non-PDF is refused. R2: a file for a test that is not performed yet is refused.
+      const pending = await as('tech').post(`/orders/${orderId}/tests/${testIds[0]}/result-files`).attach('file', PDF, { filename: 'result.pdf', contentType: 'application/pdf' });
+      expect(pending.status).toBe(409);
+      expectOk(await as('tech').post(`/orders/${orderId}/tests/${testIds[0]}/outcome`).send({ status: 'performed', notes: 'Done' }));
+      const fake = await as('tech').post(`/orders/${orderId}/tests/${testIds[0]}/result-files`).attach('file', Buffer.from('MZ not a pdf'), { filename: 'x.pdf', contentType: 'application/pdf' });
+      expect(fake.status).toBe(415);
+
+      // R9: a declination needs the patient's drawn signature.
+      const noSig = await as('tech')
+        .post(`/orders/${orderId}/tests/${testIds[1]}/outcome`)
+        .send({ status: 'declined', declination: { reason: 'Patient unwell', explanation: 'Felt nauseous', signature: { signerName: 'Elena Reyes', signerRole: 'patient', image: null } } });
+      expect(noSig.status).toBe(400);
+
+      // R5: a performed test without its result file blocks submit.
+      const early = await as('tech').post(`/orders/${orderId}/submit-results`).send({});
+      expect(early.status).toBe(409);
+
+      // R4 + B2: the uploaded file comes back byte for byte, as a PDF, not wrapped in JSON.
+      const up = await as('tech').post(`/orders/${orderId}/tests/${testIds[0]}/result-files`).attach('file', PDF, { filename: 'result.pdf', contentType: 'application/pdf' });
+      expectOk(up);
+      const fileId = (up.body.data.tests as { id: string; resultFiles: { id: string }[] }[]).find((t) => t.id === testIds[0])!.resultFiles[0].id;
+      const dl = await as('tech').get(`/orders/${orderId}/tests/${testIds[0]}/result-files/${fileId}/download`).buffer(true).parse((res, cb) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c: Buffer) => chunks.push(c));
+        res.on('end', () => cb(null, Buffer.concat(chunks)));
+      });
+      expect(dl.status).toBe(200);
+      expect(dl.headers['content-type']).toContain('application/pdf');
+      expect(Buffer.compare(dl.body as Buffer, PDF)).toBe(0);
+      // B1: out of scope reads as not found.
+      const out = await http.get(`${API}/orders/${orderId}/tests/${testIds[0]}/result-files/${fileId}/download`).set('Authorization', `Bearer ${outsider.body.data.accessToken}`);
+      expect(out.status).toBe(404);
+
+      // Resolve the remaining tests.
+      for (const id of testIds.slice(1)) {
+        expectOk(await as('tech').post(`/orders/${orderId}/tests/${id}/outcome`).send({ status: 'performed', notes: 'Done' }));
+        expectOk(await as('tech').post(`/orders/${orderId}/tests/${id}/result-files`).attach('file', PDF, { filename: 'result.pdf', contentType: 'application/pdf' }));
       }
 
-      const ts = await as('tech').put(`/orders/${orderId}/testing-signatures`).send({ signatures: sigs });
-      expect(ts.status, JSON.stringify(ts.body)).toBe(200);
+      // R7: an unanswered required question blocks submit.
+      expect((await as('tech').put(`/orders/${orderId}/medical-history`).send({ response: history(fullAnswers.slice(1)) })).status).toBe(200);
+      const partial = await as('tech').put(`/orders/${orderId}/testing-signatures`).send({ signatures: sigs });
+      expect(partial.status, JSON.stringify(partial.body)).toBe(200);
+      const missing = await as('tech').post(`/orders/${orderId}/submit-results`).send({});
+      expect(missing.status).toBe(400);
+      expect(missing.body.error.details.questionIds).toContain(fullAnswers[0].questionId);
+      expect((await as('tech').put(`/orders/${orderId}/medical-history`).send({ response: history(fullAnswers) })).status).toBe(200);
+
+      // R8: both drawn signatures are needed. The technician's name comes from the account.
+      const ts = await as('tech').put(`/orders/${orderId}/testing-signatures`).send({ signatures: [sigs[0]] });
+      expectOk(ts);
+      const noTech = await as('tech').post(`/orders/${orderId}/submit-results`).send({});
+      expect(noTech.status).toBe(409);
+      expect(noTech.body.error.code).toBe('SIGNATURES_MISSING');
+      expectOk(await as('tech').put(`/orders/${orderId}/testing-signatures`).send({ signatures: sigs }));
 
       const sub = await as('tech').post(`/orders/${orderId}/submit-results`).send({});
       expectOk(sub);
       expect(['pending_result', 'report_in_progress']).toContain(sub.body.data.status);
+      // B12: no placeholder superbill without a file.
+      expect((sub.body.data.documents as { kind: string }[]).some((d) => d.kind === 'superbill')).toBe(false);
+      const techSig = (sub.body.data.signatures ?? []) as { signerRole: string; signerName: string }[];
+      if (techSig.length) expect(techSig.find((x) => x.signerRole === 'technician')!.signerName).not.toBe('Typed By Request');
     });
 
     it('rejects a fake PDF', async () => {

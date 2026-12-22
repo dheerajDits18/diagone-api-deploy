@@ -1,4 +1,4 @@
-import { Injectable, type CallHandler, type ExecutionContext, type NestInterceptor } from '@nestjs/common';
+import { Injectable, StreamableFile, type CallHandler, type ExecutionContext, type NestInterceptor } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { map, type Observable } from 'rxjs';
 import { RESPONSE_MESSAGE } from '../decorators';
@@ -29,6 +29,8 @@ export class ResponseInterceptor implements NestInterceptor {
     const message = this.reflector.get<string | undefined>(RESPONSE_MESSAGE, context.getHandler());
     return next.handle().pipe(
       map((body: unknown) => {
+        // A file download is the file itself, not JSON (B2).
+        if (body instanceof StreamableFile) return body as unknown as ApiEnvelope<unknown>;
         if (body instanceof Paged) {
           return { success: true as const, data: body.items, meta: { total: body.total, limit: body.limit, offset: body.offset }, ...(message ? { message } : {}) };
         }
