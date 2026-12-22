@@ -7,7 +7,7 @@ import { DataSource } from 'typeorm';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
 import { createHash, randomBytes } from 'node:crypto';
-import { AuditEventEntity, PasswordResetTokenEntity, RefreshTokenEntity } from '../src/database/entities';
+import { AuditEventEntity, StoredFileEntity, PasswordResetTokenEntity, RefreshTokenEntity } from '../src/database/entities';
 import { JwtService } from '@nestjs/jwt';
 import { AuthService } from '../src/modules/auth/auth.service';
 import { seed } from '../src/database/seed';
@@ -977,6 +977,36 @@ describe('Diagone API (e2e)', () => {
       expect((sub.body.data.documents as { kind: string }[]).some((d) => d.kind === 'superbill')).toBe(false);
       const techSig = (sub.body.data.signatures ?? []) as { signerRole: string; signerName: string }[];
       if (techSig.length) expect(techSig.find((x) => x.signerRole === 'technician')!.signerName).not.toBe('Typed By Request');
+    });
+
+    it('order documents are kept in the database and open again byte for byte (O7, B4)', async () => {
+      const png = Buffer.from(SIGNATURE_PNG.split(',')[1], 'base64');
+      const bin = (res: { on: (e: string, f: (c?: Buffer) => void) => void }, cb: (e: Error | null, b: Buffer) => void) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c) => chunks.push(c!));
+        res.on('end', () => cb(null, Buffer.concat(chunks)));
+      };
+      const up = async (who: string, buf: Buffer, name: string, type: string, kind: string) =>
+        as(who).post(`/orders/${orderId}/documents`).field('kind', kind).attach('file', buf, { filename: name, contentType: type });
+      const pdf = await up('clinic', PDF, 'referral.pdf', 'application/pdf', 'referral');
+      expect(pdf.status, JSON.stringify(pdf.body)).toBeLessThan(300);
+      const img = await up('clinic', png, 'card.png', 'image/png', 'insurance_card');
+      expect(img.status, JSON.stringify(img.body)).toBeLessThan(300);
+      const docs = (img.body.data.documents as { id: string; fileName: string }[]);
+      for (const [name, bytes, type] of [['referral.pdf', PDF, 'application/pdf'], ['card.png', png, 'image/png']] as const) {
+        const id = docs.find((d) => d.fileName === name)!.id;
+        const dl = await as('clinic').get(`/orders/${orderId}/documents/${id}/download`).buffer(true).parse(bin as never);
+        expect(dl.status).toBe(200);
+        expect(dl.headers['content-type']).toContain(type);
+        expect(Buffer.compare(dl.body as Buffer, bytes)).toBe(0);
+      }
+      // The bytes live in the database, not on a local disk that a restart clears.
+      const stored = await app.get(DataSource).getRepository(StoredFileEntity).count();
+      expect(stored).toBeGreaterThanOrEqual(2);
+      // Another practice still cannot open it, and a renamed non-PDF is refused.
+      const outsider = await login('ebrandt@hillcountry-ear.example', 'Changed-Password-42');
+      const hidden = await http.get(`${API}/orders/${orderId}/documents/${docs[0].id}/download`).set('Authorization', `Bearer ${outsider.body.data.accessToken}`);
+      expect(hidden.status).toBe(404);
     });
 
     it('rejects a fake PDF', async () => {

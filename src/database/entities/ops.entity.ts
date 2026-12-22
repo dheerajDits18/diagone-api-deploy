@@ -179,3 +179,12 @@ export class CounterEntity {
   @PrimaryColumn({ type: 'varchar', length: 40 }) key!: string;
   @Column({ type: 'int' }) value!: number;
 }
+
+/** An uploaded file's bytes, kept in Postgres so they survive restarts and redeploys (B4). Read through StorageService only. */
+@Entity('stored_file')
+export class StoredFileEntity {
+  @PrimaryColumn({ type: 'varchar', length: 300 }) key!: string;
+  @Column({ type: 'bytea' }) data!: Buffer;
+  @Column({ type: 'int' }) sizeBytes!: number;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+}

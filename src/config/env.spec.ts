@@ -40,4 +40,12 @@ describe('validateEnv', () => {
     expect(() => validateEnv({ NODE_ENV: 'production', JWT_ACCESS_SECRET: strong })).toThrow(/DATABASE_URL/);
     expect(() => validateEnv({ NODE_ENV: 'staging', JWT_ACCESS_SECRET: strong })).toThrow(/NODE_ENV/);
   });
+
+  it('uses object storage only when every S3 setting is given', () => {
+    const base = { NODE_ENV: 'development' };
+    expect(validateEnv(base).S3).toBeUndefined();
+    const all = { S3_ENDPOINT: 'https://s3.example.test', S3_REGION: 'auto', S3_BUCKET: 'b', S3_ACCESS_KEY_ID: 'k', S3_SECRET_ACCESS_KEY: 's' };
+    expect(validateEnv({ ...base, ...all }).S3?.bucket).toBe('b');
+    expect(() => validateEnv({ ...base, S3_BUCKET: 'b' })).toThrow(/Object storage needs all/);
+  });
 });

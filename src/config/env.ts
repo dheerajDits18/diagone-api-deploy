@@ -9,13 +9,14 @@ export interface Env {
   JWT_ACCESS_SECRET: string;
   JWT_ACCESS_TTL_SECONDS: number;
   REFRESH_TTL_HOURS: number;
-  STORAGE_DIR: string;
   APP_URL: string;
   RUN_SCHEDULER: boolean;
   /** Proxies in front of the API whose X-Forwarded-For is trusted (Render: 1). 0 trusts none. */
   TRUST_PROXY_HOPS: number;
   /** Shared with the frontend server. When it is sent, the client IP the frontend reports is trusted. Optional. */
   PROXY_SHARED_SECRET?: string;
+  /** Object storage (S3 compatible, e.g. a Neon bucket). Optional: without it files are kept in Postgres. */
+  S3?: { endpoint: string; region: string; bucket: string; accessKeyId: string; secretAccessKey: string };
 }
 
 /** Signing secret used only when NODE_ENV is explicitly development or test. It is public: never accept it elsewhere. */
@@ -47,6 +48,12 @@ export function validateEnv(raw: Record<string, unknown>): Env {
   const proxySecret = typeof raw.PROXY_SHARED_SECRET === 'string' && raw.PROXY_SHARED_SECRET.length > 0 ? raw.PROXY_SHARED_SECRET : undefined;
   if (proxySecret !== undefined && proxySecret.length < 32) throw new Error('PROXY_SHARED_SECRET must be at least 32 characters');
   if (proxySecret?.includes('change-me')) throw new Error('PROXY_SHARED_SECRET must not be an example value');
+  const s3Keys = ['S3_ENDPOINT', 'S3_REGION', 'S3_BUCKET', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY'] as const;
+  const s3Set = s3Keys.filter((k) => typeof raw[k] === 'string' && (raw[k] as string).length > 0);
+  if (s3Set.length > 0 && s3Set.length < s3Keys.length) throw new Error(`Object storage needs all of ${s3Keys.join(', ')}; some are missing`);
+  const S3 = s3Set.length === s3Keys.length
+    ? { endpoint: raw.S3_ENDPOINT as string, region: raw.S3_REGION as string, bucket: raw.S3_BUCKET as string, accessKeyId: raw.S3_ACCESS_KEY_ID as string, secretAccessKey: raw.S3_SECRET_ACCESS_KEY as string }
+    : undefined;
   return {
     NODE_ENV: nodeEnv,
     PORT: num('PORT', 4000),
@@ -57,10 +64,10 @@ export function validateEnv(raw: Record<string, unknown>): Env {
     JWT_ACCESS_SECRET: secret,
     JWT_ACCESS_TTL_SECONDS: num('JWT_ACCESS_TTL_SECONDS', 900),
     REFRESH_TTL_HOURS: num('REFRESH_TTL_HOURS', 12),
-    STORAGE_DIR: str('STORAGE_DIR', './storage'),
     APP_URL: str('APP_URL', 'http://localhost:3000'),
     RUN_SCHEDULER: bool('RUN_SCHEDULER', nodeEnv !== 'test'),
     TRUST_PROXY_HOPS: hops,
     PROXY_SHARED_SECRET: proxySecret,
+    S3,
   };
 }
