@@ -15,6 +15,7 @@ import { dataSourceOptions } from './database/data-source';
 import { ENTITIES } from './database/entities';
 import { AuditModule } from './modules/audit/audit.module';
 import { AuthModule } from './modules/auth/auth.module';
+import { CompaniesModule } from './modules/companies/companies.module';
 import { HealthModule } from './modules/health/health.module';
 import { OrdersModule } from './modules/orders/orders.module';
 import { PatientsModule } from './modules/patients/patients.module';
@@ -38,6 +39,7 @@ import { UsersModule } from './modules/users/users.module';
     AuthModule,
     RbacModule,
     UsersModule,
+    CompaniesModule,
     PracticesModule,
     PatientsModule,
     ReferenceModule,

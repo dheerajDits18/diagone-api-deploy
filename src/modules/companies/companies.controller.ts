@@ -1,0 +1,54 @@
+import { Body, Controller, Get, Header, HttpCode, Param, Patch, Post, Query } from '@nestjs/common';
+import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import type { AuthUser } from '../../common/auth-user';
+import { CurrentUser, PlatformAdmin, ResponseMessage } from '../../common/decorators';
+import { CreateCompanyDto, ListCompaniesQueryDto, UpdateCompanyDto } from './companies.dto';
+import { CompaniesService } from './companies.service';
+
+/** Super Admin only. Everyone else gets 404 (SA6). */
+@ApiTags('Super admin')
+@ApiBearerAuth()
+@PlatformAdmin()
+@Controller('admin')
+export class CompaniesController {
+  constructor(private readonly companies: CompaniesService) {}
+
+  @Get('overview')
+  @ApiOperation({ summary: 'Dashboard figures: companies by status, pending owner invitations, latest platform events. No patient data.' })
+  overview() {
+    return this.companies.overview();
+  }
+
+  @Get('companies')
+  list(@Query() q: ListCompaniesQueryDto) {
+    return this.companies.list(q);
+  }
+
+  @Post('companies')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: 'Create a company, its roles and its owner. Returns the owner’s 72 h set-password link once. No email is sent.' })
+  @ResponseMessage('Company created. No email was sent: pass the link to the owner yourself.')
+  create(@CurrentUser() user: AuthUser, @Body() dto: CreateCompanyDto) {
+    return this.companies.create(user, dto);
+  }
+
+  @Get('companies/:id')
+  get(@Param('id') id: string) {
+    return this.companies.get(id);
+  }
+
+  @Patch('companies/:id')
+  @ApiOperation({ summary: 'Rename, suspend or reactivate. Suspending ends every session of the company’s users.' })
+  update(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: UpdateCompanyDto) {
+    return this.companies.update(user, id, dto);
+  }
+
+  @Post('companies/:id/owner/invitation')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: 'A new 72 h set-password link for an owner who has not set a password. Earlier links stop working. No email is sent.' })
+  @ResponseMessage('Invitation link created. No email was sent: pass the link to the owner yourself.')
+  inviteOwner(@CurrentUser() user: AuthUser, @Param('id') id: string) {
+    return this.companies.inviteOwner(user, id);
+  }
+}

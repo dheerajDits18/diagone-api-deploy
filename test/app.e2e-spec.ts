@@ -1296,6 +1296,115 @@ describe('Diagone API (e2e)', () => {
     });
   });
 
+  describe('companies (SA6 to SA9)', () => {
+    const tokenOf = (link: string) => new URL(link).searchParams.get('token')!;
+    const make = (name: string, email: string) =>
+      as('super').post('/admin/companies').send({ name, owner: { firstName: 'Avery', lastName: 'Stone', email } });
+
+    it('every /admin route answers 404 to anyone but a Super Admin (SA6)', async () => {
+      for (const who of ['ops', 'owner', 'clinic', 'nbOwner']) {
+        expect((await as(who).get('/admin/overview')).status).toBe(404);
+        expect((await as(who).get('/admin/companies')).status).toBe(404);
+        expect((await as(who).get('/admin/companies/co_default')).status).toBe(404);
+        expect((await as(who).post('/admin/companies').send({ name: 'Sneaky', owner: { firstName: 'A', lastName: 'B', email: 'sneaky@example.com' } })).status).toBe(404);
+        expect((await as(who).patch('/admin/companies/co_second').send({ status: 'suspended', version: 1 })).status).toBe(404);
+        expect((await as(who).post('/admin/companies/co_second/owner/invitation')).status).toBe(404);
+      }
+      expect((await http.get(`${API}/admin/companies`)).status).toBe(401);
+      expect((await as('super').get('/admin/companies/co_missing')).status).toBe(404);
+    });
+
+    it('creates a company with its roles and owner, and the owner signs in from the link to an empty company (SA7, SA9)', async () => {
+      const r = await make('Harbor Vestibular', 'avery@harbor-vestibular.example');
+      expect(r.status).toBe(201);
+      expect(r.headers['cache-control']).toBe('no-store');
+      const { company, invitation } = r.body.data;
+      expect(invitation.delivered).toBe(false);
+      expect(invitation.link).toMatch(/\/reset-password\?token=.+&invite=1$/);
+      expect(company).toMatchObject({ name: 'Harbor Vestibular', status: 'active', userCount: 1, owner: { email: 'avery@harbor-vestibular.example', invitation: 'pending' } });
+      expect(r.body.message).toMatch(/No email was sent/);
+
+      // The link is never stored or audited.
+      const audit = await app.get(DataSource).getRepository(AuditEventEntity).find({ where: { entityId: company.id } });
+      expect(audit.map((e) => e.action).sort()).toEqual(['Company created', 'Owner invited']);
+      expect(audit.every((e) => e.companyId === null && !e.detail.includes(tokenOf(invitation.link)) && !/Avery|Stone|Harbor/.test(e.detail))).toBe(true);
+
+      expectOk(await http.post(`${API}/auth/reset-password`).send({ token: tokenOf(invitation.link), newPassword: 'Harbor-Owner-42' }));
+      const signedIn = await login('avery@harbor-vestibular.example', 'Harbor-Owner-42');
+      expect(signedIn.status).toBe(200);
+      tokens.harbor = signedIn.body.data.accessToken;
+      expect((await as('harbor').get('/auth/me')).body.data.company).toEqual({ id: company.id, name: 'Harbor Vestibular' });
+      const roles = (await as('harbor').get('/roles')).body.data.map((x: { key: string }) => x.key);
+      expect(roles).toEqual(expect.arrayContaining(['company_owner', 'operations', 'clinic', 'technician']));
+      expect(roles).not.toContain('superadmin');
+      expect((await as('harbor').get('/users?limit=100')).body.data.map((u: { email: string }) => u.email)).toEqual(['avery@harbor-vestibular.example']);
+      expect((await as('harbor').get('/orders?limit=100')).body.data).toEqual([]);
+      expect((await as('harbor').get('/practices?limit=100')).body.data).toEqual([]);
+      expect((await as('harbor').get('/reference')).body.data.diagoneLocations).toEqual([]);
+
+      const detail = (await as('super').get(`/admin/companies/${company.id}`)).body.data;
+      expect(detail.owner.invitation).toBe('accepted');
+      const again = await as('super').post(`/admin/companies/${company.id}/owner/invitation`);
+      expect(again.status).toBe(409);
+    });
+
+    it('refuses a taken company name or email, and a bad request (SA7)', async () => {
+      expect((await make('harbor VESTIBULAR ', 'someone.else@example.com')).body.error.code).toBe('CONFLICT_UNIQUE');
+      expect((await make('Brand New Co', 'PRIYA.Natarajan@diagone.example')).status).toBe(409);
+      expect((await as('super').get('/admin/companies?q=Brand')).body.data).toEqual([]);
+      expect((await as('super').post('/admin/companies').send({ name: 'No Owner' })).status).toBe(400);
+      expect((await as('super').post('/admin/companies').send({ name: 'Bad Email', owner: { firstName: 'A', lastName: 'B', email: 'nope' } })).status).toBe(400);
+    });
+
+    it('a new owner link ends the earlier one, and an expired link is refused (SA8)', async () => {
+      const first = (await make('Summit Balance', 'jo@summit-balance.example')).body.data;
+      const second = await as('super').post(`/admin/companies/${first.company.id}/owner/invitation`);
+      expect(second.status).toBe(200);
+      expect(second.headers['cache-control']).toBe('no-store');
+      const old = await http.post(`${API}/auth/reset-password`).send({ token: tokenOf(first.invitation.link), newPassword: 'Summit-Owner-42' });
+      expect(old.body.error.code).toBe('LINK_INVALID');
+      const third = (await as('super').post(`/admin/companies/${first.company.id}/owner/invitation`)).body.data;
+      await app.get(DataSource).getRepository(PasswordResetTokenEntity).update(
+        { tokenHash: createHash('sha256').update(tokenOf(third.link)).digest('hex') },
+        { expiresAt: new Date(Date.now() - 1000) },
+      );
+      expect((await as('super').get(`/admin/companies/${first.company.id}`)).body.data.owner.invitation).toBe('expired');
+      expect((await http.post(`${API}/auth/reset-password`).send({ token: tokenOf(third.link), newPassword: 'Summit-Owner-42' })).body.error.code).toBe('LINK_INVALID');
+      expect((await as('super').get('/admin/companies?invitation=expired')).body.data.map((c: { id: string }) => c.id)).toContain(first.company.id);
+    });
+
+    it('suspending ends the company\'s sessions and blocks sign-in; reactivating restores it (SA6)', async () => {
+      const id = (await as('super').get('/admin/companies?q=Harbor')).body.data[0].id;
+      const { version } = (await as('super').get(`/admin/companies/${id}`)).body.data;
+      expect((await as('super').patch(`/admin/companies/${id}`).send({ status: 'suspended', version: version + 5 })).body.error.code).toBe('VERSION_CONFLICT');
+      expect((await as('super').patch(`/admin/companies/${id}`).send({ name: 'Northwind Balance', version })).status).toBe(409);
+      const suspended = await as('super').patch(`/admin/companies/${id}`).send({ status: 'suspended', version });
+      expect(suspended.status).toBe(200);
+      expect(suspended.body.data.status).toBe('suspended');
+      expect((await as('harbor').get('/auth/me')).status).toBe(401);
+      expect((await login('avery@harbor-vestibular.example', 'Harbor-Owner-42')).body.error.code).toBe('COMPANY_SUSPENDED');
+      expect((await as('super').get('/admin/companies?status=suspended')).body.data.map((c: { id: string }) => c.id)).toEqual([id]);
+      const back = await as('super').patch(`/admin/companies/${id}`).send({ status: 'active', name: 'Harbor Vestibular Group', version: suspended.body.data.version });
+      expect(back.body.data).toMatchObject({ status: 'active', name: 'Harbor Vestibular Group' });
+      expect((await login('avery@harbor-vestibular.example', 'Harbor-Owner-42')).status).toBe(200);
+      const actions = (await app.get(DataSource).getRepository(AuditEventEntity).find({ where: { entityId: id } })).map((e) => e.action);
+      expect(actions).toEqual(expect.arrayContaining(['Company suspended', 'Company reactivated', 'Company renamed']));
+    });
+
+    it('the dashboard shows counts and platform events, never patient data (SA6, D2)', async () => {
+      const o = (await as('super').get('/admin/overview')).body.data;
+      expect(o.companies.total).toBeGreaterThanOrEqual(4);
+      expect(o.companies.active + o.companies.suspended).toBe(o.companies.total);
+      expect(o.ownerInvitationsPending).toBeGreaterThanOrEqual(0);
+      expect(o.recentCompanies[0].name).toBe('Summit Balance');
+      expect(o.activity.length).toBeGreaterThan(0);
+      expect(JSON.stringify(o)).not.toMatch(/p_reyes|DG-24117|Reyes/);
+      const page = await as('super').get('/admin/companies?limit=2&offset=0');
+      expect(page.body.data).toHaveLength(2);
+      expect(page.body.meta.total).toBe(o.companies.total);
+    });
+  });
+
   describe('audit', () => {
     it('records PHI access', async () => {
       const r = await as('ops').get('/audit?category=phi_access&limit=50');

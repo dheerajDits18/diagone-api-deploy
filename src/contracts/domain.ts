@@ -620,3 +620,36 @@ export interface Task {
 
 /** An operator: the company that buys Diagone. Its users only ever see its own records. */
 export type CompanyStatus = "active" | "suspended";
+
+/** Where a company owner's invitation stands: a live link, a password set, or only ended links. */
+export type InvitationState = "pending" | "accepted" | "expired";
+
+export interface CompanyOwner {
+  id: string;
+  firstName: string;
+  lastName: string;
+  email: string;
+  invitation: InvitationState;
+  /** End of the live link, when invitation is "pending". */
+  invitationExpiresAt: ISODateTime | null;
+}
+
+/** A company as the Super Admin sees it: counts only, never patients or orders (D2). */
+export interface Company {
+  id: string;
+  name: string;
+  status: CompanyStatus;
+  owner: CompanyOwner | null;
+  userCount: number;
+  createdAt: ISODateTime;
+  version: number;
+}
+
+/** Figures for the Super Admin's dashboard. */
+export interface PlatformOverview {
+  companies: { total: number; active: number; suspended: number };
+  ownerInvitationsPending: number;
+  recentCompanies: Company[];
+  /** The latest platform events (no company), newest first. */
+  activity: AuditEvent[];
+}
