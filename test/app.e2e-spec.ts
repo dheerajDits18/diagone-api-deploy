@@ -629,8 +629,9 @@ describe('Diagone API (e2e)', () => {
     });
 
     it('only a Super Admin can create an invitation link for a Super Admin (R11a)', async () => {
+      // A Super Admin belongs to no company, so a company's user admin cannot even find one (SA5).
       const refused = await as('ops').post('/users/us_super/resend-invitation');
-      expect(refused.status).toBe(403);
+      expect(refused.status).toBe(404);
       expect((await as('super').post('/users/us_super/resend-invitation')).status).toBe(200);
       // Other accounts still work for operations.
       expect((await as('ops').post('/users/us_luis/resend-invitation')).status).toBe(200);
@@ -1153,6 +1154,7 @@ describe('Diagone API (e2e)', () => {
     beforeAll(async () => {
       tokens.nbOps = (await second('ops')).body.data.accessToken;
       tokens.nbClinic = (await second('clinic')).body.data.accessToken;
+      tokens.nbOwner = (await second('owner')).body.data.accessToken;
     });
 
     it("another company's users see none of this company's orders, and each one is not found", async () => {
@@ -1226,6 +1228,52 @@ describe('Diagone API (e2e)', () => {
       expect((await as('nbOps').get('/orders/DG-24117/eligible-technicians')).status).toBe(404);
       expect((await as('nbOps').post('/orders/DG-24117/confirm').send({ technicianId: 't_nb_ada' })).status).toBe(404);
       expect((await as('nbOps').post('/orders/DG-24117/move').send({ date: '2027-02-01', windowId: 'w1' })).status).toBe(404);
+    });
+
+    it('reference data, practices and providers list only the company\'s own (SA5)', async () => {
+      const ref = (await as('nbOps').get('/reference')).body.data;
+      expect(ref.diagoneLocations.map((l: { id: string }) => l.id)).toEqual(['dl_nb_tulsa']);
+      expect(ref.technicians.every((t: { id: string }) => t.id.startsWith('t_nb_'))).toBe(true);
+      expect(ref.testCatalog.length).toBeGreaterThan(0); // the catalog is shared
+      expect((await as('nbOps').get('/practices?limit=100')).body.data.map((p: { id: string }) => p.id)).toEqual(['pr_nb_riverside']);
+      expect((await as('nbOps').get('/providers?limit=100')).body.data.map((p: { id: string }) => p.id)).toEqual(['rp_nb_cho']);
+      expect((await as('ops').get('/practices?limit=100')).body.data.map((p: { id: string }) => p.id)).not.toContain('pr_nb_riverside');
+    });
+
+    it('another company cannot change this company\'s technicians or practices (SA5)', async () => {
+      expect((await as('nbOps').put('/technicians/t_jordan/skills').send({ skills: ['cal'] })).status).toBe(404);
+      expect((await as('nbOps').post('/technicians/t_jordan/leave').send({ date: '2027-03-01', reason: 'x' })).status).toBe(404);
+      expect((await as('nbOps').delete('/technicians/t_jordan/leave/2027-03-01')).status).toBe(404);
+      expect((await as('nbOps').post('/practices/pr_lakeside/bundles').send({ name: 'Nope', whenCpts: ['92517', '92518'], billAsCpt: '92519', price: 100 })).status).toBe(404);
+      expectOk(await as('nbOps').put('/technicians/t_nb_ben/skills').send({ skills: ['cal', 'tymp'] }));
+    });
+
+    it('only a Super Admin changes the shared catalog (SA5)', async () => {
+      const test = { id: 'sa5_probe', code: 'SA5', name: 'Probe', cpt: '92599', description: 'x', testingPrompt: 'x' };
+      expect((await as('nbOwner').post('/tests').send(test)).status).toBe(404);
+      expect((await as('ops').put('/settings/holidays').send({ value: [] })).status).toBe(404);
+      expect((await as('nbOwner').patch('/tests/cal').send({ name: 'Renamed' })).status).toBe(404);
+      expect((await as('super').post('/tests').send(test)).status).toBe(201);
+    });
+
+    it('users, groups, role matrix and audit stay inside the company (SA5)', async () => {
+      const users = (await as('nbOwner').get('/users?limit=100')).body.data.map((u: { id: string }) => u.id);
+      expect(users.length).toBeGreaterThan(0);
+      expect(users.every((id: string) => id.startsWith('us_nb_'))).toBe(true);
+      expect((await as('ops').get('/users?limit=100')).body.data.map((u: { id: string }) => u.id)).not.toContain('us_nb_owner');
+      expect((await as('super').get('/users?limit=100')).body.data.map((u: { id: string }) => u.id)).toEqual(['us_super']);
+      expect((await as('nbOwner').get('/users/us_luis')).status).toBe(404);
+      expect((await as('nbOwner').patch('/users/us_luis').send({ firstName: 'X' })).status).toBe(404);
+      expect((await as('nbOwner').post('/users/us_luis/resend-invitation')).status).toBe(404);
+      expect((await as('nbOwner').get('/user-groups')).body.data).toEqual([]);
+      const groupId = (await as('ops').get('/user-groups')).body.data[0].id;
+      expect((await as('nbOwner').patch(`/user-groups/${groupId}`).send({ name: 'Taken' })).status).toBe(404);
+      expect((await as('nbOwner').delete(`/user-groups/${groupId}`)).status).toBe(404);
+      expect((await as('nbOwner').post('/users').send({ firstName: 'Gi', lastName: 'Ro', email: 'gi.ro@northwind-balance.example', roleKey: 'operations', groupIds: [groupId] })).status).toBe(400);
+      expect((await as('nbOwner').get('/role-matrix')).body.data).toEqual({});
+      const audit = (await as('nbOwner').get('/audit?limit=200')).body.data.map((e: { entityId: string }) => e.entityId);
+      expect(audit).not.toContain('DG-24117');
+      expect((await as('ops').get('/audit?limit=200')).body.data.length).toBeGreaterThan(0);
     });
 
     it('a suspended company cannot sign in, and its tokens stop working', async () => {

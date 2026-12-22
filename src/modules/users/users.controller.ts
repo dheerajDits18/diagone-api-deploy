@@ -14,13 +14,13 @@ export class UsersController {
   constructor(private readonly users: UsersService) {}
 
   @Get('users')
-  list(@Query() q: ListUsersQueryDto) {
-    return this.users.list(q);
+  list(@CurrentUser() user: AuthUser, @Query() q: ListUsersQueryDto) {
+    return this.users.list(user, q);
   }
 
   @Get('users/:id')
-  get(@Param('id') id: string) {
-    return this.users.get(id);
+  get(@CurrentUser() user: AuthUser, @Param('id') id: string) {
+    return this.users.get(user, id);
   }
 
   @Post('users')
@@ -45,8 +45,8 @@ export class UsersController {
   }
 
   @Get('user-groups')
-  groups() {
-    return this.users.listGroups();
+  groups(@CurrentUser() user: AuthUser) {
+    return this.users.listGroups(user);
   }
 
   @Post('user-groups')
@@ -74,8 +74,8 @@ export class UsersController {
 
   @Get('role-matrix')
   @ApiOperation({ summary: 'Module CRUD matrix per job role (Users > Roles screen).' })
-  roleMatrix() {
-    return this.users.roleMatrix();
+  roleMatrix(@CurrentUser() user: AuthUser) {
+    return this.users.roleMatrix(user);
   }
 
   @Put('role-matrix/:roleName')

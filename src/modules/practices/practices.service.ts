@@ -5,7 +5,7 @@ import type { Practice, ReferringProvider } from '../../contracts/domain';
 import { companyOf, hasPermission, type AuthUser } from '../../common/auth-user';
 import { badRequest, conflict, forbidden, notFound } from '../../common/errors';
 import { newId } from '../../common/utils/ids';
-import { AccessPolicyService } from '../../core/access-policy.service';
+import { AccessPolicyService, companyKey } from '../../core/access-policy.service';
 import { AuditService } from '../../core/audit.service';
 import { StorageService } from '../../core/storage.service';
 import {
@@ -85,7 +85,8 @@ export class PracticesService {
   }
 
   async list(user: AuthUser): Promise<Practice[]> {
-    const where = user.scope === 'practice' && !user.isSuperAdmin ? { id: user.practiceId ?? '__none__' } : {};
+    const company = companyKey(user);
+    const where = user.scope === 'practice' && !user.isSuperAdmin ? { id: user.practiceId ?? '__none__', companyId: company } : { companyId: company };
     const [rows, tests] = await Promise.all([this.ds.getRepository(PracticeEntity).find({ where, relations: RELATIONS, order: { name: 'ASC' } }), this.tests()]);
     return rows.map((p) => practiceDto(p, tests));
   }
@@ -188,7 +189,7 @@ export class PracticesService {
   async addBundle(user: AuthUser, practiceId: string, dto: BundleDto): Promise<Practice> {
     if (!hasPermission(user, 'practice:admin')) throw forbidden('Only Diagone configures billing bundles.');
     await this.ds.transaction(async (m) => {
-      if (!(await m.getRepository(PracticeEntity).exists({ where: { id: practiceId } }))) throw notFound('Practice');
+      if (!(await m.getRepository(PracticeEntity).exists({ where: { id: practiceId, companyId: companyKey(user) } }))) throw notFound('Practice');
       await m.getRepository(BundleRuleEntity).insert({ id: newId('bd'), practiceId, ...dto, isActive: true });
       await this.audit.log(user, { category: 'admin', action: 'Bundle configured', detail: `${dto.whenCpts.join(' + ')} billed as ${dto.billAsCpt}.`, entityId: practiceId }, m);
     });
@@ -215,7 +216,8 @@ export class PracticesService {
 
   async listProviders(user: AuthUser, practiceId?: string): Promise<ReferringProvider[]> {
     const scoped = user.scope === 'practice' && !user.isSuperAdmin ? user.practiceId ?? '__none__' : practiceId;
-    const rows = await this.ds.getRepository(ReferringProviderEntity).find({ where: scoped ? { practiceId: scoped } : {}, order: { name: 'ASC' } });
+    const company = companyKey(user);
+    const rows = await this.ds.getRepository(ReferringProviderEntity).find({ where: scoped ? { practiceId: scoped, companyId: company } : { companyId: company }, order: { name: 'ASC' } });
     return rows.map(providerDto);
   }
 
