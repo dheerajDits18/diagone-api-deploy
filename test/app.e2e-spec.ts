@@ -1204,6 +1204,30 @@ describe('Diagone API (e2e)', () => {
       expectOk(await as('nbOps').post('/patients').send({ ...patient, practiceId: 'pr_nb_riverside' }));
     });
 
+    it('scheduling counts only the company\'s own locations and technicians (SA4)', async () => {
+      const own = await as('nbOps').get('/scheduling/availability?locationId=dl_nb_tulsa&testIds=cal&days=3');
+      expect(own.status).toBe(200);
+      expect((await as('nbOps').get('/scheduling/availability?locationId=dl_austin_s&testIds=cal&days=3')).status).toBe(404);
+      const sugg = await as('nbClinic').get('/scheduling/suggestions?practiceLocationId=pl_nb_riverside');
+      expect(sugg.status).toBe(200);
+      expect((sugg.body.data.items as { location: { id: string } }[]).map((i) => i.location.id)).toEqual(['dl_nb_tulsa']);
+      expect((await as('nbClinic').get('/scheduling/suggestions?practiceLocationId=pl_lakeside_austin')).status).toBe(404);
+      const from = new Date().toISOString().slice(0, 10);
+      const to = new Date(Date.now() + 60 * 86_400_000).toISOString().slice(0, 10);
+      const cal = await as('nbOps').get(`/scheduling/calendar?from=2026-01-01&to=${to}`);
+      expect(cal.status).toBe(200);
+      expect(cal.body.data).toEqual([]);
+      expect((await as('ops').get(`/scheduling/calendar?from=${from}&to=${to}`)).body.data.length).toBeGreaterThan(0);
+      expect((await as('nbOps').get('/slot-configs')).body.data).toEqual([]);
+      expect((await as('nbOps').post('/slot-configs').send({ locationId: 'dl_austin_s', occurrence: 'Daily', startDate: from, endDate: from, windows: ['w1'] })).status).toBe(404);
+    });
+
+    it('another company cannot list technicians for, confirm or move this company\'s orders (SA4)', async () => {
+      expect((await as('nbOps').get('/orders/DG-24117/eligible-technicians')).status).toBe(404);
+      expect((await as('nbOps').post('/orders/DG-24117/confirm').send({ technicianId: 't_nb_ada' })).status).toBe(404);
+      expect((await as('nbOps').post('/orders/DG-24117/move').send({ date: '2027-02-01', windowId: 'w1' })).status).toBe(404);
+    });
+
     it('a suspended company cannot sign in, and its tokens stop working', async () => {
       const before = await second('ops');
       expect(before.status).toBe(200);

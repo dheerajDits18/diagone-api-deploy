@@ -1,6 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, In, type EntityManager } from 'typeorm';
+import type { AuthUser } from '../../../common/auth-user';
+import { companyKey } from '../../../core/access-policy.service';
 import type { DiagoneLocation } from '../../../contracts/domain';
 import { addBusinessDays, isBusinessDay, todayISO } from '../../../common/utils/dates';
 import { HOLD_RULES, TIME_WINDOWS, distanceMiles } from '../../../common/utils/scheduling';
@@ -98,9 +100,10 @@ export class AvailabilityService {
     return techs.filter((t) => !occ.booked.has(`${t.id}|${date}|${windowId}`));
   }
 
-  async availability(locationId: string, testIds: string[], from: string, days: number, excludeOrderId?: string): Promise<DayAvailability[]> {
+  async availability(user: AuthUser, locationId: string, testIds: string[], from: string, days: number, excludeOrderId?: string): Promise<DayAvailability[]> {
     const m = this.ds.manager;
-    if (!(await m.getRepository(DiagoneLocationEntity).exists({ where: { id: locationId } }))) throw notFound('Diagone location');
+    // Another company's location is not found; its technicians are never counted.
+    if (!(await m.getRepository(DiagoneLocationEntity).exists({ where: { id: locationId, companyId: companyKey(user) } }))) throw notFound('Diagone location');
     const dates: string[] = [];
     let cur = isBusinessDay(from) ? from : addBusinessDays(from, 1);
     while (dates.length < days) {
@@ -126,10 +129,11 @@ export class AvailabilityService {
   }
 
   /** FR-06: same-state Diagone locations nearest first; if none in that state, the nearest anywhere. */
-  async suggestions(practiceLocationId: string, limit = 5) {
-    const pl = await this.ds.getRepository(PracticeLocationEntity).findOne({ where: { id: practiceLocationId } });
+  async suggestions(user: AuthUser, practiceLocationId: string, limit = 5) {
+    const company = companyKey(user);
+    const pl = await this.ds.getRepository(PracticeLocationEntity).findOne({ where: { id: practiceLocationId, practice: { companyId: company } } });
     if (!pl) throw notFound('Practice location');
-    const locs = await this.ds.getRepository(DiagoneLocationEntity).find({ where: { isActive: true } });
+    const locs = await this.ds.getRepository(DiagoneLocationEntity).find({ where: { isActive: true, companyId: company } });
     const all = locs
       .map((l) => ({ location: locationDto(l), miles: Math.round(distanceMiles({ lat: pl.lat, lng: pl.lng }, { lat: l.lat, lng: l.lng }) * 10) / 10, sameState: l.state === pl.state }))
       .sort((a, b) => a.miles - b.miles);

@@ -20,22 +20,22 @@ export class SchedulingController {
   @Get('scheduling/suggestions')
   @RequirePermissions('order:create')
   @ApiOperation({ summary: 'Closest Diagone locations for a practice location (same state first, straight-line miles).' })
-  suggestions(@Query() q: SuggestionsQueryDto) {
-    return this.availability.suggestions(q.practiceLocationId, q.limit ?? 5);
+  suggestions(@CurrentUser() user: AuthUser, @Query() q: SuggestionsQueryDto) {
+    return this.availability.suggestions(user, q.practiceLocationId, q.limit ?? 5);
   }
 
   @Get('scheduling/availability')
   @RequireAnyPermission('order:create', 'booking:confirm', 'booking:direct_book')
   @ApiOperation({ summary: 'Up to 5 pooled windows per business day with remaining capacity.' })
-  availabilityFor(@Query() q: AvailabilityQueryDto) {
-    return this.availability.availability(q.locationId, q.testIds, q.from ?? todayISO(), q.days ?? 10, q.excludeOrderId);
+  availabilityFor(@CurrentUser() user: AuthUser, @Query() q: AvailabilityQueryDto) {
+    return this.availability.availability(user, q.locationId, q.testIds, q.from ?? todayISO(), q.days ?? 10, q.excludeOrderId);
   }
 
   @Get('scheduling/calendar')
   @RequirePermissions('schedule:view')
   @ApiOperation({ summary: 'Booked sessions for a location/technician and date range.' })
-  calendar(@Query() q: CalendarQueryDto) {
-    return this.booking.calendar(q.locationId, q.from, q.to, q.technicianId);
+  calendar(@CurrentUser() user: AuthUser, @Query() q: CalendarQueryDto) {
+    return this.booking.calendar(user, q.locationId, q.from, q.to, q.technicianId);
   }
 
   @Get('orders/:id/eligible-technicians')
@@ -64,8 +64,8 @@ export class SchedulingController {
 
   @Get('slot-configs')
   @RequirePermissions('schedule:view')
-  listSlotConfigs(@Query('locationId') locationId?: string) {
-    return this.booking.listSlotConfigs(locationId);
+  listSlotConfigs(@CurrentUser() user: AuthUser, @Query('locationId') locationId?: string) {
+    return this.booking.listSlotConfigs(user, locationId);
   }
 
   @Post('slot-configs')
