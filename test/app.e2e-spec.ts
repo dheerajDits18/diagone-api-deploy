@@ -216,6 +216,21 @@ describe('Diagone API (e2e)', () => {
     });
   });
 
+  describe('rate limits (A-4)', () => {
+    const attempt = (email: string, forwardedFor: string) =>
+      http.post(`${API}/auth/login`).set('X-Forwarded-For', forwardedFor).send({ email, password: 'Wrong-Password-1' });
+
+    it('limits sign-in per account, ignores a spoofed X-Forwarded-For, and leaves other accounts alone', async () => {
+      const statuses: number[] = [];
+      for (let i = 0; i < 11; i++) statuses.push((await attempt('nobody.limit@example.com', `203.0.113.${i}`)).status);
+      expect(statuses.slice(0, 10).every((st) => st === 401)).toBe(true);
+      const limited = await attempt('nobody.limit@example.com', '198.51.100.7');
+      expect(limited.status).toBe(429);
+      expect(limited.body.error.code).toBe('RATE_LIMITED');
+      expect((await attempt('nobody.other@example.com', '203.0.113.1')).status).toBe(401);
+    });
+  });
+
   describe('invitations (A1, B11)', () => {
     const tokenOf = (link: string) => new URL(link).searchParams.get('token')!;
     const invite = async (userId: string) =>

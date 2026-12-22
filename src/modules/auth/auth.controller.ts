@@ -4,6 +4,7 @@ import { Throttle } from '@nestjs/throttler';
 import type { Request } from 'express';
 import type { AuthUser } from '../../common/auth-user';
 import { CurrentUser, Public, ResponseMessage } from '../../common/decorators';
+import { byIp, byIpAndEmail, byIpAndToken, SIGN_IN_IP_LIMIT } from '../../common/throttle';
 import { AuthService } from './auth.service';
 import { ChangePasswordDto, ForgotPasswordDto, LoginDto, LogoutDto, RefreshDto, ResetPasswordDto } from './auth.dto';
 
@@ -16,7 +17,7 @@ export class AuthController {
   constructor(private readonly auth: AuthService) {}
 
   @Public()
-  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @Throttle({ default: { limit: 10, ttl: 60_000, getTracker: byIpAndEmail }, ...SIGN_IN_IP_LIMIT })
   @Post('login')
   @HttpCode(200)
   @ApiOperation({ summary: 'Sign in with email and password. Returns access + refresh tokens and the session profile (user, role, permissions).' })
@@ -25,7 +26,8 @@ export class AuthController {
   }
 
   @Public()
-  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  // Refresh tokens are single-use, so a per-token key means nothing: limit per IP, sized for one shared frontend.
+  @Throttle({ default: { limit: 300, ttl: 60_000, getTracker: byIp } })
   @Post('refresh')
   @HttpCode(200)
   @ApiOperation({
@@ -54,7 +56,7 @@ export class AuthController {
   }
 
   @Public()
-  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @Throttle({ default: { limit: 5, ttl: 60_000, getTracker: byIpAndEmail }, ...SIGN_IN_IP_LIMIT })
   @Post('forgot-password')
   @HttpCode(200)
   @ResponseMessage('If that email has an account, a reset link is on its way.')
@@ -64,7 +66,7 @@ export class AuthController {
   }
 
   @Public()
-  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @Throttle({ default: { limit: 10, ttl: 60_000, getTracker: byIpAndToken }, ...SIGN_IN_IP_LIMIT })
   @Post('reset-password')
   @HttpCode(200)
   @ResponseMessage('Password updated. Sign in with your new password.')
@@ -74,6 +76,8 @@ export class AuthController {
   }
 
   @ApiBearerAuth()
+  // Checks the current password, so limit guessing per signed-in user.
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @Post('change-password')
   @HttpCode(200)
   @ResponseMessage('Password changed. Other devices were signed out.')

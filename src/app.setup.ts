@@ -7,6 +7,9 @@ import type { Env } from './config/env';
 /** Shared by main.ts and the e2e tests so both run the same pipeline. */
 export function configureApp(app: INestApplication): void {
   const config = app.get(ConfigService<Env, true>);
+  // Behind Render's proxy, req.ip must come from X-Forwarded-For, or every caller looks like the proxy.
+  const hops = config.get('TRUST_PROXY_HOPS', { infer: true });
+  if (hops > 0) (app.getHttpAdapter().getInstance() as { set(key: string, value: unknown): void }).set('trust proxy', hops);
   app.setGlobalPrefix('api/v1', { exclude: ['health'] });
   app.use(helmet());
   app.use(requestIdMiddleware);
