@@ -12,14 +12,14 @@ export class RbacController {
   constructor(private readonly rbac: RbacService) {}
 
   @Get('roles')
-  @ApiOperation({ summary: 'All roles with their permissions, scope and user count. Any signed-in user can read (the role switcher needs it).' })
-  listRoles() {
-    return this.rbac.listRoles();
+  @ApiOperation({ summary: 'Roles of the caller’s company (role templates for a Super Admin), with permissions, scope and user count. Any signed-in user can read.' })
+  listRoles(@CurrentUser() user: AuthUser) {
+    return this.rbac.listRoles(user);
   }
 
   @Get('roles/:key')
-  getRole(@Param('key') key: string) {
-    return this.rbac.getRole(key);
+  getRole(@CurrentUser() user: AuthUser, @Param('key') key: string) {
+    return this.rbac.getRole(user, key);
   }
 
   @Post('roles')

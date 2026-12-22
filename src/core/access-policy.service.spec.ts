@@ -8,7 +8,7 @@ const patient: Patient = {
   insurance: { payer: 'BCBS', memberId: 'XQH448210977', groupNumber: 'G-1', subscriber: 'Self' },
 };
 const user = (perms: string[], extra: Partial<AuthUser> = {}): AuthUser => ({
-  id: 'u', email: 'u@x', name: 'U', roleId: 'r', roleKey: 'k', roleLabel: 'K', scope: 'practice', isSuperAdmin: false, permissions: new Set(perms),
+  id: 'u', email: 'u@x', name: 'U', companyId: 'co_a', roleId: 'r', roleKey: 'k', roleLabel: 'K', scope: 'practice', isSuperAdmin: false, permissions: new Set(perms),
   practiceId: 'pr_a', technicianId: null, referringProviderId: null, locationIds: [], groupIds: [], ...extra,
 });
 

@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, In } from 'typeorm';
 import type { Practice, ReferringProvider } from '../../contracts/domain';
-import { hasPermission, type AuthUser } from '../../common/auth-user';
+import { companyOf, hasPermission, type AuthUser } from '../../common/auth-user';
 import { badRequest, conflict, forbidden, notFound } from '../../common/errors';
 import { newId } from '../../common/utils/ids';
 import { AccessPolicyService } from '../../core/access-policy.service';
@@ -110,6 +110,7 @@ export class PracticesService {
     await this.ds.transaction(async (m) => {
       await m.getRepository(PracticeEntity).insert({
         id,
+        companyId: companyOf(user),
         name: dto.name,
         specialty: dto.specialty,
         phone: dto.phone,
@@ -223,7 +224,7 @@ export class PracticesService {
   async addProvider(user: AuthUser, dto: ProviderDto): Promise<ReferringProvider> {
     this.assertCanEdit(user, dto.practiceId);
     if (!isValidNpi(dto.npi)) throw badRequest('VALIDATION_FAILED', 'That NPI fails the check-digit test.');
-    const row = this.ds.getRepository(ReferringProviderEntity).create({ id: newId('rp'), ...dto, email: dto.email ?? null, phone: dto.phone ?? null, providerType: dto.providerType ?? null });
+    const row = this.ds.getRepository(ReferringProviderEntity).create({ id: newId('rp'), companyId: companyOf(user), ...dto, email: dto.email ?? null, phone: dto.phone ?? null, providerType: dto.providerType ?? null });
     await this.ds.transaction(async (m) => {
       await m.getRepository(ReferringProviderEntity).insert(row);
       await this.audit.log(user, { category: 'admin', action: 'Provider added', detail: `${dto.name}, NPI ${dto.npi}`, entityId: dto.practiceId }, m);

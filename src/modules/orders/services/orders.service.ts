@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, In, type EntityManager } from 'typeorm';
-import { hasPermission, type AuthUser } from '../../../common/auth-user';
+import { companyOf, hasPermission, type AuthUser } from '../../../common/auth-user';
 import { badRequest, conflict, forbidden, notFound } from '../../../common/errors';
 import { Paged } from '../../../common/interceptors/response.interceptor';
 import { addBusinessDays, todayISO } from '../../../common/utils/dates';
@@ -90,6 +90,7 @@ export class OrdersService {
       const orderId = await this.counters.nextOrderId(m);
       await m.getRepository(OrderEntity).insert({
         id: orderId,
+        companyId: companyOf(user),
         source: 'portal',
         status: 'draft',
         practiceId,

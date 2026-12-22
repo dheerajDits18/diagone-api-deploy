@@ -7,6 +7,7 @@ import type { AppUser, ModulePermission, RoleMatrix, UserGroup, UserRole } from 
 import type { InvitationResult } from '../../contracts/auth';
 import type { AuthUser } from '../../common/auth-user';
 import { badRequest, conflict, forbidden, notFound } from '../../common/errors';
+import { companyOf } from '../../common/auth-user';
 import { Paged } from '../../common/interceptors/response.interceptor';
 import { newId } from '../../common/utils/ids';
 import type { Env } from '../../config/env';
@@ -91,6 +92,7 @@ export class UsersService {
       const unusable = await AuthService.hashPassword(randomBytes(32).toString('base64url'));
       await m.getRepository(UserEntity).insert({
         id,
+        companyId: companyOf(actor),
         email: dto.email.toLowerCase(),
         passwordHash: unusable,
         firstName: dto.firstName,
@@ -176,7 +178,7 @@ export class UsersService {
     const repo = this.ds.getRepository(UserGroupEntity);
     const existing = id ? await repo.findOne({ where: { id } }) : null;
     if (id && !existing) throw notFound('Group');
-    await repo.save({ id: gid, name: dto.name, permissions: dto.permissions ?? existing?.permissions ?? [] });
+    await repo.save({ id: gid, companyId: existing?.companyId ?? companyOf(actor), name: dto.name, permissions: dto.permissions ?? existing?.permissions ?? [] });
     await this.audit.log(actor, { category: 'admin', action: existing ? 'Group updated' : 'Group added', detail: dto.name, entityId: gid });
     const g = await repo.findOneByOrFail({ id: gid });
     return { id: g.id, name: g.name, permissions: g.permissions };
@@ -208,7 +210,7 @@ export class UsersService {
   }
 
   async setRoleMatrix(actor: AuthUser, roleName: string, modules: ModulePermission[]): Promise<RoleMatrix> {
-    await this.ds.getRepository(RoleMatrixEntity).save({ roleName, modules });
+    await this.ds.getRepository(RoleMatrixEntity).save({ companyId: companyOf(actor), roleName, modules });
     await this.audit.log(actor, { category: 'admin', action: 'Role permissions saved', detail: roleName });
     return this.roleMatrix();
   }
@@ -216,7 +218,8 @@ export class UsersService {
   /* --------------------------- helpers --------------------------- */
 
   private async resolveRole(m: EntityManager, actor: AuthUser, key: string): Promise<RoleEntity> {
-    const role = await m.getRepository(RoleEntity).findOne({ where: { key } });
+    // Only the actor's own company's roles can be given. A Super Admin works on platform routes instead.
+    const role = await m.getRepository(RoleEntity).findOne({ where: { key, companyId: companyOf(actor) } });
     if (!role) throw badRequest('VALIDATION_FAILED', `Role "${key}" does not exist.`);
     if (role.isSuperAdmin && !actor.isSuperAdmin) throw forbidden('Only a Super Admin can grant the Super Admin role.');
     return role;
