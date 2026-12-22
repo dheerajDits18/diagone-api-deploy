@@ -4,7 +4,7 @@ import { JwtService } from '@nestjs/jwt';
 import { InjectRepository } from '@nestjs/typeorm';
 import * as bcrypt from 'bcryptjs';
 import { createHash, randomBytes } from 'node:crypto';
-import { IsNull, type Repository } from 'typeorm';
+import { IsNull, Not, type EntityManager, type Repository } from 'typeorm';
 import type { RoleDefinition } from '../../contracts/rbac';
 import type { AuthUser } from '../../common/auth-user';
 import { AppException, forbidden, notFound } from '../../common/errors';
@@ -26,6 +26,8 @@ const MAX_FAILED_LOGINS = 5;
 const LOCK_MINUTES = 15;
 const RESET_TTL_MINUTES = 60;
 const IMPERSONATION_TTL_SECONDS = 30 * 60;
+/** A refresh token rotated this recently is a parallel request, not theft: refuse it without ending the session. */
+export const REFRESH_GRACE_MS = 30_000;
 
 export interface TokenPair {
   accessToken: string;
@@ -53,6 +55,8 @@ export interface SessionProfile {
 }
 
 const sha256 = (v: string) => createHash('sha256').update(v).digest('hex');
+const sessionExpired = () => new AppException('UNAUTHENTICATED', 'Session expired. Sign in again.', HttpStatus.UNAUTHORIZED);
+type RefreshOutcome = { ok: TokenPair } | { race: true } | { reused: { familyId: string; userId: string } } | { expired: true };
 const genericLoginError = () => new AppException('INVALID_CREDENTIALS', 'Email or password is incorrect.', HttpStatus.UNAUTHORIZED);
 
 @Injectable()
@@ -94,6 +98,7 @@ export class AuthService {
       referringProviderId: u.referringProviderId,
       locationIds: u.locationIds,
       groupIds: u.groups.map((g) => g.groupId),
+      passwordChangedAt: u.passwordChangedAt,
     };
   }
 
@@ -124,38 +129,76 @@ export class AuthService {
     if (user.status !== 'active') throw genericLoginError();
 
     await this.users.update(user.id, { failedLoginCount: 0, lockedUntil: null, lastLoginAt: new Date() });
-    const tokens = await this.issueTokens(user.id, user.role.key, newId('fam'), meta);
+    const { tokens } = await this.issueTokens(this.users.manager, user.id, user.role.key, newId('fam'), meta);
     const authUser = (await this.loadAuthUser(user.id))!;
     await this.audit.log({ ...authUser, ip: meta.ip, requestId: meta.requestId }, { category: 'session', action: 'Signed in', detail: `Signed in as ${user.role.label}.` });
     return { ...tokens, profile: await this.profile(authUser) };
   }
 
+  /**
+   * Rotates a refresh token. The old token is marked used with a conditional update inside a
+   * transaction, so two parallel calls cannot both rotate it. The loser of such a race gets
+   * REFRESH_RACE and the session lives on; a token reused after REFRESH_GRACE_MS ends the session.
+   */
   async refresh(refreshToken: string, meta: { ip?: string; userAgent?: string }): Promise<TokenPair> {
-    const row = await this.refreshTokens.findOne({ where: { tokenHash: sha256(refreshToken) }, relations: { user: { role: true } } });
-    if (!row) throw new AppException('UNAUTHENTICATED', 'Session expired. Sign in again.', HttpStatus.UNAUTHORIZED);
-    if (row.revokedAt) {
-      // A rotated token was presented again: treat the family as stolen.
-      await this.refreshTokens.update({ familyId: row.familyId, revokedAt: IsNull() }, { revokedAt: new Date() });
-      await this.audit.log({ system: 'Auth' }, { category: 'session', action: 'Refresh token reuse', detail: `Token family revoked for user ${row.userId}.`, entityId: row.userId });
+    const outcome = await this.refreshTokens.manager.transaction(async (m): Promise<RefreshOutcome> => {
+      const repo = m.getRepository(RefreshTokenEntity);
+      const row = await repo.findOne({ where: { tokenHash: sha256(refreshToken) }, relations: { user: { role: true } } });
+      if (!row || row.expiresAt < new Date() || row.user.status !== 'active') return { expired: true };
+      if (!row.revokedAt) {
+        const claimed = await repo
+          .createQueryBuilder()
+          .update()
+          .set({ revokedAt: new Date() }) // App clock, like the grace check below.
+          .where('id = :id AND revoked_at IS NULL', { id: row.id })
+          .execute();
+        if (claimed.affected === 1) {
+          const { tokens, rowId } = await this.issueTokens(m, row.userId, row.user.role.key, row.familyId, meta);
+          await repo.update(row.id, { replacedBy: rowId });
+          return { ok: tokens };
+        }
+        // Another request rotated it while we waited for the row; read what it wrote.
+        const now = await repo.findOneByOrFail({ id: row.id });
+        row.revokedAt = now.revokedAt;
+        row.replacedBy = now.replacedBy;
+      }
+      // Revoked without a successor: signed out, password changed or account changed. Not theft.
+      if (!row.replacedBy) return { expired: true };
+      if (Date.now() - row.revokedAt!.getTime() < REFRESH_GRACE_MS) {
+        const next = await repo.findOneBy({ id: row.replacedBy });
+        if (next && !next.revokedAt) return { race: true };
+      }
+      return { reused: { familyId: row.familyId, userId: row.userId } };
+    });
+
+    if ('ok' in outcome) return outcome.ok;
+    if ('race' in outcome) {
+      throw new AppException('REFRESH_RACE', 'This session was just refreshed by another request. Retry with the newer token.', HttpStatus.UNAUTHORIZED);
+    }
+    if ('reused' in outcome) {
+      // A rotated token was presented again after the grace window: treat the family as stolen.
+      const { familyId, userId } = outcome.reused;
+      await this.refreshTokens.update({ familyId, revokedAt: IsNull() }, { revokedAt: new Date() });
+      await this.audit.log({ system: 'Auth' }, { category: 'session', action: 'Refresh token reuse', detail: `Token family revoked for user ${userId}.`, entityId: userId });
       throw new AppException('TOKEN_REUSED', 'Session expired. Sign in again.', HttpStatus.UNAUTHORIZED);
     }
-    if (row.expiresAt < new Date() || row.user.status !== 'active') {
-      throw new AppException('UNAUTHENTICATED', 'Session expired. Sign in again.', HttpStatus.UNAUTHORIZED);
-    }
-    const tokens = await this.issueTokens(row.userId, row.user.role.key, row.familyId, meta);
-    const next = await this.refreshTokens.findOneByOrFail({ tokenHash: sha256(tokens.refreshToken) });
-    await this.refreshTokens.update(row.id, { revokedAt: new Date(), replacedBy: next.id });
-    return tokens;
+    throw sessionExpired();
   }
 
+  /** Signs out one session: the refresh token's family, else the access token's. Other devices stay signed in. */
   async logout(user: AuthUser, refreshToken?: string): Promise<void> {
+    let familyId = user.sessionId;
     if (refreshToken) {
       const row = await this.refreshTokens.findOne({ where: { tokenHash: sha256(refreshToken), userId: user.id } });
-      if (row) await this.refreshTokens.update({ familyId: row.familyId, revokedAt: IsNull() }, { revokedAt: new Date() });
-    } else {
+      if (row) familyId = row.familyId;
+    }
+    if (familyId) {
+      await this.refreshTokens.update({ userId: user.id, familyId, revokedAt: IsNull() }, { revokedAt: new Date() });
+    } else if (!user.impersonatorId) {
+      // Access token issued before session ids existed (at most one access-token lifetime): end every session.
       await this.refreshTokens.update({ userId: user.id, revokedAt: IsNull() }, { revokedAt: new Date() });
     }
-    await this.audit.log(user, { category: 'session', action: 'Signed out', detail: 'User signed out.' });
+    await this.audit.log(user, { category: 'session', action: 'Signed out', detail: 'User signed out of one session.' });
   }
 
   /** Always succeeds so the endpoint cannot be used to discover accounts. */
@@ -181,12 +224,28 @@ export class AuthService {
     await this.audit.log({ system: 'Auth' }, { category: 'session', action: 'Password reset', detail: `Password reset for user ${row.userId}; all sessions signed out.`, entityId: row.userId });
   }
 
-  async changePassword(user: AuthUser, current: string, next: string): Promise<void> {
-    const row = await this.users.createQueryBuilder('u').addSelect('u.passwordHash').where('u.id = :id', { id: user.id }).getOneOrFail();
+  /**
+   * Changes the password, signs out every other session and rotates this one. Returns the new
+   * tokens for this session (null for an impersonation token), because the old access token is
+   * refused from now on.
+   */
+  async changePassword(user: AuthUser, current: string, next: string, meta: { ip?: string; userAgent?: string } = {}): Promise<TokenPair | null> {
+    const row = await this.users.createQueryBuilder('u').addSelect('u.passwordHash').leftJoinAndSelect('u.role', 'r').where('u.id = :id', { id: user.id }).getOneOrFail();
     if (!(await bcrypt.compare(current, row.passwordHash))) throw new AppException('INVALID_CREDENTIALS', 'Current password is incorrect.', HttpStatus.BAD_REQUEST);
-    await this.users.update(user.id, { passwordHash: await AuthService.hashPassword(next), passwordChangedAt: new Date() });
-    await this.refreshTokens.update({ userId: user.id, revokedAt: IsNull() }, { revokedAt: new Date() });
+    const passwordHash = await AuthService.hashPassword(next);
+    const tokens = await this.users.manager.transaction(async (m) => {
+      const repo = m.getRepository(RefreshTokenEntity);
+      // Whole second, so tokens issued for this session below are not older than the change.
+      await m.getRepository(UserEntity).update(user.id, { passwordHash, passwordChangedAt: new Date(Math.floor(Date.now() / 1000) * 1000) });
+      const keep = user.sessionId && !user.impersonatorId ? user.sessionId : undefined;
+      await repo.update({ userId: user.id, revokedAt: IsNull(), ...(keep ? { familyId: Not(keep) } : {}) }, { revokedAt: new Date() });
+      if (!keep) return null;
+      const issued = await this.issueTokens(m, user.id, row.role.key, keep, meta);
+      await repo.update({ userId: user.id, familyId: keep, revokedAt: IsNull(), id: Not(issued.rowId) }, { revokedAt: new Date(), replacedBy: issued.rowId });
+      return issued.tokens;
+    });
     await this.audit.log(user, { category: 'session', action: 'Password changed', detail: 'Password changed; other sessions signed out.' });
+    return tokens;
   }
 
   /** Super Admin acts as another user (30-minute access token, no refresh). Audited on both sides. */
@@ -244,14 +303,21 @@ export class AuthService {
     };
   }
 
-  private async issueTokens(userId: string, roleKey: string, familyId: string, meta: { ip?: string; userAgent?: string }): Promise<TokenPair> {
+  private async issueTokens(
+    m: EntityManager,
+    userId: string,
+    roleKey: string,
+    familyId: string,
+    meta: { ip?: string; userAgent?: string },
+  ): Promise<{ tokens: TokenPair; rowId: string }> {
     const ttl = this.config.get('JWT_ACCESS_TTL_SECONDS', { infer: true });
-    const payload: AccessTokenPayload = { sub: userId, role: roleKey, typ: 'access' };
+    const payload: AccessTokenPayload = { sub: userId, role: roleKey, sid: familyId, typ: 'access' };
     const accessToken = await this.jwt.signAsync(payload, { expiresIn: ttl });
     const refreshToken = randomBytes(48).toString('base64url');
     const refreshExpires = new Date(Date.now() + this.config.get('REFRESH_TTL_HOURS', { infer: true }) * 3_600_000);
-    await this.refreshTokens.insert({
-      id: newId('rt'),
+    const rowId = newId('rt');
+    await m.getRepository(RefreshTokenEntity).insert({
+      id: rowId,
       userId,
       familyId,
       tokenHash: sha256(refreshToken),
@@ -262,11 +328,14 @@ export class AuthService {
       ip: meta.ip ?? null,
     });
     return {
-      accessToken,
-      accessTokenExpiresAt: new Date(Date.now() + ttl * 1000).toISOString(),
-      refreshToken,
-      refreshTokenExpiresAt: refreshExpires.toISOString(),
-      tokenType: 'Bearer',
+      rowId,
+      tokens: {
+        accessToken,
+        accessTokenExpiresAt: new Date(Date.now() + ttl * 1000).toISOString(),
+        refreshToken,
+        refreshTokenExpiresAt: refreshExpires.toISOString(),
+        tokenType: 'Bearer',
+      },
     };
   }
 }

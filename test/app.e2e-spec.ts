@@ -6,7 +6,9 @@ import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
-import { PasswordResetTokenEntity } from '../src/database/entities';
+import { createHash } from 'node:crypto';
+import { PasswordResetTokenEntity, RefreshTokenEntity } from '../src/database/entities';
+import { AuthService } from '../src/modules/auth/auth.service';
 import { seed } from '../src/database/seed';
 import { issueInvitation } from '../src/modules/auth/invitation';
 
@@ -49,6 +51,14 @@ describe('Diagone API (e2e)', () => {
     patch: (p: string) => http.patch(`${API}${p}`).set('Authorization', `Bearer ${tokens[who]}`),
     delete: (p: string) => http.delete(`${API}${p}`).set('Authorization', `Bearer ${tokens[who]}`),
   });
+
+  /** Signs in without HTTP, so these tests do not use up the sign-in rate limit. */
+  const session = (email: string, password = DEMO_PASSWORD) => app.get(AuthService).login(email, password, {});
+  /** Moves a rotated token's rotation time into the past, to step outside the grace window. */
+  const backdateRotation = async (refreshToken: string, ms: number) => {
+    const hash = createHash('sha256').update(refreshToken).digest('hex');
+    await app.get(DataSource).getRepository(RefreshTokenEntity).update({ tokenHash: hash }, { revokedAt: new Date(Date.now() - ms) });
+  };
 
   beforeAll(async () => {
     await ensureDatabase(process.env.DATABASE_URL!);
@@ -122,17 +132,87 @@ describe('Diagone API (e2e)', () => {
       for (const p of perms.body.data as { key: string }[]) expect(mine.has(p.key), p.key).toBe(true);
     });
 
-    it('rotates refresh tokens and revokes the family on reuse', async () => {
+    it('rotates refresh tokens and revokes the family on reuse after the grace window', async () => {
       const first = await login('maya.patel@diagone.example');
       const rt1 = first.body.data.refreshToken;
       const second = await http.post(`${API}/auth/refresh`).send({ refreshToken: rt1 });
       expect(second.status).toBe(200);
       const rt2 = second.body.data.refreshToken;
       expect(rt2).not.toBe(rt1);
+      await backdateRotation(rt1, 60_000);
       const reuse = await http.post(`${API}/auth/refresh`).send({ refreshToken: rt1 });
       expect(reuse.status).toBe(401);
+      expect(reuse.body.error.code).toBe('TOKEN_REUSED');
       const afterReuse = await http.post(`${API}/auth/refresh`).send({ refreshToken: rt2 });
       expect(afterReuse.status).toBe(401);
+    });
+  });
+
+  describe('sessions (W2)', () => {
+    const email = 'ebrandt@hillcountry-ear.example';
+    const refresh = (refreshToken: string) => http.post(`${API}/auth/refresh`).send({ refreshToken });
+    const me = (accessToken: string) => http.get(`${API}/auth/me`).set('Authorization', `Bearer ${accessToken}`);
+
+    it('two parallel refreshes with one token: one rotates, the other gets REFRESH_RACE, the session lives', async () => {
+      const s = await session(email);
+      const [a, b] = await Promise.all([refresh(s.refreshToken), refresh(s.refreshToken)]);
+      expect([a.status, b.status].sort()).toEqual([200, 401]);
+      const loser = a.status === 401 ? a : b;
+      const winner = a.status === 200 ? a : b;
+      expect(loser.body.error.code).toBe('REFRESH_RACE');
+      expect((await refresh(winner.body.data.refreshToken)).status).toBe(200);
+    });
+
+    it('logout with a refresh token ends that session only', async () => {
+      const a = await session(email);
+      const b = await session(email);
+      const out = await http.post(`${API}/auth/logout`).set('Authorization', `Bearer ${a.accessToken}`).send({ refreshToken: a.refreshToken });
+      expectOk(out);
+      expect((await refresh(a.refreshToken)).status).toBe(401);
+      expect((await refresh(b.refreshToken)).status).toBe(200);
+    });
+
+    it('logout without a body ends the access token\'s session only', async () => {
+      const a = await session(email);
+      const b = await session(email);
+      expectOk(await http.post(`${API}/auth/logout`).set('Authorization', `Bearer ${a.accessToken}`).send({}));
+      const after = await refresh(a.refreshToken);
+      expect(after.status).toBe(401);
+      expect(after.body.error.code).toBe('UNAUTHENTICATED');
+      expect((await refresh(b.refreshToken)).status).toBe(200);
+    });
+
+    it('rejects unknown logout fields', async () => {
+      const a = await session(email);
+      const r = await http.post(`${API}/auth/logout`).set('Authorization', `Bearer ${a.accessToken}`).send({ everywhere: true });
+      expect(r.status).toBe(400);
+    });
+
+    it('changing the password keeps this session, ends the others and refuses old access tokens', async () => {
+      const a = await session(email);
+      const b = await session(email);
+      await new Promise((r) => setTimeout(r, 1100)); // tokens above are from an earlier second than the change
+      const changed = await http
+        .post(`${API}/auth/change-password`)
+        .set('Authorization', `Bearer ${a.accessToken}`)
+        .send({ currentPassword: DEMO_PASSWORD, newPassword: 'Changed-Password-42' });
+      expectOk(changed);
+      const fresh = changed.body.data as { accessToken: string; refreshToken: string };
+      expect(fresh.accessToken).toBeTruthy();
+      expect((await me(fresh.accessToken)).status).toBe(200);
+      expect((await refresh(fresh.refreshToken)).status).toBe(200);
+      expect((await me(a.accessToken)).status).toBe(401);
+      expect((await me(b.accessToken)).status).toBe(401);
+      const other = await refresh(b.refreshToken);
+      expect(other.status).toBe(401);
+      expect(other.body.error.code).toBe('UNAUTHENTICATED');
+    });
+
+    it('refuses a password change with the wrong current password', async () => {
+      const s = await session(email, 'Changed-Password-42'); // set by the test above
+      const r = await http.post(`${API}/auth/change-password`).set('Authorization', `Bearer ${s.accessToken}`).send({ currentPassword: 'not-it', newPassword: 'Another-Password-42' });
+      expect(r.status).toBe(400);
+      expect(r.body.error.code).toBe('INVALID_CREDENTIALS');
     });
   });
 
