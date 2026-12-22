@@ -1,9 +1,9 @@
 import { Injectable } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
+import { InjectDataSource } from '@nestjs/typeorm';
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname, join, normalize } from 'node:path';
+import { DataSource } from 'typeorm';
 import { newId } from '../common/utils/ids';
+import { StoredFileEntity } from '../database/entities';
 
 export interface StoredFile {
   storageKey: string;
@@ -12,32 +12,25 @@ export interface StoredFile {
 }
 
 /**
- * File storage port. This adapter writes to a local directory (STORAGE_DIR).
- * In production bind an S3 (SSE-KMS) adapter with the same interface.
+ * File storage port. Files are kept in the database (table `stored_file`), so they survive restarts
+ * and redeploys. Everything goes through this class; no other code touches the table or the disk.
+ * An object-store adapter can replace it later without changing callers.
  */
 @Injectable()
 export class StorageService {
-  private readonly root: string;
-
-  constructor(config: ConfigService) {
-    this.root = config.get<string>('STORAGE_DIR') ?? './storage';
-  }
+  constructor(@InjectDataSource() private readonly ds: DataSource) {}
 
   async put(folder: string, fileName: string, data: Buffer): Promise<StoredFile> {
     const safeName = fileName.replace(/[^\w.\-]+/g, '_').slice(-120);
     const storageKey = `${folder}/${newId('f')}_${safeName}`;
-    const path = this.resolve(storageKey);
-    await mkdir(dirname(path), { recursive: true });
-    await writeFile(path, data);
+    await this.ds.getRepository(StoredFileEntity).insert({ key: storageKey, data, sizeBytes: data.length });
     return { storageKey, sha256: createHash('sha256').update(data).digest('hex'), sizeKb: Math.max(1, Math.round(data.length / 1024)) };
   }
 
+  /** Throws when the key is unknown; callers turn that into "not found". */
   async get(storageKey: string): Promise<Buffer> {
-    return readFile(this.resolve(storageKey));
-  }
-
-  private resolve(key: string): string {
-    const clean = normalize(key).replace(/^(\.\.(\/|\\|$))+/, '');
-    return join(this.root, clean);
+    const row = await this.ds.getRepository(StoredFileEntity).findOne({ where: { key: storageKey }, select: { key: true, data: true } });
+    if (!row) throw new Error('Stored file not found.');
+    return row.data;
   }
 }

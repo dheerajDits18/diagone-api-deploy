@@ -105,7 +105,7 @@ The full, typed contract is in Swagger.
 - **Data scope**: practice users only reach their practice's records, technicians only their assigned sessions; out-of-scope ids return `404` rather than `403`.
 - **PHI masking**: phone, email and address are masked without `phi:view_contact`; date of birth, MRN and member id are masked without `phi:reveal`.
 - **Audit**: reads of orders, patients and documents are logged as `phi_access`; every write is logged. The `audit_event` table is append-only (a database trigger blocks UPDATE and DELETE).
-- **Uploads**: 50 MB cap, file type checked by magic bytes, stored outside the web root (`STORAGE_DIR`; swap `StorageService` for S3 with server-side encryption in production).
+- **Uploads**: 50 MB cap, file type checked by magic bytes, stored in Postgres (table `stored_file`) through `StorageService`, so files survive restarts and redeploys; swap that class for an object store later if needed. Neon's free tier holds 0.5 GB, so keep to synthetic demo files.
 - Passwords are bcrypt-hashed; refresh tokens are stored only as SHA-256 hashes.
 
 Before real PHI: run behind TLS, use a managed Postgres with encryption at rest, set a strong `JWT_ACCESS_SECRET`, replace the local storage and the delivery/fax/email stubs, and sign a BAA with each vendor.

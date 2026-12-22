@@ -1,4 +1,5 @@
 import { InitialSchema1797413832424 } from './1797413832424-InitialSchema';
+import { StoredFile1798000000000 } from './1798000000000-StoredFile';
 
 /** Applied in order by `npm run migration:run` (or automatically when MIGRATIONS_RUN=true). */
-export const MIGRATIONS: Function[] = [InitialSchema1797413832424];
+export const MIGRATIONS: Function[] = [InitialSchema1797413832424, StoredFile1798000000000];

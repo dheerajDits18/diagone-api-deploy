@@ -9,7 +9,6 @@ export interface Env {
   JWT_ACCESS_SECRET: string;
   JWT_ACCESS_TTL_SECONDS: number;
   REFRESH_TTL_HOURS: number;
-  STORAGE_DIR: string;
   APP_URL: string;
   RUN_SCHEDULER: boolean;
   /** Proxies in front of the API whose X-Forwarded-For is trusted (Render: 1). 0 trusts none. */
@@ -57,7 +56,6 @@ export function validateEnv(raw: Record<string, unknown>): Env {
     JWT_ACCESS_SECRET: secret,
     JWT_ACCESS_TTL_SECONDS: num('JWT_ACCESS_TTL_SECONDS', 900),
     REFRESH_TTL_HOURS: num('REFRESH_TTL_HOURS', 12),
-    STORAGE_DIR: str('STORAGE_DIR', './storage'),
     APP_URL: str('APP_URL', 'http://localhost:3000'),
     RUN_SCHEDULER: bool('RUN_SCHEDULER', nodeEnv !== 'test'),
     TRUST_PROXY_HOPS: hops,
