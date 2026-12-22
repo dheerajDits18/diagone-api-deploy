@@ -4,6 +4,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { randomBytes } from 'node:crypto';
 import { DataSource, In, IsNull, Not, type EntityManager } from 'typeorm';
 import type { AppUser, ModulePermission, RoleMatrix, UserGroup, UserRole } from '../../contracts/domain';
+import type { InvitationResult } from '../../contracts/auth';
 import type { AuthUser } from '../../common/auth-user';
 import { badRequest, conflict, forbidden, notFound } from '../../common/errors';
 import { Paged } from '../../common/interceptors/response.interceptor';
@@ -147,13 +148,14 @@ export class UsersService {
     return this.get(id);
   }
 
-  async sendInvitation(actor: AuthUser, id: string): Promise<{ sent: true; expiresAt: string }> {
+  /** Creates a set-password link. Not emailed: no gateway exists yet, so the reply says delivered=false. */
+  async sendInvitation(actor: AuthUser, id: string): Promise<InvitationResult> {
     const u = await this.ds.getRepository(UserEntity).findOne({ where: { id } });
     if (!u) throw notFound('User');
     const { link, expiresAt } = await issueInvitation(this.ds.getRepository(PasswordResetTokenEntity), id, this.config.get('APP_URL', { infer: true }));
     if (this.config.get('NODE_ENV', { infer: true }) !== 'production') this.logger.log(`Invitation link for ${id}: ${link}`);
-    await this.audit.log(actor, { category: 'admin', action: 'Invitation sent', detail: `${u.firstName} ${u.lastName}`, entityId: id });
-    return { sent: true, expiresAt: expiresAt.toISOString() };
+    await this.audit.log(actor, { category: 'admin', action: 'Invitation link created', detail: `${u.firstName} ${u.lastName}`, entityId: id });
+    return { delivered: false, expiresAt: expiresAt.toISOString() };
   }
 
   /* ---------------------------- groups ---------------------------- */

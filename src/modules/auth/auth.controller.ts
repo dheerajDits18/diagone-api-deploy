@@ -59,7 +59,8 @@ export class AuthController {
   @Throttle({ default: { limit: 5, ttl: 60_000, getTracker: byIpAndEmail }, ...SIGN_IN_IP_LIMIT })
   @Post('forgot-password')
   @HttpCode(200)
-  @ResponseMessage('If that email has an account, a reset link is on its way.')
+  @ResponseMessage('Reset emails are not set up yet, so no email was sent. Ask your administrator for a new sign-in link.')
+  @ApiOperation({ summary: 'Creates a reset link if the email has an account. No email is sent yet; the answer is the same whether or not the account exists.' })
   async forgot(@Body() dto: ForgotPasswordDto) {
     await this.auth.forgotPassword(dto.email);
     return null;
@@ -69,7 +70,8 @@ export class AuthController {
   @Throttle({ default: { limit: 10, ttl: 60_000, getTracker: byIpAndToken }, ...SIGN_IN_IP_LIMIT })
   @Post('reset-password')
   @HttpCode(200)
-  @ResponseMessage('Password updated. Sign in with your new password.')
+  @ResponseMessage('Password set. Sign in with your new password.')
+  @ApiOperation({ summary: 'Set a password from a reset or invitation link. A link works once; an expired or used one answers LINK_INVALID.' })
   async reset(@Body() dto: ResetPasswordDto) {
     await this.auth.resetPassword(dto.token, dto.newPassword);
     return null;

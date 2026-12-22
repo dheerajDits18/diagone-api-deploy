@@ -24,8 +24,8 @@ export class UsersController {
   }
 
   @Post('users')
-  @ApiOperation({ summary: 'Create a user with a portal role; an invitation (set-password link, 72 h) is sent.' })
-  @ResponseMessage('User created and invited.')
+  @ApiOperation({ summary: 'Create a user with a portal role and a 72 h set-password link. No invitation email is sent yet.' })
+  @ResponseMessage('User created. No invitation email was sent: email is not set up yet.')
   create(@CurrentUser() user: AuthUser, @Body() dto: CreateUserDto) {
     return this.users.create(user, dto);
   }
@@ -38,6 +38,8 @@ export class UsersController {
 
   @Post('users/:id/resend-invitation')
   @HttpCode(200)
+  @ApiOperation({ summary: 'Create a new 72 h set-password link. No email is sent yet: the reply says delivered=false.' })
+  @ResponseMessage('Invitation link created. No email was sent: email is not set up yet.')
   resend(@CurrentUser() user: AuthUser, @Param('id') id: string) {
     return this.users.sendInvitation(user, id);
   }

@@ -1,8 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { IsEmail, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
-
-export const PASSWORD_RULE = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{10,128}$/;
-export const PASSWORD_MESSAGE = 'Password must be 10-128 characters with upper-case, lower-case and a number.';
+import { PASSWORD_MESSAGE, PASSWORD_RULE } from '../../contracts/auth';
 
 export class LoginDto {
   @ApiProperty({ example: 'ana.torres@lakeside-ent.example' }) @IsEmail() @MaxLength(254) email!: string;
