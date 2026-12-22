@@ -1,15 +1,15 @@
 import { Body, Controller, Get, HttpCode, Param, Post, Req } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
-import type { Request } from 'express';
 import type { AuthUser } from '../../common/auth-user';
 import { CurrentUser, Public, ResponseMessage } from '../../common/decorators';
-import { byIp, byIpAndEmail, byIpAndToken, SIGN_IN_IP_LIMIT } from '../../common/throttle';
+import { clientIpOf, type ClientIpRequest } from '../../common/client-ip';
+import { byIpAndEmail, byIpAndToken, byRefreshToken, SIGN_IN_IP_LIMIT } from '../../common/throttle';
 import { AuthService } from './auth.service';
 import { ChangePasswordDto, ForgotPasswordDto, LoginDto, LogoutDto, RefreshDto, ResetPasswordDto } from './auth.dto';
 
-type Req_ = Request & { requestId?: string };
-const meta = (req: Req_) => ({ ip: req.ip, userAgent: req.header('user-agent'), requestId: req.requestId });
+type Req_ = ClientIpRequest & { requestId?: string };
+const meta = (req: Req_) => ({ ip: clientIpOf(req), userAgent: req.header('user-agent'), requestId: req.requestId });
 
 @ApiTags('Auth')
 @Controller('auth')
@@ -26,8 +26,8 @@ export class AuthController {
   }
 
   @Public()
-  // Refresh tokens are single-use, so a per-token key means nothing: limit per IP, sized for one shared frontend.
-  @Throttle({ default: { limit: 300, ttl: 60_000, getTracker: byIp } })
+  // Per token: a few tries cover REFRESH_RACE retries, and junk tokens cannot use up anyone else's limit.
+  @Throttle({ default: { limit: 10, ttl: 60_000, getTracker: byRefreshToken } })
   @Post('refresh')
   @HttpCode(200)
   @ApiOperation({

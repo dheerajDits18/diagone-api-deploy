@@ -16,6 +16,8 @@ export default defineConfig({
       STORAGE_DIR: './storage-test',
       // Local test database only; seed refuses SEED_PASSWORD for any other database.
       SEED_PASSWORD: 'e2e-Local-Only-Password-1',
+      // Test-only value: the e2e tests act as the frontend server with it.
+      PROXY_SHARED_SECRET: 'e2e-only-proxy-secret-0123456789abcdef',
     },
   },
   plugins: [swc.vite({ module: { type: 'es6' } })],

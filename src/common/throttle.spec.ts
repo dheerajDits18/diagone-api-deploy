@@ -1,5 +1,5 @@
 import type { ExecutionContext } from '@nestjs/common';
-import { byIp, byIpAndEmail, byIpAndToken, byUserOrIp } from './throttle';
+import { byIp, byIpAndEmail, byIpAndToken, byRefreshToken, byUserOrIp, signInIpLimit } from './throttle';
 
 const ctx = {} as ExecutionContext;
 
@@ -23,5 +23,25 @@ describe('rate-limit keys', () => {
     const k = await byIpAndToken({ ip: '10.0.0.1', body: { token: 'secret-token-value' } }, ctx);
     expect(k).not.toContain('secret');
     expect(k).not.toBe(await byIpAndToken({ ip: '10.0.0.1', body: { token: 'other' } }, ctx));
+  });
+
+  it('uses the trusted client IP over the caller\'s', async () => {
+    expect(await byIp({ ip: '10.0.0.1', clientIp: '203.0.113.9' }, ctx)).toBe('ip:203.0.113.9');
+    expect(await byUserOrIp({ ip: '10.0.0.1', clientIp: '203.0.113.9' }, ctx)).toBe('ip:203.0.113.9');
+  });
+
+  it('keys refresh by token only, without the token in clear', async () => {
+    const a = await byRefreshToken({ ip: '10.0.0.1', body: { refreshToken: 'secret-refresh' } }, ctx);
+    expect(a).not.toContain('secret');
+    expect(a).toBe(await byRefreshToken({ ip: '10.0.0.2', body: { refreshToken: 'secret-refresh' } }, ctx));
+    expect(a).not.toBe(await byRefreshToken({ ip: '10.0.0.1', body: { refreshToken: 'other' } }, ctx));
+  });
+
+  it('raises the sign-in IP cap only while no proxy secret is set', () => {
+    const http = (proxyCheck?: string) => ({ switchToHttp: () => ({ getRequest: () => ({ proxyCheck }) }) }) as unknown as ExecutionContext;
+    expect(signInIpLimit(http())).toBe(1_000);
+    expect(signInIpLimit(http('off'))).toBe(1_000);
+    expect(signInIpLimit(http('trusted'))).toBe(100);
+    expect(signInIpLimit(http('untrusted'))).toBe(100);
   });
 });
