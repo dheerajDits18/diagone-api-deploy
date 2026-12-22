@@ -462,6 +462,26 @@ describe('Diagone API (e2e)', () => {
       expect(r.body.data.status).toBe('new');
     });
 
+    it('a repeat submit is refused and changes nothing (O5, B5, B6)', async () => {
+      const again = await as('clinic').post(`/orders/${orderId}/submit`);
+      expect(again.status).toBe(409);
+      expect(again.body.error.code).toBe('ORDER_INVALID_STATE');
+      expect((await as('clinic').get(`/orders/${orderId}`)).body.data.status).toBe('new');
+    });
+
+    it('a draft without a diagnosis code cannot be submitted, and a technician cannot submit (O6, B7)', async () => {
+      const draft = await as('clinic')
+        .post('/orders')
+        .send({ practiceLocationId: 'pl_lakeside_austin', referringProviderId: 'rp_patel', patientId: 'p_reyes', diagoneLocationId: 'dl_austin_s', testIds: ['cal'], appointment: { date, windowId } });
+      expectOk(draft);
+      expect(draft.body.data.status).toBe('draft');
+      const refused = await as('clinic').post(`/orders/${draft.body.data.id}/submit`);
+      expect(refused.status).toBe(400);
+      expect(refused.body.error.code).toBe('VALIDATION_FAILED');
+      expect((await as('clinic').get(`/orders/${draft.body.data.id}`)).body.data.status).toBe('draft');
+      expect((await as('tech').post(`/orders/${draft.body.data.id}/submit`)).status).toBe(403);
+    });
+
     it('operations verify insurance and confirm a technician', async () => {
       const order = await as('ops').get(`/orders/${orderId}`);
       const testIds = (order.body.data.tests as { id: string }[]).map((t) => t.id);
@@ -480,6 +500,11 @@ describe('Diagone API (e2e)', () => {
       const conf = await as('ops').post(`/orders/${orderId}/confirm`).send({ technicianId: pick.id });
       expectOk(conf);
       expect(conf.body.data.status).toBe('scheduled');
+
+      // B5: submitting a confirmed order again must not undo the booking.
+      const resubmit = await as('clinic').post(`/orders/${orderId}/submit`);
+      expect(resubmit.status).toBe(409);
+      expect((await as('ops').get(`/orders/${orderId}`)).body.data.status).toBe('scheduled');
 
       // Make sure the logged-in technician owns the session for the next steps.
       if (pick.id !== 't_jordan') {
