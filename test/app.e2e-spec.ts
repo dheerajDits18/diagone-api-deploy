@@ -552,6 +552,89 @@ describe('Diagone API (e2e)', () => {
     });
   });
 
+  describe('session ends and audit text (R10, R11, R12)', () => {
+    const refresh = (refreshToken: string) => http.post(`${API}/auth/refresh`).send({ refreshToken });
+    const me = (accessToken: string) => http.get(`${API}/auth/me`).set('Authorization', `Bearer ${accessToken}`);
+    const linkFor = async (userId: string) =>
+      new URL((await issueInvitation(app.get(DataSource).getRepository(PasswordResetTokenEntity), userId, 'http://localhost:3000')).link).searchParams.get('token')!;
+    /** Gives an account a known password, so these tests do not depend on what earlier ones set. */
+    const setPassword = async (userId: string, password: string) => app.get(AuthService).resetPassword(await linkFor(userId), password);
+    /** An access token as issued before sessions had ids or millisecond times. */
+    const legacyToken = (sub: string, role: string) => app.get(JwtService).signAsync({ sub, role, typ: 'access' });
+    const latestAudit = (action: string, entityId: string) =>
+      app.get(DataSource).getRepository(AuditEventEntity).findOneOrFail({ where: { action, entityId }, order: { at: 'DESC' } });
+
+    it('a password reset ends every session and its access tokens', async () => {
+      await setPassword('us_tara', 'Tara-Before-Reset-1');
+      const a = await session('tara.wells@diagone.example', 'Tara-Before-Reset-1');
+      const b = await session('tara.wells@diagone.example', 'Tara-Before-Reset-1');
+      expectOk(await http.post(`${API}/auth/reset-password`).send({ token: await linkFor('us_tara'), newPassword: 'Tara-After-Reset-1' }));
+      for (const s of [a, b]) {
+        expect((await me(s.accessToken)).status).toBe(401);
+        const r = await refresh(s.refreshToken);
+        expect(r.status).toBe(401);
+        expect(r.body.error.code).toBe('UNAUTHENTICATED');
+      }
+      await expect(session('tara.wells@diagone.example', 'Tara-Before-Reset-1')).rejects.toMatchObject({ code: 'INVALID_CREDENTIALS' });
+      expect((await session('tara.wells@diagone.example', 'Tara-After-Reset-1')).accessToken).toBeTruthy();
+    });
+
+    it('sign-out with a token from before session ids ends every session of that account', async () => {
+      await setPassword('us_luis', 'Luis-Password-1');
+      const a = await session('luis.ortega@diagone.example', 'Luis-Password-1');
+      const b = await session('luis.ortega@diagone.example', 'Luis-Password-1');
+      expectOk(await http.post(`${API}/auth/logout`).set('Authorization', `Bearer ${await legacyToken('us_luis', 'technician')}`).send({}));
+      expect((await refresh(a.refreshToken)).status).toBe(401);
+      expect((await refresh(b.refreshToken)).status).toBe(401);
+    });
+
+    it('a password change with a token from before session ids ends every session and returns no tokens', async () => {
+      await setPassword('us_marco', 'Marco-Password-1');
+      const a = await session('marco.silva@diagone.example', 'Marco-Password-1');
+      const legacy = await legacyToken('us_marco', 'technician');
+      const r = await http.post(`${API}/auth/change-password`).set('Authorization', `Bearer ${legacy}`).send({ currentPassword: 'Marco-Password-1', newPassword: 'Marco-Password-2' });
+      expectOk(r);
+      expect(r.body.data).toBeNull();
+      expect((await refresh(a.refreshToken)).body.error.code).toBe('UNAUTHENTICATED');
+      expect((await me(a.accessToken)).status).toBe(401);
+      expect((await me(legacy)).status).toBe(401);
+    });
+
+    it('a password change while impersonating ends the account\'s sessions and the impersonation token, and gives no tokens', async () => {
+      await setPassword('us_sam', 'Sam-Password-1');
+      const own = await session('sam.rivera@diagone.example', 'Sam-Password-1');
+      const imp = await as('super').post('/auth/impersonate/us_sam');
+      expect(imp.status).toBe(200);
+      const actingToken = imp.body.data.accessToken as string;
+      const r = await http.post(`${API}/auth/change-password`).set('Authorization', `Bearer ${actingToken}`).send({ currentPassword: 'Sam-Password-1', newPassword: 'Sam-Password-2' });
+      expectOk(r);
+      expect(r.body.data).toBeNull();
+      expect((await refresh(own.refreshToken)).status).toBe(401);
+      expect((await me(actingToken)).status).toBe(401);
+      // The admin's own session is not touched.
+      expect((await as('super').get('/auth/me')).status).toBe(200);
+      const audit = await latestAudit('Impersonation started', 'us_sam');
+      expect(audit.detail).not.toMatch(/Sam|Rivera/);
+    });
+
+    it('only a Super Admin can create an invitation link for a Super Admin (R11a)', async () => {
+      const refused = await as('ops').post('/users/us_super/resend-invitation');
+      expect(refused.status).toBe(403);
+      expect((await as('super').post('/users/us_super/resend-invitation')).status).toBe(200);
+      // Other accounts still work for operations.
+      expect((await as('ops').post('/users/us_luis/resend-invitation')).status).toBe(200);
+    });
+
+    it('audit text names user ids, not people (R10)', async () => {
+      expectOk(await as('ops').post('/users/us_luis/resend-invitation'));
+      expect((await latestAudit('Invitation link created', 'us_luis')).detail).toBe('Set-password link created for user us_luis.');
+      expectOk(await as('ops').patch('/users/us_luis').send({ title: 'Senior practice user' }));
+      const updated = await latestAudit('User updated', 'us_luis');
+      expect(updated.detail).toBe('User us_luis changed: title.');
+      expect(updated.detail).not.toMatch(/Luis|Ortega/);
+    });
+  });
+
   describe('dynamic roles and permissions', () => {
     it('non super admins cannot manage roles', async () => {
       const r = await as('clinic').post('/roles').send({ key: 'x_role', label: 'X role', scope: 'practice', permissions: [] });
