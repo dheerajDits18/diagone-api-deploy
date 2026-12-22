@@ -842,6 +842,26 @@ describe('Diagone API (e2e)', () => {
       }
     });
 
+    it('clinic staff never see technicians or how many are free; operations and the technician still do (O3, B9)', async () => {
+      const refClinic = await as('clinic').get('/reference');
+      expect(refClinic.body.data.technicians).toEqual([]);
+      expect(refClinic.body.data.technicianLeave).toEqual([]);
+      const refOps = await as('ops').get('/reference');
+      expect(refOps.body.data.technicians.length).toBeGreaterThan(0);
+
+      const q = `/scheduling/availability?locationId=dl_austin_s&testIds=cal,aht&from=${date}&days=3`;
+      const windows = (r: { body: { data: { windows: { capacity: number; available: boolean }[] }[] } }) => r.body.data.flatMap((d) => d.windows);
+      expect(windows(await as('clinic').get(q)).every((w) => w.capacity === (w.available ? 1 : 0))).toBe(true);
+      expect(windows(await as('ops').get(q)).some((w) => w.capacity > 1)).toBe(true);
+
+      const asClinic = await as('clinic').get(`/orders/${orderId}`);
+      expect(asClinic.body.data.status).toBe('scheduled');
+      expect(asClinic.body.data.appointment.technicianId).toBeUndefined();
+      const list = await as('clinic').get('/orders?limit=100');
+      expect(JSON.stringify(list.body.data)).not.toContain('"technicianId"');
+      expect((await as('ops').get(`/orders/${orderId}`)).body.data.appointment.technicianId).toBe(bookedTech);
+    });
+
     it('the same technician cannot be booked twice in one window, and moving frees the time (F5, F6)', async () => {
       const patients = await as('clinic').get('/patients?limit=50');
       const other = (patients.body.data as { id: string }[]).find((p) => p.id !== 'p_reyes')!;

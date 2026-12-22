@@ -1,6 +1,7 @@
 import { Injectable, StreamableFile, type CallHandler, type ExecutionContext, type NestInterceptor } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { map, type Observable } from 'rxjs';
+import type { AuthUser } from '../auth-user';
 import { RESPONSE_MESSAGE } from '../decorators';
 
 /** A list result with paging metadata. Returned by list endpoints, unwrapped into { data, meta }. */
@@ -20,21 +21,46 @@ export interface ApiEnvelope<T> {
   meta?: { total: number; limit: number; offset: number };
 }
 
+type Json = Record<string, unknown>;
+const isObject = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Buffer.isBuffer(v) && !(v instanceof Date);
+
+/**
+ * O3 / B9: clinic (practice) users never see which technician is booked, the technician list or leave,
+ * or how many technicians are free. This one place covers every route that returns those fields.
+ */
+export function hideTechniciansFromPractice(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(hideTechniciansFromPractice);
+  if (!isObject(value)) return value;
+  const out: Json = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (k === 'appointment' && isObject(v)) {
+      const { technicianId: _hidden, ...rest } = v;
+      out[k] = hideTechniciansFromPractice(rest);
+    } else if ((k === 'technicians' || k === 'technicianLeave') && Array.isArray(v) && 'timeWindows' in value) out[k] = [];
+    else out[k] = hideTechniciansFromPractice(v);
+  }
+  // A time window shows only whether it is open, not how many technicians are free.
+  if (typeof out.windowId === 'string' && typeof out.capacity === 'number') out.capacity = out.available ? 1 : 0;
+  return out;
+}
+
 /** Wraps every successful response as { success: true, data, message?, meta? }. */
 @Injectable()
 export class ResponseInterceptor implements NestInterceptor {
   constructor(private readonly reflector: Reflector) {}
 
   intercept(context: ExecutionContext, next: CallHandler): Observable<ApiEnvelope<unknown>> {
+    const user = context.switchToHttp().getRequest<{ user?: AuthUser }>().user;
+    const practiceUser = !!user?.practiceId;
     const message = this.reflector.get<string | undefined>(RESPONSE_MESSAGE, context.getHandler());
     return next.handle().pipe(
       map((body: unknown) => {
         // A file download is the file itself, not JSON (B2).
         if (body instanceof StreamableFile) return body as unknown as ApiEnvelope<unknown>;
         if (body instanceof Paged) {
-          return { success: true as const, data: body.items, meta: { total: body.total, limit: body.limit, offset: body.offset }, ...(message ? { message } : {}) };
+          return { success: true as const, data: practiceUser ? (hideTechniciansFromPractice(body.items) as unknown[]) : body.items, meta: { total: body.total, limit: body.limit, offset: body.offset }, ...(message ? { message } : {}) };
         }
-        return { success: true as const, data: body ?? null, ...(message ? { message } : {}) };
+        return { success: true as const, data: practiceUser ? hideTechniciansFromPractice(body ?? null) : (body ?? null), ...(message ? { message } : {}) };
       }),
     );
   }
