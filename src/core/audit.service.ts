@@ -14,7 +14,8 @@ export interface AuditInput {
   sensitive?: boolean;
 }
 
-export type Actor = Pick<AuthUser, 'id' | 'name' | 'roleLabel' | 'ip' | 'requestId' | 'impersonatorId'> | { system: string };
+/** A system actor may name the company the event belongs to; with none it is a platform event. */
+export type Actor = Pick<AuthUser, 'id' | 'name' | 'companyId' | 'roleLabel' | 'ip' | 'requestId' | 'impersonatorId'> | { system: string; companyId?: string | null };
 
 /** Append-only audit trail. Writes join the caller's transaction when a manager is passed. */
 @Injectable()
@@ -28,6 +29,7 @@ export class AuditService {
     await repo.insert({
       id: newId('ev'),
       at: new Date(),
+      companyId: actor.companyId ?? null,
       actorUserId: isSystem ? null : actor.id,
       actorName: isSystem ? actor.system : actor.name,
       actorRole: isSystem ? 'System' : actor.roleLabel,

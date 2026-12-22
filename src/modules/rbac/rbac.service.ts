@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { DataSource, In, type EntityManager, type Repository } from 'typeorm';
+import { DataSource, In, IsNull, type EntityManager, type Repository } from 'typeorm';
 import type { PermissionDefinition, RoleDefinition } from '../../contracts/rbac';
 import type { AuthUser } from '../../common/auth-user';
 import { badRequest, conflict, forbidden, notFound } from '../../common/errors';
@@ -9,6 +9,12 @@ import { AuditService } from '../../core/audit.service';
 import { PermissionEntity, RoleEntity, RolePermissionEntity, UserEntity } from '../../database/entities';
 import type { CreatePermissionDto, CreateRoleDto, UpdatePermissionDto, UpdateRoleDto } from './rbac.dto';
 import { toPermissionDefinition, toRoleDefinition } from './role-mapper';
+
+/**
+ * The roles a caller works on: their own company's, or for a Super Admin (no company) the
+ * templates, which new companies copy. The platform Super Admin role sits with the templates.
+ */
+const roleOwner = (actor: Pick<AuthUser, 'companyId'>) => actor.companyId ?? IsNull();
 
 /**
  * Roles and permissions are data. A Super Admin (or any role holding
@@ -31,9 +37,9 @@ export class RbacService {
     return rows.map(toPermissionDefinition);
   }
 
-  async listRoles(): Promise<(RoleDefinition & { userCount: number })[]> {
+  async listRoles(actor: AuthUser): Promise<(RoleDefinition & { userCount: number })[]> {
     const [rows, keys, counts] = await Promise.all([
-      this.roles.find({ relations: { permissions: true }, order: { builtIn: 'DESC', createdAt: 'ASC' } }),
+      this.roles.find({ where: { companyId: roleOwner(actor) }, relations: { permissions: true }, order: { builtIn: 'DESC', createdAt: 'ASC' } }),
       this.allPermissionKeys(),
       this.users.createQueryBuilder('u').select('u.roleId', 'roleId').addSelect('COUNT(*)::int', 'n').groupBy('u.roleId').getRawMany<{ roleId: string; n: number }>(),
     ]);
@@ -41,18 +47,19 @@ export class RbacService {
     return rows.map((r) => ({ ...toRoleDefinition(r, keys), userCount: byRole.get(r.id) ?? 0 }));
   }
 
-  async getRole(key: string): Promise<RoleDefinition> {
-    return toRoleDefinition(await this.findRole(key), await this.allPermissionKeys());
+  async getRole(actor: AuthUser, key: string): Promise<RoleDefinition> {
+    return toRoleDefinition(await this.findRole(actor, key), await this.allPermissionKeys());
   }
 
   async createRole(actor: AuthUser, dto: CreateRoleDto): Promise<RoleDefinition> {
-    if (await this.roles.exists({ where: { key: dto.key } })) throw conflict('CONFLICT_UNIQUE', `A role with key "${dto.key}" already exists.`);
+    if (await this.roles.exists({ where: { key: dto.key, companyId: roleOwner(actor) } })) throw conflict('CONFLICT_UNIQUE', `A role with key "${dto.key}" already exists.`);
     await this.ds.transaction(async (m) => {
       await this.assertPermissionsExist(m, dto.permissions);
       this.assertCanGrant(actor, dto.permissions);
       const id = newId('role');
       await m.getRepository(RoleEntity).insert({
         id,
+        companyId: actor.companyId,
         key: dto.key,
         label: dto.label,
         shortLabel: dto.shortLabel ?? dto.label,
@@ -65,11 +72,11 @@ export class RbacService {
       await this.replacePermissions(m, id, dto.permissions);
       await this.audit.log(actor, { category: 'admin', action: 'Role created', detail: `${dto.label} (${dto.key}), scope ${dto.scope}, ${dto.permissions.length} permission(s).`, entityId: id }, m);
     });
-    return this.getRole(dto.key);
+    return this.getRole(actor, dto.key);
   }
 
   async updateRole(actor: AuthUser, key: string, dto: UpdateRoleDto): Promise<RoleDefinition> {
-    const role = await this.findRole(key);
+    const role = await this.findRole(actor, key);
     if (role.isSuperAdmin) throw forbidden('The Super Admin role cannot be changed.');
     await this.ds.transaction(async (m) => {
       const patch: Partial<RoleEntity> = {};
@@ -83,7 +90,7 @@ export class RbacService {
       }
       await this.audit.log(actor, { category: 'admin', action: 'Role updated', detail: `${role.label} (${role.key})${dto.permissions ? `: ${dto.permissions.length} permission(s)` : ''}.`, entityId: role.id }, m);
     });
-    return this.getRole(key);
+    return this.getRole(actor, key);
   }
 
   async setRolePermissions(actor: AuthUser, key: string, permissions: string[]): Promise<RoleDefinition> {
@@ -91,7 +98,7 @@ export class RbacService {
   }
 
   async deleteRole(actor: AuthUser, key: string): Promise<void> {
-    const role = await this.findRole(key);
+    const role = await this.findRole(actor, key);
     if (role.builtIn || role.isSuperAdmin) throw conflict('ROLE_PROTECTED', 'Built-in roles cannot be deleted.');
     const inUse = await this.users.count({ where: { roleId: role.id } });
     if (inUse > 0) throw conflict('IN_USE', `${inUse} user(s) still have this role. Move them to another role first.`, { userCount: inUse });
@@ -106,7 +113,7 @@ export class RbacService {
     await this.ds.transaction(async (m) => {
       await m.getRepository(PermissionEntity).insert({ key: dto.key, module: dto.module, label: dto.label, description: dto.description ?? '', builtIn: false });
       if (dto.grantToRoles?.length) {
-        const roles = await m.getRepository(RoleEntity).find({ where: { key: In(dto.grantToRoles) } });
+        const roles = await m.getRepository(RoleEntity).find({ where: { key: In(dto.grantToRoles), companyId: roleOwner(actor) } });
         if (roles.length !== dto.grantToRoles.length) throw badRequest('VALIDATION_FAILED', 'One or more roles in grantToRoles do not exist.');
         const grantable = roles.filter((r) => !r.isSuperAdmin);
         if (grantable.length) await m.getRepository(RolePermissionEntity).insert(grantable.map((r) => ({ roleId: r.id, permissionKey: dto.key })));
@@ -134,8 +141,8 @@ export class RbacService {
     });
   }
 
-  private async findRole(key: string): Promise<RoleEntity> {
-    const role = await this.roles.findOne({ where: { key }, relations: { permissions: true } });
+  private async findRole(actor: AuthUser, key: string): Promise<RoleEntity> {
+    const role = await this.roles.findOne({ where: { key, companyId: roleOwner(actor) }, relations: { permissions: true } });
     if (!role) throw notFound('Role');
     return role;
   }

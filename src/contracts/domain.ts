@@ -615,3 +615,8 @@ export interface Task {
   due: ISODate;
   done: boolean;
 }
+
+/* ------------------------------- companies ------------------------------- */
+
+/** An operator: the company that buys Diagone. Its users only ever see its own records. */
+export type CompanyStatus = "active" | "suspended";

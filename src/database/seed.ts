@@ -31,6 +31,12 @@ import { practices, referringProviders } from './seed-data/practices';
 import { technicianLeave, technicians } from './seed-data/staff';
 import { cstOptions, declineReasons, icd10Library, medicalHistorySet, testCatalog } from './seed-data/tests';
 import { seedGroups, seedRoleMatrix, seedUsers } from './seed-data/users';
+import { seedSecondCompany, SECOND_COMPANY } from './seed-data/second-company';
+import { copyRoleTemplates } from '../modules/rbac/role-templates';
+
+/** Every existing record belongs to the default company. */
+export const DEFAULT_COMPANY = { id: 'co_default', name: 'Demo operator' };
+const CO = DEFAULT_COMPANY.id;
 
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 
@@ -131,17 +137,37 @@ export const ROLE_SEEDS: RoleSeed[] = [
     ],
   },
 ];
+// The owner holds everything operations holds, plus user, role and practice administration.
+ROLE_SEEDS.push({
+  key: 'company_owner',
+  label: 'Company Owner',
+  shortLabel: 'Owner',
+  description: 'Runs the company: its users, roles, practices and every order.',
+  scope: 'all',
+  permissions: [...new Set([...ROLE_SEEDS.find((r) => r.key === 'operations')!.permissions, 'user:manage', 'role:manage', 'practice:admin'])],
+});
 
-async function seedRbac(m: EntityManager): Promise<Map<string, string>> {
+/**
+ * The permission catalog, the platform Super Admin role and the role templates (no company), then
+ * the companies, each with its own copy of the templates. Returns each company's role ids by key.
+ */
+async function seedRbac(m: EntityManager): Promise<{ roles: Map<string, string>; secondRoles: Map<string, string> }> {
   await m.getRepository(E.PermissionEntity).insert(BUILT_IN_PERMISSIONS.map((key) => ({ key, module: PERMISSION_INFO[key][0], label: PERMISSION_INFO[key][1], description: PERMISSION_INFO[key][2], builtIn: true })));
-  const ids = new Map<string, string>();
-  for (const r of ROLE_SEEDS) {
-    const id = `role_${r.key}`;
-    ids.set(r.key, id);
-    await m.getRepository(E.RoleEntity).insert({ id, key: r.key, label: r.label, shortLabel: r.shortLabel, description: r.description, home: 'dashboard', scope: r.scope, isSuperAdmin: !!r.isSuperAdmin, builtIn: true });
+  for (const [i, r] of ROLE_SEEDS.entries()) {
+    const id = r.isSuperAdmin ? 'role_superadmin' : `rt_${r.key}`;
+    await m.getRepository(E.RoleEntity).insert({
+      id, companyId: null, key: r.key, label: r.label, shortLabel: r.shortLabel, description: r.description, home: 'dashboard', scope: r.scope, isSuperAdmin: !!r.isSuperAdmin, builtIn: true,
+      createdAt: new Date(Date.UTC(2026, 0, 1, 0, i)),
+    });
     if (r.permissions.length) await m.getRepository(E.RolePermissionEntity).insert(r.permissions.map((permissionKey) => ({ roleId: id, permissionKey })));
   }
-  return ids;
+  await m.getRepository(E.CompanyEntity).insert([
+    { id: CO, name: DEFAULT_COMPANY.name, nameKey: DEFAULT_COMPANY.name.toLowerCase(), status: 'active', createdBy: null },
+    { id: SECOND_COMPANY.id, name: SECOND_COMPANY.name, nameKey: SECOND_COMPANY.name.toLowerCase(), status: 'active', createdBy: null },
+  ]);
+  const roles = await copyRoleTemplates(m, CO);
+  roles.set('superadmin', 'role_superadmin');
+  return { roles, secondRoles: await copyRoleTemplates(m, SECOND_COMPANY.id) };
 }
 
 async function seedCatalog(m: EntityManager) {
@@ -154,15 +180,15 @@ async function seedCatalog(m: EntityManager) {
     { key: 'holidays', value: ['2026-12-25', '2027-01-01', '2027-05-31', '2027-07-05', '2027-09-06', '2027-11-25', '2027-12-24'] },
   ]);
   const regions: Record<string, string> = { dl_austin_s: 'Central Texas', dl_austin_n: 'Central Texas', dl_houston: 'Gulf Coast', dl_dallas: 'North Texas', dl_okc: 'Oklahoma' };
-  await m.getRepository(E.DiagoneLocationEntity).insert(diagoneLocations.map((l) => ({ id: l.id, name: l.name, addressLine1: l.address.line1, city: l.address.city, state: l.address.state, postalCode: l.address.zip, lat: l.geo.lat, lng: l.geo.lng, phone: l.phone, region: regions[l.id] ?? '' })));
-  await m.getRepository(E.TechnicianEntity).insert(technicians.map((t) => ({ id: t.id, name: t.name, locationId: t.locationId, skills: t.skills })));
+  await m.getRepository(E.DiagoneLocationEntity).insert(diagoneLocations.map((l) => ({ id: l.id, companyId: CO, name: l.name, addressLine1: l.address.line1, city: l.address.city, state: l.address.state, postalCode: l.address.zip, lat: l.geo.lat, lng: l.geo.lng, phone: l.phone, region: regions[l.id] ?? '' })));
+  await m.getRepository(E.TechnicianEntity).insert(technicians.map((t) => ({ id: t.id, companyId: CO, name: t.name, locationId: t.locationId, skills: t.skills })));
   await m.getRepository(E.TechnicianLeaveEntity).insert(technicianLeave.map((l) => ({ id: newId('lv'), ...l })));
 }
 
 async function seedPractices(m: EntityManager) {
   for (const p of practices) {
     await m.getRepository(E.PracticeEntity).insert({
-      id: p.id, name: p.name, specialty: p.specialty, phone: p.phone, fax: p.fax, reportEmail: p.reportEmail, website: p.website ?? null, ptan: p.ptan ?? null, taxId: p.taxId ?? null,
+      id: p.id, companyId: CO, name: p.name, specialty: p.specialty, phone: p.phone, fax: p.fax, reportEmail: p.reportEmail, website: p.website ?? null, ptan: p.ptan ?? null, taxId: p.taxId ?? null,
       billingAddress: p.billingAddress ?? null, color: p.color, transactionId: p.transactionId ?? null, status: p.status, billingType: p.billingType, requiresTwoFactor: p.requiresTwoFactor, workingHours: p.workingHours,
     });
     for (const [i, l] of p.locations.entries()) {
@@ -175,8 +201,8 @@ async function seedPractices(m: EntityManager) {
       await m.getRepository(E.DocumentEntity).insert({ id: d.id, orderId: null, practiceId: p.id, kind: d.kind, fileName: d.fileName, sizeKb: d.sizeKb, storageKey: null, sha256: null, uploadedAt: dt(d.uploadedAt), uploadedBy: d.uploadedBy, locked: !!d.locked, version: d.version ?? null });
     }
   }
-  await m.getRepository(E.ReferringProviderEntity).insert(referringProviders.map((r) => ({ ...r, email: r.email ?? null, phone: r.phone ?? null, providerType: r.providerType ?? null })));
-  await m.getRepository(E.PatientEntity).insert(patients.map((p) => ({ ...p, insurance: p.insurance ?? null })));
+  await m.getRepository(E.ReferringProviderEntity).insert(referringProviders.map((r) => ({ ...r, companyId: CO, email: r.email ?? null, phone: r.phone ?? null, providerType: r.providerType ?? null })));
+  await m.getRepository(E.PatientEntity).insert(patients.map((p) => ({ ...p, companyId: CO, insurance: p.insurance ?? null })));
 }
 
 async function seedOrdersData(m: EntityManager) {
@@ -190,7 +216,7 @@ async function seedOrdersData(m: EntityManager) {
 
   for (const o of seedOrders as Order[]) {
     await m.getRepository(E.OrderEntity).insert({
-      id: o.id, source: o.source, status: o.status, practiceId: o.practiceId, practiceLocationId: o.practiceLocationId, referringProviderId: o.referringProviderId, patientId: o.patientId,
+      id: o.id, companyId: CO, source: o.source, status: o.status, practiceId: o.practiceId, practiceLocationId: o.practiceLocationId, referringProviderId: o.referringProviderId, patientId: o.patientId,
       createdBy: o.createdBy, createdById: null, createdAt: dt(o.createdAt), submittedAt: o.submittedAt ? dt(o.submittedAt) : null, diagoneLocationId: o.diagoneLocationId,
       diagnosisCodes: o.diagnosisCodes, clinicalNote: o.clinicalNote, technicianNote: o.technicianNote, insurancePaymentType: o.insurancePaymentType, patientCallConfirmed: o.patientCallConfirmed,
       intakeItemId: o.intakeItemId ?? null, insuranceProvider: o.insuranceProvider ?? null, testCode: o.testCode ?? null, medicalHistoryDraft: o.medicalHistoryDraft ?? null,
@@ -254,7 +280,7 @@ async function seedOps(m: EntityManager) {
     await m.getRepository(E.InvoiceEntity).insert({ id: inv.id, practiceId: inv.practiceId, periodStart: inv.periodStart, periodEnd: inv.periodEnd, issuedAt: inv.issuedAt ? dt(inv.issuedAt) : null, status: inv.status, settledNote: inv.settledNote ?? null });
     await m.getRepository(E.InvoiceLineEntity).insert(inv.lines.map((l, i) => ({ id: newId('il'), invoiceId: inv.id, lineNo: i + 1, ...l })));
   }
-  await m.getRepository(E.AuditEventEntity).insert(seedAudit.map((a) => ({ id: a.id, at: dt(a.at), actorUserId: null, actorName: a.actorName, actorRole: a.actorRole, category: a.category, action: a.action, entityId: a.entityId ?? null, detail: a.detail, sensitive: a.sensitive, ipAddress: null, requestId: null })));
+  await m.getRepository(E.AuditEventEntity).insert(seedAudit.map((a) => ({ id: a.id, companyId: CO, at: dt(a.at), actorUserId: null, actorName: a.actorName, actorRole: a.actorRole, category: a.category, action: a.action, entityId: a.entityId ?? null, detail: a.detail, sensitive: a.sensitive, ipAddress: null, requestId: null })));
   await m.getRepository(E.NotificationEntity).insert(seedNotifications.map((n) => ({ id: n.id, audience: n.audience, userId: null, title: n.title, body: n.body, route: n.route ?? null, orderId: n.route?.match(/DG-\d+/)?.[0] ?? null, at: dt(n.at) })));
   await m.getRepository(E.TaskEntity).insert(seedTasks.map((t) => ({ id: t.id, audience: t.audience, assigneeId: null, title: t.title, orderId: t.orderId ?? null, kind: t.title.startsWith('Verify insurance') ? 'verify_insurance' : 'general', due: t.due, done: t.done, completedAt: t.done ? new Date() : null })));
   const roleOfName: Record<string, string> = { 'Priya Natarajan': 'operations', Diagone: 'operations', 'Ana Torres': 'clinic', 'Dr. Maya Patel': 'doctor', 'Jordan Lee': 'technician' };
@@ -264,8 +290,8 @@ async function seedOps(m: EntityManager) {
   }
   await m.getRepository(E.CourseEntity).insert(seedCourses.map((c) => ({ ...c, isActive: true, createdAt: dt(c.createdAt) })));
   await m.getRepository(E.SlotConfigEntity).insert(seedSlotConfigs.map((c) => ({ ...c, createdAt: dt(c.createdAt) })));
-  await m.getRepository(E.UserGroupEntity).insert(seedGroups.map((g) => ({ id: g.id, name: g.name, permissions: g.permissions })));
-  await m.getRepository(E.RoleMatrixEntity).insert(Object.entries(seedRoleMatrix).map(([roleName, modules]) => ({ roleName, modules })));
+  await m.getRepository(E.UserGroupEntity).insert(seedGroups.map((g) => ({ id: g.id, companyId: CO, name: g.name, permissions: g.permissions })));
+  await m.getRepository(E.RoleMatrixEntity).insert(Object.entries(seedRoleMatrix).map(([roleName, modules]) => ({ companyId: CO, roleName, modules })));
 }
 
 async function seedUsersData(m: EntityManager, roleIds: Map<string, string>) {
@@ -276,7 +302,7 @@ async function seedUsersData(m: EntityManager, roleIds: Map<string, string>) {
   for (const u of seedUsers) {
     const key = portalRole(u.role, u.technicianId);
     await m.getRepository(E.UserEntity).insert({
-      id: u.id, email: u.email, passwordHash: hash, firstName: u.firstName, lastName: u.lastName, phone: u.phone, officePhone: u.officePhone, officeExt: u.officeExt,
+      id: u.id, companyId: CO, email: u.email, passwordHash: hash, firstName: u.firstName, lastName: u.lastName, phone: u.phone, officePhone: u.officePhone, officeExt: u.officeExt,
       roleId: roleIds.get(key)!, staffRole: u.role, title: u.title, state: u.state, city: u.city, status: u.status,
       practiceId: key === 'doctor' ? 'pr_lakeside' : null, referringProviderId: providers[u.id] ?? null, technicianId: u.technicianId ?? null,
       locationIds: u.locationIds, primaryLocationId: u.primaryLocationId ?? null, mfaRequired: true,
@@ -288,13 +314,14 @@ async function seedUsersData(m: EntityManager, roleIds: Map<string, string>) {
     { id: 'us_ana', email: 'ana.torres@lakeside-ent.example', firstName: 'Ana', lastName: 'Torres', title: 'Front desk lead', role: 'clinic', practiceId: 'pr_lakeside', staffRole: null },
     { id: 'us_dee', email: 'dee@hillcountry-ear.example', firstName: 'Dee', lastName: 'Alvarado', title: 'Office manager', role: 'clinic', practiceId: 'pr_hillcountry', staffRole: null },
     { id: 'us_brandt', email: 'ebrandt@hillcountry-ear.example', firstName: 'Elise', lastName: 'Brandt', title: 'Neurotologist', role: 'doctor', practiceId: 'pr_hillcountry', staffRole: 'Doctor' as const, referringProviderId: 'rp_brandt' },
+    { id: 'us_owner', email: 'owner@diagone.example', firstName: 'Casey', lastName: 'Morgan', title: 'Company owner', role: 'company_owner', practiceId: null, staffRole: 'Admin' as const },
     { id: 'us_super', email: 'superadmin@diagone.example', firstName: 'Sam', lastName: 'Okoye', title: 'Platform owner', role: 'superadmin', practiceId: null, staffRole: 'Admin' as const },
   ];
   for (const u of extra) {
     await m.getRepository(E.UserEntity).insert({
-      id: u.id, email: u.email, passwordHash: hash, firstName: u.firstName, lastName: u.lastName, phone: '', officePhone: '', officeExt: '', roleId: roleIds.get(u.role)!, staffRole: u.staffRole,
+      id: u.id, companyId: u.role === 'superadmin' ? null : CO, email: u.email, passwordHash: hash, firstName: u.firstName, lastName: u.lastName, phone: '', officePhone: '', officeExt: '', roleId: roleIds.get(u.role)!, staffRole: u.staffRole,
       title: u.title, state: 'TX', city: 'Austin', status: 'active', practiceId: u.practiceId, referringProviderId: u.referringProviderId ?? null, technicianId: null,
-      locationIds: u.role === 'superadmin' ? diagoneLocations.map((l) => l.id) : [], primaryLocationId: u.role === 'superadmin' ? 'dl_austin_s' : null, mfaRequired: u.role === 'superadmin',
+      locationIds: [], primaryLocationId: null, mfaRequired: u.role === 'superadmin',
     });
   }
 }
@@ -312,12 +339,13 @@ export async function seed(opts: { reset?: boolean } = {}): Promise<void> {
     return;
   }
   await ds.transaction(async (m) => {
-    const roleIds = await seedRbac(m);
+    const { roles, secondRoles } = await seedRbac(m);
     await seedCatalog(m);
     await seedPractices(m);
     await seedOrdersData(m);
     await seedOps(m);
-    await seedUsersData(m, roleIds);
+    await seedUsersData(m, roles);
+    await seedSecondCompany(m, secondRoles, await bcrypt.hash(seedPassword() ?? randomBytes(32).toString('base64url'), 12));
   });
   console.log(local ? 'Seeded. Accounts use the SEED_PASSWORD from your environment.' : 'Seeded. Accounts have no password yet: run `npm run invite -- <email>` for each person.');
 }

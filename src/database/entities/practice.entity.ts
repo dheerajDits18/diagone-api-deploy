@@ -5,6 +5,7 @@ import { DocumentEntity } from './order.entity';
 @Entity('diagone_location')
 export class DiagoneLocationEntity {
   @PrimaryColumn({ type: 'varchar', length: 40 }) id!: string;
+  @Index('IDX_diagone_location_company') @Column({ type: 'varchar', length: 40 }) companyId!: string;
   @Column({ type: 'varchar', length: 120 }) name!: string;
   @Column({ type: 'varchar', length: 200 }) addressLine1!: string;
   @Column({ type: 'varchar', length: 80 }) city!: string;
@@ -22,6 +23,7 @@ export class DiagoneLocationEntity {
 @Entity('practice')
 export class PracticeEntity {
   @PrimaryColumn({ type: 'varchar', length: 40 }) id!: string;
+  @Index('IDX_practice_company') @Column({ type: 'varchar', length: 40 }) companyId!: string;
   @Column({ type: 'varchar', length: 160 }) name!: string;
   @Column({ type: 'varchar', length: 120 }) specialty!: string;
   @Column({ type: 'varchar', length: 40 }) phone!: string;
@@ -115,6 +117,7 @@ export class CallerIdEntity {
 @Entity('provider')
 export class ReferringProviderEntity {
   @PrimaryColumn({ type: 'varchar', length: 40 }) id!: string;
+  @Index('IDX_provider_company') @Column({ type: 'varchar', length: 40 }) companyId!: string;
   @Index() @Column({ type: 'varchar', length: 40 }) practiceId!: string;
   @Column({ type: 'varchar', length: 120 }) name!: string;
   @Column({ type: 'char', length: 10 }) npi!: string;
@@ -128,6 +131,7 @@ export class ReferringProviderEntity {
 @Entity('technician')
 export class TechnicianEntity {
   @PrimaryColumn({ type: 'varchar', length: 40 }) id!: string;
+  @Index('IDX_technician_company') @Column({ type: 'varchar', length: 40 }) companyId!: string;
   @Column({ type: 'varchar', length: 120 }) name!: string;
   @Index() @Column({ type: 'varchar', length: 40 }) locationId!: string;
   /** Test ids this technician is skilled to perform. */

@@ -61,6 +61,8 @@ export interface SessionProfile {
     mfaRequired: boolean;
   };
   role: RoleDefinition;
+  /** The user's company; null for a Super Admin. */
+  company: { id: string; name: string } | null;
   impersonatedBy?: string;
 }
 
@@ -103,6 +105,7 @@ export class AuthService implements OnModuleInit {
       id: u.id,
       email: u.email,
       name: `${u.firstName} ${u.lastName}`,
+      companyId: u.companyId,
       roleId: u.roleId,
       roleKey: u.role.key,
       roleLabel: u.role.shortLabel,
@@ -383,9 +386,9 @@ export class AuthService implements OnModuleInit {
   }
 
   async profile(user: AuthUser): Promise<SessionProfile> {
-    const u = await this.users.findOneOrFail({ where: { id: user.id }, relations: { role: { permissions: true } } });
+    const u = await this.users.findOneOrFail({ where: { id: user.id }, relations: { role: { permissions: true }, company: true } });
     const allKeys = (await this.permissions.find({ select: { key: true }, order: { key: 'ASC' } })).map((p) => p.key);
-    let org = 'Diagone';
+    let org = u.company?.name ?? 'Diagone platform';
     let scopeId = u.primaryLocationId ?? '';
     if (u.practiceId) {
       const p = await this.practices.findOne({ where: { id: u.practiceId }, withDeleted: true });
@@ -416,6 +419,7 @@ export class AuthService implements OnModuleInit {
         mfaRequired: u.mfaRequired,
       },
       role: toRoleDefinition(u.role, allKeys, persona),
+      company: u.company ? { id: u.company.id, name: u.company.name } : null,
       ...(user.impersonatorId ? { impersonatedBy: user.impersonatorId } : {}),
     };
   }

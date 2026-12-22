@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, In } from 'typeorm';
 import type { QuestionSet, Technician, TestType } from '../../contracts/domain';
-import type { AuthUser } from '../../common/auth-user';
+import { companyOf, type AuthUser } from '../../common/auth-user';
 import { badRequest, conflict, notFound } from '../../common/errors';
 import { getHolidays } from '../../common/utils/dates';
 import { newId } from '../../common/utils/ids';
@@ -134,7 +134,7 @@ export class ReferenceService {
 
   async createLocation(user: AuthUser, dto: DiagoneLocationDto) {
     if (await this.ds.getRepository(DiagoneLocationEntity).exists({ where: { id: dto.id } })) throw conflict('CONFLICT_UNIQUE', 'That location id is taken.');
-    await this.ds.getRepository(DiagoneLocationEntity).insert({ id: dto.id, name: dto.name, addressLine1: dto.line1, city: dto.city, state: dto.state, postalCode: dto.zip, lat: dto.lat, lng: dto.lng, phone: dto.phone, region: dto.region ?? '' });
+    await this.ds.getRepository(DiagoneLocationEntity).insert({ id: dto.id, companyId: companyOf(user), name: dto.name, addressLine1: dto.line1, city: dto.city, state: dto.state, postalCode: dto.zip, lat: dto.lat, lng: dto.lng, phone: dto.phone, region: dto.region ?? '' });
     await this.audit.log(user, { category: 'admin', action: 'Diagone location added', detail: dto.name, entityId: dto.id });
     return locationDto(await this.ds.getRepository(DiagoneLocationEntity).findOneByOrFail({ id: dto.id }));
   }

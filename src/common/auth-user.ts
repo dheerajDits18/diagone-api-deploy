@@ -1,3 +1,4 @@
+import { notFound } from './errors';
 import type { Permission, RoleScope } from '../contracts/rbac';
 
 /** The authenticated caller, resolved from the access token on every request. */
@@ -5,6 +6,8 @@ export interface AuthUser {
   id: string;
   email: string;
   name: string;
+  /** The user's company. Null only for Super Admins, who belong to the platform. */
+  companyId: string | null;
   roleId: string;
   roleKey: string;
   roleLabel: string;
@@ -24,6 +27,15 @@ export interface AuthUser {
   impersonatorId?: string;
   ip?: string;
   requestId?: string;
+}
+
+/**
+ * The caller's company, for records created inside it. A Super Admin belongs to no company and
+ * works only on platform routes, so company routes answer 404 for them (they do not exist there).
+ */
+export function companyOf(user: Pick<AuthUser, 'companyId'>): string {
+  if (!user.companyId) throw notFound();
+  return user.companyId;
 }
 
 export function hasPermission(user: AuthUser, permission: Permission): boolean {

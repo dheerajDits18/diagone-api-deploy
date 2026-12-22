@@ -12,6 +12,7 @@ import { JwtService } from '@nestjs/jwt';
 import { AuthService } from '../src/modules/auth/auth.service';
 import { seed } from '../src/database/seed';
 import { issueInvitation } from '../src/modules/auth/invitation';
+import { SECOND_COMPANY_USERS } from '../src/database/seed-data/second-company';
 
 /** Local test database only: set in vitest.config.e2e.ts. */
 const DEMO_PASSWORD = process.env.SEED_PASSWORD!;
@@ -74,6 +75,7 @@ describe('Diagone API (e2e)', () => {
 
     const users: Record<string, string> = {
       super: 'superadmin@diagone.example',
+      owner: 'owner@diagone.example',
       ops: 'priya.natarajan@diagone.example',
       clinic: 'ana.torres@lakeside-ent.example',
       doctor: 'maya.patel@diagone.example',
@@ -123,6 +125,13 @@ describe('Diagone API (e2e)', () => {
   });
 
   describe('auth', () => {
+    it('/auth/me names the company; a Super Admin has none (SA1)', async () => {
+      const owner = await as('owner').get('/auth/me');
+      expect(owner.body.data.company).toEqual({ id: 'co_default', name: 'Demo operator' });
+      expect(owner.body.data.role.key).toBe('company_owner');
+      expect((await as('super').get('/auth/me')).body.data.company).toBeNull();
+    });
+
     it('/auth/me returns the profile and permissions', async () => {
       const r = await as('clinic').get('/auth/me');
       expect(r.status).toBe(200);
@@ -371,7 +380,7 @@ describe('Diagone API (e2e)', () => {
     });
 
     it('resending an invitation says no email was delivered', async () => {
-      const r = await as('super').post('/users/us_mei/resend-invitation');
+      const r = await as('owner').post('/users/us_mei/resend-invitation');
       expect(r.status).toBe(200);
       expect(r.body.data.delivered).toBe(false);
       expect(r.body.message).toMatch(/No email was sent/);
@@ -643,20 +652,21 @@ describe('Diagone API (e2e)', () => {
       expect(r.status).toBe(403);
     });
 
-    it('super admin creates a permission, a role and a user who gets exactly that access', async () => {
-      const perm = await as('super').post('/permissions').send({ key: 'reports:export', module: 'Reports', label: 'Export reports' });
+    it('the company owner creates a permission, a role and a user who gets exactly that access', async () => {
+      // Granted to the owner's own role: nobody can grant a permission they do not hold.
+      const perm = await as('owner').post('/permissions').send({ key: 'reports:export', module: 'Reports', label: 'Export reports', grantToRoles: ['company_owner'] });
       expect(perm.status).toBe(201);
 
-      const role = await as('super')
+      const role = await as('owner')
         .post('/roles')
         .send({ key: 'billing_clerk', label: 'Billing clerk', scope: 'all', home: 'billing', permissions: ['billing:manage', 'reports:export'] });
       expect(role.status).toBe(201);
       expect(role.body.data.permissions).toEqual(expect.arrayContaining(['billing:manage', 'reports:export']));
 
-      const roles = await as('super').get('/roles');
+      const roles = await as('owner').get('/roles');
       expect((roles.body.data as { key: string }[]).map((r) => r.key)).toContain('billing_clerk');
 
-      const user = await as('super')
+      const user = await as('owner')
         .post('/users')
         .send({ firstName: 'Bill', lastName: 'Clerk', email: 'bill.clerk@diagone.example', roleKey: 'billing_clerk' });
       expect(user.status).toBe(201);
@@ -670,13 +680,26 @@ describe('Diagone API (e2e)', () => {
       expect((await as('clerk').get('/orders')).status).toBe(403);
 
       // Grant at runtime: the next request sees it without a new token.
-      const put = await as('super').put('/roles/billing_clerk/permissions').send({ permissions: ['billing:manage', 'reports:export', 'order:view_all'] });
+      const put = await as('owner').put('/roles/billing_clerk/permissions').send({ permissions: ['billing:manage', 'reports:export', 'order:view_all'] });
       expect(put.status).toBe(200);
       expect((await as('clerk').get('/orders')).status).toBe(200);
 
-      const del = await as('super').delete('/roles/billing_clerk');
+      const del = await as('owner').delete('/roles/billing_clerk');
       expect(del.status).toBe(409);
       expect(del.body.error.code).toBe('IN_USE');
+    });
+
+    it('roles belong to a company: another company cannot see or use them (SA1, SA10)', async () => {
+      tokens.nbOwner = (await login(SECOND_COMPANY_USERS.owner)).body.data.accessToken;
+      const mine = await as('nbOwner').get('/roles');
+      expect(mine.status).toBe(200);
+      const keys = (mine.body.data as { key: string }[]).map((r) => r.key);
+      expect(keys).toEqual(expect.arrayContaining(['company_owner', 'operations', 'clinic']));
+      expect(keys).not.toContain('billing_clerk');
+      expect(keys).not.toContain('superadmin');
+      expect((await as('nbOwner').get('/roles/billing_clerk')).status).toBe(404);
+      const r = await as('nbOwner').post('/users').send({ firstName: 'Not', lastName: 'Allowed', email: 'not.allowed@northwind-balance.example', roleKey: 'billing_clerk' });
+      expect(r.status).toBe(400);
     });
 
     it('the super admin role cannot be edited or deleted', async () => {
@@ -846,7 +869,7 @@ describe('Diagone API (e2e)', () => {
 
       // Make sure the logged-in technician owns the session for the next steps.
       if (bookedTech !== 't_jordan') {
-        const u = await as('super').get('/users?limit=100');
+        const u = await as('owner').get('/users?limit=100');
         const techUser = (u.body.data as { id: string; technicianId?: string; email: string }[]).find((x) => x.technicianId === bookedTech)!;
         tokens.tech = (await login(techUser.email)).body.data.accessToken;
       }

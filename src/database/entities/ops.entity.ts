@@ -55,6 +55,8 @@ export class InvoiceLineEntity {
 export class AuditEventEntity {
   @PrimaryColumn({ type: 'varchar', length: 40 }) id!: string;
   @Index() @Column({ type: 'timestamptz' }) at!: Date;
+  /** Null for platform events (Super Admin actions, sign-in system events). */
+  @Index('IDX_audit_event_company') @Column({ type: 'varchar', length: 40, nullable: true }) companyId!: string | null;
   @Column({ type: 'varchar', length: 40, nullable: true }) actorUserId!: string | null;
   @Column({ type: 'varchar', length: 120 }) actorName!: string;
   @Column({ type: 'varchar', length: 60 }) actorRole!: string;
