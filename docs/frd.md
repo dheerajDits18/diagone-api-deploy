@@ -27,7 +27,7 @@ This document says what the four demo flows must do, and how to check each one. 
 
 **A flow is done when** it saves to the hosted database, shows on the hosted link with no sample data, and has a test.
 
-**Out until after 22 Jan:** report email, superbill codes, Medicare coverage flag, super admin, fax and email intake, clearinghouse eligibility check, test device import, billing claims and invoices, training, messaging and tasks.
+**Out until after 22 Jan:** report email, superbill codes, Medicare coverage flag, fax and email intake, clearinghouse eligibility check, test device import, billing claims and invoices, training, messaging and tasks.
 
 **Also not in the demo** `[GUESS]`**:** two-factor sign-in, notifications, no-show and reschedule screens, follow-up orders for declined tests, dashboards, calendars and admin screens.
 
@@ -134,6 +134,27 @@ Medical history is the 14-question form already in the API. The API also has a `
 | Recommendation | Text | Yes |
 
 Use the same required fields in the API `[GUESS]`. **For a clinician:** the CST result is always required, but CST is not one of the nine orderable tests. Calorics, cVEMP and active head rotation can be ordered but have no field. Are both intended?
+
+## 7a. Super admin and companies
+
+Added 22 Dec 2026 (Anirudh). Diagone runs many operators on one system. Each operator is a **company**, kept apart from the others now rather than later. A **super admin** works for Diagone: they create companies, invite each company's owner and keep the role templates. They never see a company's patients or orders. Each company owner then manages their own users and roles.
+
+| ID | Requirement | How to check | API today |
+|---|---|---|---|
+| SA1 | Every user, role, practice, location, technician, provider, patient and order belongs to one company. Super admins belong to none. | Read the schema after the migration | Yes |
+| SA2 | Existing data moves to the default company ("Demo operator") with no change in behaviour. | The full e2e suite passes after the migration | Yes |
+| SA3 | A suspended company's users cannot sign in, and their sessions end. | Suspend; try to sign in and refresh | Yes |
+| SA4 | A user never sees another company's records. Each one answers "not found". | Company B's users open company A's addresses | Yes |
+| SA5 | User lists, groups, reference data, audit and practices show only the company's own. The shared catalog (tests, ICD-10 codes, question sets, settings, permission keys) is changed only by a super admin. | Compare A and B | Yes |
+| SA6 | Only a super admin can list, create, rename, suspend and reactivate companies. Anyone else gets "not found". | Try as an owner: 404 | Yes |
+| SA7 | Creating a company creates its roles, its owner and a one-time set-password link, shown once to the super admin. Nothing claims it was emailed. | Create; read the response and the screen | Yes (API) |
+| SA8 | A new link ends the earlier unused ones. | Make two; the first refuses | Yes |
+| SA9 | The owner sets a password from the link and signs in to an empty company with its own roles. | Use the link | Yes |
+| SA10 | Each company has its own roles, copied from the templates when it is created. Template changes do not reach existing companies. | Edit a template; check an existing company | Yes |
+| SA11 | A company role is never a Super Admin role, and nobody grants a permission they do not hold. | Try both | Yes |
+| SA12 | The owner role cannot be deleted or lose `user:manage` or `role:manage`. | Try both | Yes |
+
+**Not in this phase:** invitation email, owner screens for users and roles (owners use the API until then), a per-company order prefix (C11), deleting a company, moving a user between companies.
 
 ## 8. Requirements for every flow
 
