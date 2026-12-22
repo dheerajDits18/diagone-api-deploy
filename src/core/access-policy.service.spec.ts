@@ -8,7 +8,7 @@ const patient: Patient = {
   insurance: { payer: 'BCBS', memberId: 'XQH448210977', groupNumber: 'G-1', subscriber: 'Self' },
 };
 const user = (perms: string[], extra: Partial<AuthUser> = {}): AuthUser => ({
-  id: 'u', email: 'u@x', name: 'U', roleId: 'r', roleKey: 'k', roleLabel: 'K', scope: 'practice', isSuperAdmin: false, permissions: new Set(perms),
+  id: 'u', email: 'u@x', name: 'U', companyId: 'co_a', roleId: 'r', roleKey: 'k', roleLabel: 'K', scope: 'practice', isSuperAdmin: false, permissions: new Set(perms),
   practiceId: 'pr_a', technicianId: null, referringProviderId: null, locationIds: [], groupIds: [], ...extra,
 });
 
@@ -35,12 +35,26 @@ describe('AccessPolicyService', () => {
   });
 
   it('scopes orders by practice, assignment and location', () => {
-    const order = { practiceId: 'pr_a', diagoneLocationId: 'dl_1', appointment: { technicianId: 't1' } };
+    const order = { companyId: 'co_a', practiceId: 'pr_a', diagoneLocationId: 'dl_1', appointment: { technicianId: 't1' } };
     expect(policy.canSeeOrder(user([]), order)).toBe(true);
     expect(policy.canSeeOrder(user([], { practiceId: 'pr_b' }), order)).toBe(false);
     expect(policy.canSeeOrder(user([], { scope: 'assigned', technicianId: 't1' }), order)).toBe(true);
     expect(policy.canSeeOrder(user([], { scope: 'assigned', technicianId: 't2' }), order)).toBe(false);
     expect(policy.canSeeOrder(user([], { scope: 'location', locationIds: ['dl_1'] }), order)).toBe(true);
     expect(policy.canSeeOrder(user([], { scope: 'all', practiceId: null }), order)).toBe(true);
+  });
+
+  it('never shows another company\'s records, whatever the scope (SA4)', () => {
+    const order = { companyId: 'co_b', practiceId: 'pr_a', diagoneLocationId: 'dl_1', appointment: { technicianId: 't1' } };
+    expect(policy.canSeeOrder(user([], { scope: 'all', practiceId: null }), order)).toBe(false);
+    expect(policy.canSeeOrder(user([]), order)).toBe(false);
+    expect(policy.canSeePractice(user([], { scope: 'all' }), { id: 'pr_a', companyId: 'co_b' })).toBe(false);
+    expect(policy.canSeePractice(user([], { scope: 'all' }), { id: 'pr_a', companyId: 'co_a' })).toBe(true);
+  });
+
+  it('shows a Super Admin no company records (D2)', () => {
+    const admin = user([], { isSuperAdmin: true, scope: 'all', companyId: null });
+    expect(policy.canSeeOrder(admin, { companyId: 'co_a', practiceId: 'pr_a', diagoneLocationId: 'dl_1' })).toBe(false);
+    expect(policy.canSeePractice(admin, { id: 'pr_a', companyId: 'co_a' })).toBe(false);
   });
 });

@@ -17,6 +17,8 @@ IDs such as O1 or P2 are requirements in the FRD. IDs such as B5 or W1 are code 
 | Wed 23 | Anirudh | **Gate 1:** buyer, price and four flows agreed | 0.5 | Dinesh's yes noted in the brief |
 | Wed 23 | Anirudh | Plan re-dated | 0.5 | Sent to Dinesh |
 | Wed 23 `[ADDED]` | Dheeraj | Change the hosted demo passwords; take the password out of the code and the API docs page | | B11 |
+| Wed 23 `[ADDED]` | Anirudh | Super admin: companies kept apart, owner invitation, roles per company (API SA-1 to SA-7) | 2 | SA1 to SA12; full e2e suite passes on each PR |
+| Wed 23 `[ADDED]` | Anirudh | Super admin screens: dashboard, companies, company detail (FE-SA-1 to FE-SA-3) | | Matches the approved mockup; lint, typecheck and build pass |
 | Thu 24 | Dheeraj | Portal order saved in the hosted database | 2 | O1; still there after a new sign-in (W1, W2, W4) |
 | Thu 24 | Anirudh | Architecture and direction documents match the four flows | 0.5 | One MVP list, one buyer |
 | Thu 24 | Dheeraj | Both repos in the Ditstek GitHub organisation | 0.5 | Dinesh can open both; hosted app still deploys |

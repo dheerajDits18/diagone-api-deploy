@@ -1,10 +1,10 @@
-import { HttpStatus, Injectable, Logger } from '@nestjs/common';
+import { HttpStatus, Injectable, Logger, type OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { InjectRepository } from '@nestjs/typeorm';
 import * as bcrypt from 'bcryptjs';
 import { createHash, randomBytes } from 'node:crypto';
-import { IsNull, Not, type EntityManager, type Repository } from 'typeorm';
+import { IsNull, MoreThan, type EntityManager, type Repository } from 'typeorm';
 import type { RoleDefinition } from '../../contracts/rbac';
 import type { AuthUser } from '../../common/auth-user';
 import { AppException, forbidden, notFound } from '../../common/errors';
@@ -12,6 +12,7 @@ import { newId } from '../../common/utils/ids';
 import type { Env } from '../../config/env';
 import { AuditService } from '../../core/audit.service';
 import {
+  CompanyEntity,
   DiagoneLocationEntity,
   PasswordResetTokenEntity,
   PermissionEntity,
@@ -21,6 +22,7 @@ import {
 } from '../../database/entities';
 import { toRoleDefinition, type Persona } from '../rbac/role-mapper';
 import type { AccessTokenPayload } from './jwt.strategy';
+import { lockUser } from './user-lock';
 
 const MAX_FAILED_LOGINS = 5;
 const LOCK_MINUTES = 15;
@@ -28,6 +30,15 @@ const RESET_TTL_MINUTES = 60;
 const IMPERSONATION_TTL_SECONDS = 30 * 60;
 /** A refresh token rotated this recently is a parallel request, not theft: refuse it without ending the session. */
 export const REFRESH_GRACE_MS = 30_000;
+
+let dummyHash: Promise<string> | undefined;
+/**
+ * A real cost-12 bcrypt hash of a random value. Sign-in compares unknown emails against it, so
+ * they take as long as real accounts and the response time does not reveal which emails exist.
+ */
+export function timingDummyHash(): Promise<string> {
+  return (dummyHash ??= bcrypt.hash(randomBytes(32).toString('base64url'), 12));
+}
 
 export interface TokenPair {
   accessToken: string;
@@ -51,6 +62,8 @@ export interface SessionProfile {
     mfaRequired: boolean;
   };
   role: RoleDefinition;
+  /** The user's company; null for a Super Admin. */
+  company: { id: string; name: string } | null;
   impersonatedBy?: string;
 }
 
@@ -58,10 +71,12 @@ const sha256 = (v: string) => createHash('sha256').update(v).digest('hex');
 const linkInvalid = () => new AppException('LINK_INVALID', 'This link has expired or was already used.', HttpStatus.BAD_REQUEST);
 const sessionExpired = () => new AppException('UNAUTHENTICATED', 'Session expired. Sign in again.', HttpStatus.UNAUTHORIZED);
 type RefreshOutcome = { ok: TokenPair } | { race: true } | { reused: { familyId: string; userId: string } } | { expired: true };
+const companySuspended = () =>
+  new AppException('COMPANY_SUSPENDED', "Your company's access is suspended. Contact your administrator.", HttpStatus.FORBIDDEN);
 const genericLoginError = () => new AppException('INVALID_CREDENTIALS', 'Email or password is incorrect.', HttpStatus.UNAUTHORIZED);
 
 @Injectable()
-export class AuthService {
+export class AuthService implements OnModuleInit {
   private readonly logger = new Logger('Auth');
 
   constructor(
@@ -76,18 +91,26 @@ export class AuthService {
     private readonly audit: AuditService,
   ) {}
 
+  /** Computes the timing hash at start-up, so the first unknown email is not slower than the rest. */
+  onModuleInit(): void {
+    void timingDummyHash();
+  }
+
   static hashPassword(password: string): Promise<string> {
     return bcrypt.hash(password, 12);
   }
 
   /** Loads an active user with role, permissions and groups. */
   async loadAuthUser(userId: string): Promise<AuthUser | null> {
-    const u = await this.users.findOne({ where: { id: userId }, relations: { role: { permissions: true }, groups: true } });
+    const u = await this.users.findOne({ where: { id: userId }, relations: { role: { permissions: true }, groups: true, company: true } });
     if (!u || u.status !== 'active') return null;
+    // A suspended company's users are refused on every request, whatever token they hold (SA3).
+    if (u.company && u.company.status !== 'active') return null;
     return {
       id: u.id,
       email: u.email,
       name: `${u.firstName} ${u.lastName}`,
+      companyId: u.companyId,
       roleId: u.roleId,
       roleKey: u.role.key,
       roleLabel: u.role.shortLabel,
@@ -111,7 +134,9 @@ export class AuthService {
       .where('lower(u.email) = lower(:email)', { email })
       .getOne();
     if (!user) {
-      await bcrypt.compare(password, '$2a$12$abcdefghijklmnopqrstuuJ0QJkCjV2kH6r5Q4z6pY9M8q1i0bNa'); // equalise timing
+      // Same work as a wrong password for a real account (bcrypt plus a write), so timing reveals nothing.
+      await bcrypt.compare(password, await timingDummyHash());
+      await this.audit.log({ system: 'Auth' }, { category: 'session', action: 'Sign-in failed', detail: 'Failed sign-in for an unknown account.' });
       throw genericLoginError();
     }
     const ok = await bcrypt.compare(password, user.passwordHash);
@@ -137,9 +162,38 @@ export class AuthService {
       throw genericLoginError();
     }
     if (user.status !== 'active') throw genericLoginError();
+    // After the password check, like the lock: only the account holder learns of the suspension.
+    if (user.companyId && !(await this.companyActive(this.users.manager, user.companyId))) throw companySuspended();
 
-    await this.users.update(user.id, { failedLoginCount: 0, lockedUntil: null, lastLoginAt: new Date() });
-    const { tokens } = await this.issueTokens(this.users.manager, user.id, user.role.key, newId('fam'), meta);
+    // The lock was read before bcrypt ran, and parallel wrong guesses may have set it since (R4).
+    // Claim the success with one conditional update: it waits for their updates and re-checks the
+    // lock, the status and the password against the newest row, and keeps the row locked while
+    // the session is created.
+    const now = new Date();
+    const signedIn = await this.users.manager.transaction(async (m) => {
+      const claimed = await m
+        .createQueryBuilder()
+        .update(UserEntity)
+        .set({ failedLoginCount: 0, lockedUntil: null, lastLoginAt: now })
+        .where('id = :id AND status = :active AND password_hash = :hash AND (locked_until IS NULL OR locked_until <= :now)', {
+          id: user.id,
+          active: 'active',
+          hash: user.passwordHash,
+          now,
+        })
+        .execute();
+      if (claimed.affected !== 1) return null;
+      return this.issueTokens(m, user.id, user.role.key, newId('fam'), meta);
+    });
+    if (!signedIn) {
+      const latest = await this.users.findOneBy({ id: user.id });
+      if (latest?.lockedUntil && latest.lockedUntil > new Date()) {
+        throw new AppException('ACCOUNT_LOCKED', 'Too many failed sign-in attempts. Try again in 15 minutes or reset your password.', HttpStatus.UNAUTHORIZED);
+      }
+      // The password was changed or the account deactivated while this sign-in was checked.
+      throw genericLoginError();
+    }
+    const { tokens } = signedIn;
     const authUser = (await this.loadAuthUser(user.id))!;
     await this.audit.log({ ...authUser, ip: meta.ip, requestId: meta.requestId }, { category: 'session', action: 'Signed in', detail: `Signed in as ${user.role.label}.` });
     return { ...tokens, profile: await this.profile(authUser) };
@@ -149,12 +203,21 @@ export class AuthService {
    * Rotates a refresh token. The old token is marked used with a conditional update inside a
    * transaction, so two parallel calls cannot both rotate it. The loser of such a race gets
    * REFRESH_RACE and the session lives on; a token reused after REFRESH_GRACE_MS ends the session.
+   * The user's row is locked first (see lockUser), so a password change, reset or sign-out
+   * running at the same time either sees the new token or makes this refresh fail.
    */
   async refresh(refreshToken: string, meta: { ip?: string; userAgent?: string }): Promise<TokenPair> {
     const outcome = await this.refreshTokens.manager.transaction(async (m): Promise<RefreshOutcome> => {
       const repo = m.getRepository(RefreshTokenEntity);
-      const row = await repo.findOne({ where: { tokenHash: sha256(refreshToken) }, relations: { user: { role: true } } });
-      if (!row || row.expiresAt < new Date() || row.user.status !== 'active') return { expired: true };
+      const found = await repo.findOne({ where: { tokenHash: sha256(refreshToken) }, select: { id: true, userId: true } });
+      if (!found) return { expired: true };
+      const user = await lockUser(m, found.userId);
+      // Read again under the user's lock: a flow that held it may have revoked or rotated the token.
+      const row = await repo.findOne({ where: { id: found.id }, relations: { user: { role: true } } });
+      if (!user || !row || row.expiresAt < new Date() || user.status !== 'active') return { expired: true };
+      if (user.companyId && !(await this.companyActive(m, user.companyId))) return { expired: true };
+      // Second guard: a token older than the last password change never refreshes, revoked or not.
+      if (user.passwordChangedAt && user.passwordChangedAt > row.createdAt) return { expired: true };
       if (!row.revokedAt) {
         const claimed = await repo
           .createQueryBuilder()
@@ -188,11 +251,27 @@ export class AuthService {
     if ('reused' in outcome) {
       // A rotated token was presented again after the grace window: treat the family as stolen.
       const { familyId, userId } = outcome.reused;
-      await this.refreshTokens.update({ familyId, revokedAt: IsNull() }, { revokedAt: new Date() });
+      await this.refreshTokens.manager.transaction(async (m) => {
+        await lockUser(m, userId);
+        await m.getRepository(RefreshTokenEntity).update({ familyId, revokedAt: IsNull() }, { revokedAt: new Date() });
+      });
       await this.audit.log({ system: 'Auth' }, { category: 'session', action: 'Refresh token reuse', detail: `Token family revoked for user ${userId}.`, entityId: userId });
       throw new AppException('TOKEN_REUSED', 'Session expired. Sign in again.', HttpStatus.UNAUTHORIZED);
     }
     throw sessionExpired();
+  }
+
+  /**
+   * Whether a session (refresh-token family) still has a live refresh token. Access tokens of a
+   * session that was signed out, ended for theft or ended by an account change stop working at
+   * once (R5). Rotation revokes and issues in one transaction, so a live session never looks ended.
+   */
+  async sessionIsLive(userId: string, familyId: string): Promise<boolean> {
+    return this.refreshTokens.exists({ where: { userId, familyId, revokedAt: IsNull(), expiresAt: MoreThan(new Date()) } });
+  }
+
+  private async companyActive(m: EntityManager, companyId: string): Promise<boolean> {
+    return m.getRepository(CompanyEntity).exists({ where: { id: companyId, status: 'active' } });
   }
 
   /** Signs out one session: the refresh token's family, else the access token's. Other devices stay signed in. */
@@ -202,16 +281,31 @@ export class AuthService {
       const row = await this.refreshTokens.findOne({ where: { tokenHash: sha256(refreshToken), userId: user.id } });
       if (row) familyId = row.familyId;
     }
-    if (familyId) {
-      await this.refreshTokens.update({ userId: user.id, familyId, revokedAt: IsNull() }, { revokedAt: new Date() });
-    } else if (!user.impersonatorId) {
-      // Access token issued before session ids existed (at most one access-token lifetime): end every session.
-      await this.refreshTokens.update({ userId: user.id, revokedAt: IsNull() }, { revokedAt: new Date() });
-    }
+    // Under the user's lock, so a refresh of this session running now cannot leave a live token behind.
+    await this.refreshTokens.manager.transaction(async (m) => {
+      await lockUser(m, user.id);
+      const tokens = m.getRepository(RefreshTokenEntity);
+      if (familyId) {
+        await tokens.update({ userId: user.id, familyId, revokedAt: IsNull() }, { revokedAt: new Date() });
+      } else if (!user.impersonatorId) {
+        // Access token issued before session ids existed (at most one access-token lifetime): end every session.
+        await tokens.update({ userId: user.id, revokedAt: IsNull() }, { revokedAt: new Date() });
+      }
+    });
     await this.audit.log(user, { category: 'session', action: 'Signed out', detail: 'User signed out of one session.' });
   }
 
   /** Always succeeds so the endpoint cannot be used to discover accounts. */
+  /**
+   * Answers at once and does the lookup and link after the reply, so the response time is the same
+   * whether or not the email has an account. Errors are logged by name only: never the email.
+   */
+  requestPasswordReset(email: string): void {
+    setImmediate(() => {
+      this.forgotPassword(email).catch((e: unknown) => this.logger.error(`Password reset request failed: ${e instanceof Error ? e.name : 'unknown error'}`));
+    });
+  }
+
   async forgotPassword(email: string): Promise<void> {
     const user = await this.users.createQueryBuilder('u').where('lower(u.email) = lower(:email)', { email }).getOne();
     if (!user || user.status !== 'active') return;
@@ -230,15 +324,20 @@ export class AuthService {
    * working, and every session is signed out.
    */
   async resetPassword(token: string, newPassword: string): Promise<void> {
+    // Cheap check first, so a junk or used link costs no bcrypt work. The transaction below re-checks atomically.
+    const found = await this.resetTokens.findOne({ where: { tokenHash: sha256(token) } });
+    if (!found || found.usedAt || found.expiresAt < new Date()) throw linkInvalid();
     const passwordHash = await AuthService.hashPassword(newPassword);
     const { userId, invite } = await this.resetTokens.manager.transaction(async (m) => {
       const links = m.getRepository(PasswordResetTokenEntity);
-      const row = await links.findOne({ where: { tokenHash: sha256(token) } });
+      // The user first, then the links: two links for one account used together run one after
+      // the other instead of deadlocking (R8), and the second finds its link already ended.
+      const user = await lockUser(m, found.userId);
+      if (!user || user.status !== 'active') throw linkInvalid();
+      const row = await links.findOne({ where: { id: found.id } });
       if (!row || row.expiresAt < new Date()) throw linkInvalid();
       const claimed = await links.createQueryBuilder().update().set({ usedAt: new Date() }).where('id = :id AND used_at IS NULL', { id: row.id }).execute();
       if (claimed.affected !== 1) throw linkInvalid();
-      const user = await m.getRepository(UserEntity).findOneBy({ id: row.userId });
-      if (!user || user.status !== 'active') throw linkInvalid();
       await m.getRepository(UserEntity).update(row.userId, { passwordHash, passwordChangedAt: new Date(), failedLoginCount: 0, lockedUntil: null });
       await links.update({ userId: row.userId, usedAt: IsNull() }, { usedAt: new Date() });
       await m.getRepository(RefreshTokenEntity).update({ userId: row.userId, revokedAt: IsNull() }, { revokedAt: new Date() });
@@ -263,14 +362,19 @@ export class AuthService {
     const passwordHash = await AuthService.hashPassword(next);
     const tokens = await this.users.manager.transaction(async (m) => {
       const repo = m.getRepository(RefreshTokenEntity);
-      // Whole second, so tokens issued for this session below are not older than the change.
-      await m.getRepository(UserEntity).update(user.id, { passwordHash, passwordChangedAt: new Date(Math.floor(Date.now() / 1000) * 1000) });
+      // Under the user's lock, so a refresh running now cannot keep a session alive (R3). If the
+      // password changed while bcrypt ran (a reset, say), the current password is no longer it.
+      const locked = await lockUser(m, user.id);
+      if (!locked || locked.passwordHash !== row.passwordHash) throw new AppException('INVALID_CREDENTIALS', 'Current password is incorrect.', HttpStatus.BAD_REQUEST);
+      // Access tokens carry their issue time in milliseconds (`ims`), so no rounding is needed (R7).
+      await m.getRepository(UserEntity).update(user.id, { passwordHash, passwordChangedAt: new Date() });
+      // Every refresh token ends, this session's too, without a successor: an old token presented
+      // later is a plain sign-out (UNAUTHENTICATED), not theft (R6). This session then continues
+      // with the new tokens issued below in the same family.
+      await repo.update({ userId: user.id, revokedAt: IsNull() }, { revokedAt: new Date() });
       const keep = user.sessionId && !user.impersonatorId ? user.sessionId : undefined;
-      await repo.update({ userId: user.id, revokedAt: IsNull(), ...(keep ? { familyId: Not(keep) } : {}) }, { revokedAt: new Date() });
       if (!keep) return null;
-      const issued = await this.issueTokens(m, user.id, row.role.key, keep, meta);
-      await repo.update({ userId: user.id, familyId: keep, revokedAt: IsNull(), id: Not(issued.rowId) }, { revokedAt: new Date(), replacedBy: issued.rowId });
-      return issued.tokens;
+      return (await this.issueTokens(m, user.id, row.role.key, keep, meta)).tokens;
     });
     await this.audit.log(user, { category: 'session', action: 'Password changed', detail: 'Password changed; other sessions signed out.' });
     return tokens;
@@ -283,9 +387,9 @@ export class AuthService {
     const target = await this.loadAuthUser(userId);
     if (!target) throw notFound('User');
     if (target.isSuperAdmin) throw forbidden('A Super Admin cannot be impersonated.');
-    const payload: AccessTokenPayload = { sub: target.id, role: target.roleKey, imp: admin.id, typ: 'access' };
+    const payload: AccessTokenPayload = { sub: target.id, role: target.roleKey, imp: admin.id, typ: 'access', ims: Date.now() };
     const accessToken = await this.jwt.signAsync(payload, { expiresIn: IMPERSONATION_TTL_SECONDS });
-    await this.audit.log(admin, { category: 'admin', action: 'Impersonation started', detail: `Acting as ${target.name} (${target.roleLabel}).`, entityId: target.id, sensitive: true });
+    await this.audit.log(admin, { category: 'admin', action: 'Impersonation started', detail: `Acting as user ${target.id} (${target.roleLabel}).`, entityId: target.id, sensitive: true });
     return {
       accessToken,
       accessTokenExpiresAt: new Date(Date.now() + IMPERSONATION_TTL_SECONDS * 1000).toISOString(),
@@ -294,9 +398,9 @@ export class AuthService {
   }
 
   async profile(user: AuthUser): Promise<SessionProfile> {
-    const u = await this.users.findOneOrFail({ where: { id: user.id }, relations: { role: { permissions: true } } });
+    const u = await this.users.findOneOrFail({ where: { id: user.id }, relations: { role: { permissions: true }, company: true } });
     const allKeys = (await this.permissions.find({ select: { key: true }, order: { key: 'ASC' } })).map((p) => p.key);
-    let org = 'Diagone';
+    let org = u.company?.name ?? 'Diagone platform';
     let scopeId = u.primaryLocationId ?? '';
     if (u.practiceId) {
       const p = await this.practices.findOne({ where: { id: u.practiceId }, withDeleted: true });
@@ -327,6 +431,7 @@ export class AuthService {
         mfaRequired: u.mfaRequired,
       },
       role: toRoleDefinition(u.role, allKeys, persona),
+      company: u.company ? { id: u.company.id, name: u.company.name } : null,
       ...(user.impersonatorId ? { impersonatedBy: user.impersonatorId } : {}),
     };
   }
@@ -339,7 +444,7 @@ export class AuthService {
     meta: { ip?: string; userAgent?: string },
   ): Promise<{ tokens: TokenPair; rowId: string }> {
     const ttl = this.config.get('JWT_ACCESS_TTL_SECONDS', { infer: true });
-    const payload: AccessTokenPayload = { sub: userId, role: roleKey, sid: familyId, typ: 'access' };
+    const payload: AccessTokenPayload = { sub: userId, role: roleKey, sid: familyId, typ: 'access', ims: Date.now() };
     const accessToken = await this.jwt.signAsync(payload, { expiresIn: ttl });
     const refreshToken = randomBytes(48).toString('base64url');
     const refreshExpires = new Date(Date.now() + this.config.get('REFRESH_TTL_HOURS', { infer: true }) * 3_600_000);
@@ -354,6 +459,8 @@ export class AuthService {
       replacedBy: null,
       userAgent: meta.userAgent?.slice(0, 300) ?? null,
       ip: meta.ip ?? null,
+      // App clock, like passwordChangedAt, which refresh compares it with.
+      createdAt: new Date(),
     });
     return {
       rowId,

@@ -11,8 +11,12 @@
  *   Doctor                           -> doctor      (referring doctor)
  *   Equipment / Test Provider        -> technician  (Diagone technician)
  *   (provider back office)           -> operations  (Diagone operations and admin)
+ *   Company owner                    -> company_owner (runs one company: users, roles, practices, orders)
+ *
+ * Super Admin is a platform role with no company. Every other role belongs to one company; a role
+ * with no company and no Super Admin flag is a template, copied into each new company.
  */
-export type BuiltInRoleKey = "superadmin" | "clinic" | "doctor" | "technician" | "operations";
+export type BuiltInRoleKey = "superadmin" | "clinic" | "doctor" | "technician" | "operations" | "company_owner";
 export type RoleKey = string;
 
 export const BUILT_IN_PERMISSIONS = [

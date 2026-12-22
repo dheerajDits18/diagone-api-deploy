@@ -7,6 +7,7 @@ import type { AppUser, ModulePermission, RoleMatrix, UserGroup, UserRole } from 
 import type { InvitationResult } from '../../contracts/auth';
 import type { AuthUser } from '../../common/auth-user';
 import { badRequest, conflict, forbidden, notFound } from '../../common/errors';
+import { companyOf } from '../../common/auth-user';
 import { Paged } from '../../common/interceptors/response.interceptor';
 import { newId } from '../../common/utils/ids';
 import type { Env } from '../../config/env';
@@ -22,6 +23,7 @@ import {
 } from '../../database/entities';
 import { AuthService } from '../auth/auth.service';
 import { issueInvitation } from '../auth/invitation';
+import { lockUser } from '../auth/user-lock';
 import type { CreateUserDto, GroupDto, GroupPermissionDto, ListUsersQueryDto, UserFieldsDto } from './users.dto';
 
 export type AppUserDto = Omit<AppUser, 'role'> & { role: UserRole | null; roleKey: string; roleLabel: string; practiceId?: string; referringProviderId?: string };
@@ -52,6 +54,9 @@ export function userDto(u: UserEntity): AppUserDto {
 }
 
 /** Users, user groups (data permissions) and the job-role module matrix. */
+/** The actor's company, or the platform (no company) for a Super Admin. */
+const owner = (actor: AuthUser) => actor.companyId ?? IsNull();
+
 @Injectable()
 export class UsersService {
   private readonly logger = new Logger('Users');
@@ -62,8 +67,13 @@ export class UsersService {
     private readonly config: ConfigService<Env, true>,
   ) {}
 
-  async list(q: ListUsersQueryDto): Promise<Paged<AppUserDto>> {
-    const qb = this.ds.getRepository(UserEntity).createQueryBuilder('u').leftJoinAndSelect('u.role', 'r').leftJoinAndSelect('u.groups', 'g');
+  async list(actor: AuthUser, q: ListUsersQueryDto): Promise<Paged<AppUserDto>> {
+    const qb = this.ds
+      .getRepository(UserEntity)
+      .createQueryBuilder('u')
+      .leftJoinAndSelect('u.role', 'r')
+      .leftJoinAndSelect('u.groups', 'g')
+      .where(actor.companyId ? 'u.companyId = :company' : 'u.companyId IS NULL', { company: actor.companyId });
     if (q.roleKey) qb.andWhere('r.key = :rk', { rk: q.roleKey });
     if (q.status) qb.andWhere('u.status = :st', { st: q.status });
     if (q.staffOnly === 'true') qb.andWhere('u.staffRole IS NOT NULL');
@@ -72,8 +82,9 @@ export class UsersService {
     return new Paged(rows.map(userDto), total, q.limit, q.offset);
   }
 
-  async get(id: string): Promise<AppUserDto> {
-    const u = await this.ds.getRepository(UserEntity).findOne({ where: { id }, relations: { role: true, groups: true } });
+  /** Users of the actor's company only; a Super Admin sees the platform accounts. Anyone else is not found. */
+  async get(actor: AuthUser, id: string): Promise<AppUserDto> {
+    const u = await this.ds.getRepository(UserEntity).findOne({ where: { id, companyId: owner(actor) }, relations: { role: true, groups: true } });
     if (!u) throw notFound('User');
     return userDto(u);
   }
@@ -90,6 +101,7 @@ export class UsersService {
       const unusable = await AuthService.hashPassword(randomBytes(32).toString('base64url'));
       await m.getRepository(UserEntity).insert({
         id,
+        companyId: companyOf(actor),
         email: dto.email.toLowerCase(),
         passwordHash: unusable,
         firstName: dto.firstName,
@@ -110,16 +122,19 @@ export class UsersService {
         primaryLocationId: dto.primaryLocationId ?? dto.locationIds?.[0] ?? null,
         mfaRequired: role.scope !== 'practice' || role.isSuperAdmin,
       });
-      await this.setGroups(m, id, dto.groupIds ?? []);
-      await this.audit.log(actor, { category: 'admin', action: 'User added', detail: `${dto.firstName} ${dto.lastName} (${role.label})`, entityId: id }, m);
+      await this.setGroups(m, companyOf(actor), id, dto.groupIds ?? []);
+      await this.audit.log(actor, { category: 'admin', action: 'User added', detail: `User ${id} added with role ${role.label}.`, entityId: id }, m);
     });
     await this.sendInvitation(actor, id);
-    return this.get(id);
+    return this.get(actor, id);
   }
 
   async update(actor: AuthUser, id: string, dto: UserFieldsDto): Promise<AppUserDto> {
     await this.ds.transaction(async (m) => {
-      const u = await m.getRepository(UserEntity).findOne({ where: { id }, relations: { role: true } });
+      // Lock the user first, as every sign-in flow does, so a refresh running now cannot keep a
+      // session alive past a deactivation or role change (R3).
+      if (!(await lockUser(m, id))) throw notFound('User');
+      const u = await m.getRepository(UserEntity).findOne({ where: { id, companyId: owner(actor) }, relations: { role: true } });
       if (!u) throw notFound('User');
       if (u.role.isSuperAdmin && !actor.isSuperAdmin) throw forbidden('Only a Super Admin can change a Super Admin.');
       if (u.id === actor.id && dto.status === 'inactive') throw conflict('ROLE_PROTECTED', 'You cannot deactivate your own account.');
@@ -140,37 +155,39 @@ export class UsersService {
       if (dto.role !== undefined) patch.staffRole = dto.role as UserRole | null;
       if (dto.status === 'inactive' && u.role.isSuperAdmin) await this.assertNotLastSuperAdmin(m, u.id);
       if (Object.keys(patch).length) await m.getRepository(UserEntity).update(id, { ...patch, version: u.version + 1 });
-      if (dto.groupIds) await this.setGroups(m, id, dto.groupIds);
+      if (dto.groupIds) await this.setGroups(m, companyOf(actor), id, dto.groupIds);
       // A deactivated user or a role change ends existing sessions.
       if (dto.status === 'inactive' || patch.roleId) await m.getRepository(RefreshTokenEntity).update({ userId: id, revokedAt: IsNull() }, { revokedAt: new Date() });
-      await this.audit.log(actor, { category: 'admin', action: 'User updated', detail: `${u.firstName} ${u.lastName}: ${[...Object.keys(patch), ...(dto.groupIds ? ['groups'] : [])].join(', ')}`, entityId: id }, m);
+      await this.audit.log(actor, { category: 'admin', action: 'User updated', detail: `User ${id} changed: ${[...Object.keys(patch), ...(dto.groupIds ? ['groups'] : [])].join(', ')}.`, entityId: id }, m);
     });
-    return this.get(id);
+    return this.get(actor, id);
   }
 
   /** Creates a set-password link. Not emailed: no gateway exists yet, so the reply says delivered=false. */
   async sendInvitation(actor: AuthUser, id: string): Promise<InvitationResult> {
-    const u = await this.ds.getRepository(UserEntity).findOne({ where: { id } });
+    const u = await this.ds.getRepository(UserEntity).findOne({ where: { id, companyId: owner(actor) }, relations: { role: true } });
     if (!u) throw notFound('User');
+    // Same rule as update: a set-password link takes over the account.
+    if (u.role.isSuperAdmin && !actor.isSuperAdmin) throw forbidden('Only a Super Admin can invite a Super Admin.');
     const { link, expiresAt } = await issueInvitation(this.ds.getRepository(PasswordResetTokenEntity), id, this.config.get('APP_URL', { infer: true }));
     if (this.config.get('NODE_ENV', { infer: true }) !== 'production') this.logger.log(`Invitation link for ${id}: ${link}`);
-    await this.audit.log(actor, { category: 'admin', action: 'Invitation link created', detail: `${u.firstName} ${u.lastName}`, entityId: id });
+    await this.audit.log(actor, { category: 'admin', action: 'Invitation link created', detail: `Set-password link created for user ${id}.`, entityId: id });
     return { delivered: false, expiresAt: expiresAt.toISOString() };
   }
 
   /* ---------------------------- groups ---------------------------- */
 
-  async listGroups(): Promise<UserGroup[]> {
-    const rows = await this.ds.getRepository(UserGroupEntity).find({ order: { name: 'ASC' } });
+  async listGroups(actor: AuthUser): Promise<UserGroup[]> {
+    const rows = await this.ds.getRepository(UserGroupEntity).find({ where: { companyId: owner(actor) }, order: { name: 'ASC' } });
     return rows.map((g) => ({ id: g.id, name: g.name, permissions: g.permissions }));
   }
 
   async upsertGroup(actor: AuthUser, id: string | null, dto: GroupDto): Promise<UserGroup> {
     const gid = id ?? newId('gr');
     const repo = this.ds.getRepository(UserGroupEntity);
-    const existing = id ? await repo.findOne({ where: { id } }) : null;
+    const existing = id ? await repo.findOne({ where: { id, companyId: owner(actor) } }) : null;
     if (id && !existing) throw notFound('Group');
-    await repo.save({ id: gid, name: dto.name, permissions: dto.permissions ?? existing?.permissions ?? [] });
+    await repo.save({ id: gid, companyId: existing?.companyId ?? companyOf(actor), name: dto.name, permissions: dto.permissions ?? existing?.permissions ?? [] });
     await this.audit.log(actor, { category: 'admin', action: existing ? 'Group updated' : 'Group added', detail: dto.name, entityId: gid });
     const g = await repo.findOneByOrFail({ id: gid });
     return { id: g.id, name: g.name, permissions: g.permissions };
@@ -178,7 +195,7 @@ export class UsersService {
 
   async setGroupPermission(actor: AuthUser, id: string, perm: GroupPermissionDto): Promise<UserGroup> {
     const repo = this.ds.getRepository(UserGroupEntity);
-    const g = await repo.findOne({ where: { id } });
+    const g = await repo.findOne({ where: { id, companyId: owner(actor) } });
     if (!g) throw notFound('Group');
     const perms = g.permissions.filter((p) => p.category !== perm.category);
     perms.push({ category: perm.category, type: perm.type, options: perm.options });
@@ -188,7 +205,7 @@ export class UsersService {
   }
 
   async deleteGroup(actor: AuthUser, id: string): Promise<void> {
-    const g = await this.ds.getRepository(UserGroupEntity).findOne({ where: { id } });
+    const g = await this.ds.getRepository(UserGroupEntity).findOne({ where: { id, companyId: owner(actor) } });
     if (!g) throw notFound('Group');
     await this.ds.getRepository(UserGroupEntity).delete(id);
     await this.audit.log(actor, { category: 'admin', action: 'Group deleted', detail: g.name, entityId: id });
@@ -196,21 +213,22 @@ export class UsersService {
 
   /* ------------------------- role matrix ------------------------- */
 
-  async roleMatrix(): Promise<RoleMatrix> {
-    const rows = await this.ds.getRepository(RoleMatrixEntity).find();
+  async roleMatrix(actor: AuthUser): Promise<RoleMatrix> {
+    const rows = await this.ds.getRepository(RoleMatrixEntity).find({ where: { companyId: owner(actor) } });
     return Object.fromEntries(rows.map((r) => [r.roleName, r.modules]));
   }
 
   async setRoleMatrix(actor: AuthUser, roleName: string, modules: ModulePermission[]): Promise<RoleMatrix> {
-    await this.ds.getRepository(RoleMatrixEntity).save({ roleName, modules });
+    await this.ds.getRepository(RoleMatrixEntity).save({ companyId: companyOf(actor), roleName, modules });
     await this.audit.log(actor, { category: 'admin', action: 'Role permissions saved', detail: roleName });
-    return this.roleMatrix();
+    return this.roleMatrix(actor);
   }
 
   /* --------------------------- helpers --------------------------- */
 
   private async resolveRole(m: EntityManager, actor: AuthUser, key: string): Promise<RoleEntity> {
-    const role = await m.getRepository(RoleEntity).findOne({ where: { key } });
+    // Only the actor's own company's roles can be given. A Super Admin works on platform routes instead.
+    const role = await m.getRepository(RoleEntity).findOne({ where: { key, companyId: companyOf(actor) } });
     if (!role) throw badRequest('VALIDATION_FAILED', `Role "${key}" does not exist.`);
     if (role.isSuperAdmin && !actor.isSuperAdmin) throw forbidden('Only a Super Admin can grant the Super Admin role.');
     return role;
@@ -229,9 +247,9 @@ export class UsersService {
     if (n === 0) throw conflict('ROLE_PROTECTED', 'At least one active Super Admin must remain.');
   }
 
-  private async setGroups(m: EntityManager, userId: string, groupIds: string[]): Promise<void> {
+  private async setGroups(m: EntityManager, companyId: string, userId: string, groupIds: string[]): Promise<void> {
     const unique = [...new Set(groupIds)];
-    if (unique.length && (await m.getRepository(UserGroupEntity).count({ where: { id: In(unique) } })) !== unique.length) throw badRequest('VALIDATION_FAILED', 'One or more groups do not exist.');
+    if (unique.length && (await m.getRepository(UserGroupEntity).count({ where: { id: In(unique), companyId } })) !== unique.length) throw badRequest('VALIDATION_FAILED', 'One or more groups do not exist.');
     await m.getRepository(UserGroupMemberEntity).delete({ userId });
     if (unique.length) await m.getRepository(UserGroupMemberEntity).insert(unique.map((groupId) => ({ groupId, userId })));
   }

@@ -1,7 +1,7 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Put } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { AuthUser } from '../../common/auth-user';
-import { CurrentUser, RequirePermissions, ResponseMessage } from '../../common/decorators';
+import { CurrentUser, PlatformAdmin, RequirePermissions, ResponseMessage } from '../../common/decorators';
 import { CreatePermissionDto, CreateRoleDto, SetRolePermissionsDto, UpdatePermissionDto, UpdateRoleDto } from './rbac.dto';
 import { RbacService } from './rbac.service';
 
@@ -12,35 +12,35 @@ export class RbacController {
   constructor(private readonly rbac: RbacService) {}
 
   @Get('roles')
-  @ApiOperation({ summary: 'All roles with their permissions, scope and user count. Any signed-in user can read (the role switcher needs it).' })
-  listRoles() {
-    return this.rbac.listRoles();
+  @ApiOperation({ summary: 'Roles of the caller’s company (role templates for a Super Admin), with permissions, scope and user count. Any signed-in user can read.' })
+  listRoles(@CurrentUser() user: AuthUser) {
+    return this.rbac.listRoles(user.companyId);
   }
 
   @Get('roles/:key')
-  getRole(@Param('key') key: string) {
-    return this.rbac.getRole(key);
+  getRole(@CurrentUser() user: AuthUser, @Param('key') key: string) {
+    return this.rbac.getRole(user.companyId, key);
   }
 
   @Post('roles')
   @RequirePermissions('role:manage')
   @ResponseMessage('Role created.')
   createRole(@CurrentUser() user: AuthUser, @Body() dto: CreateRoleDto) {
-    return this.rbac.createRole(user, dto);
+    return this.rbac.createRole(user, user.companyId, dto);
   }
 
   @Patch('roles/:key')
   @RequirePermissions('role:manage')
   @ResponseMessage('Role updated.')
   updateRole(@CurrentUser() user: AuthUser, @Param('key') key: string, @Body() dto: UpdateRoleDto) {
-    return this.rbac.updateRole(user, key, dto);
+    return this.rbac.updateRole(user, user.companyId, key, dto);
   }
 
   @Put('roles/:key/permissions')
   @RequirePermissions('role:manage')
   @ApiOperation({ summary: 'Replace the full permission set of a role.' })
   setPermissions(@CurrentUser() user: AuthUser, @Param('key') key: string, @Body() dto: SetRolePermissionsDto) {
-    return this.rbac.setRolePermissions(user, key, dto.permissions);
+    return this.rbac.setRolePermissions(user, user.companyId, key, dto.permissions);
   }
 
   @Delete('roles/:key')
@@ -48,7 +48,7 @@ export class RbacController {
   @HttpCode(200)
   @ResponseMessage('Role deleted.')
   async deleteRole(@CurrentUser() user: AuthUser, @Param('key') key: string) {
-    await this.rbac.deleteRole(user, key);
+    await this.rbac.deleteRole(user, user.companyId, key);
     return null;
   }
 
@@ -59,6 +59,7 @@ export class RbacController {
   }
 
   @Post('permissions')
+  @PlatformAdmin()
   @RequirePermissions('role:manage')
   @ApiOperation({ summary: 'Create a custom permission key, optionally granting it to roles.' })
   @ResponseMessage('Permission created.')
@@ -67,17 +68,64 @@ export class RbacController {
   }
 
   @Patch('permissions/:key')
+  @PlatformAdmin()
   @RequirePermissions('role:manage')
   updatePermission(@CurrentUser() user: AuthUser, @Param('key') key: string, @Body() dto: UpdatePermissionDto) {
     return this.rbac.updatePermission(user, key, dto);
   }
 
   @Delete('permissions/:key')
+  @PlatformAdmin()
   @RequirePermissions('role:manage')
   @HttpCode(200)
   @ResponseMessage('Permission deleted.')
   async deletePermission(@CurrentUser() user: AuthUser, @Param('key') key: string) {
     await this.rbac.deletePermission(user, key);
+    return null;
+  }
+}
+
+/** A chosen company's roles, for a Super Admin. The same rules as /roles; everyone else gets 404 (SA10). */
+@ApiTags('Super admin')
+@ApiBearerAuth()
+@PlatformAdmin()
+@Controller('admin/companies/:companyId/roles')
+export class CompanyRolesController {
+  constructor(private readonly rbac: RbacService) {}
+
+  @Get()
+  async list(@Param('companyId') companyId: string) {
+    return this.rbac.listRoles(await this.rbac.companySet(companyId));
+  }
+
+  @Get(':key')
+  async get(@Param('companyId') companyId: string, @Param('key') key: string) {
+    return this.rbac.getRole(await this.rbac.companySet(companyId), key);
+  }
+
+  @Post()
+  @ResponseMessage('Role created.')
+  async create(@CurrentUser() user: AuthUser, @Param('companyId') companyId: string, @Body() dto: CreateRoleDto) {
+    return this.rbac.createRole(user, await this.rbac.companySet(companyId), dto);
+  }
+
+  @Patch(':key')
+  @ResponseMessage('Role updated.')
+  async update(@CurrentUser() user: AuthUser, @Param('companyId') companyId: string, @Param('key') key: string, @Body() dto: UpdateRoleDto) {
+    return this.rbac.updateRole(user, await this.rbac.companySet(companyId), key, dto);
+  }
+
+  @Put(':key/permissions')
+  @ApiOperation({ summary: 'Replace the full permission set of one of the company’s roles.' })
+  async setPermissions(@CurrentUser() user: AuthUser, @Param('companyId') companyId: string, @Param('key') key: string, @Body() dto: SetRolePermissionsDto) {
+    return this.rbac.setRolePermissions(user, await this.rbac.companySet(companyId), key, dto.permissions);
+  }
+
+  @Delete(':key')
+  @HttpCode(200)
+  @ResponseMessage('Role deleted.')
+  async remove(@CurrentUser() user: AuthUser, @Param('companyId') companyId: string, @Param('key') key: string) {
+    await this.rbac.deleteRole(user, await this.rbac.companySet(companyId), key);
     return null;
   }
 }

@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, In, Not } from 'typeorm';
 import type { IntakeItem } from '../../../contracts/domain';
-import type { AuthUser } from '../../../common/auth-user';
+import { companyOf, type AuthUser } from '../../../common/auth-user';
 import { badRequest, conflict, notFound } from '../../../common/errors';
 import { Paged } from '../../../common/interceptors/response.interceptor';
 import { newId } from '../../../common/utils/ids';
@@ -173,6 +173,7 @@ export class IntakeService {
       const booked = !!dto.booking;
       await m.getRepository(OrderEntity).insert({
         id,
+        companyId: companyOf(user),
         source: it.channel,
         status: booked ? 'scheduled' : 'needs_information',
         practiceId: dto.practiceId,

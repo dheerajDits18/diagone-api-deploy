@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, In, type EntityManager } from 'typeorm';
-import { hasPermission, type AuthUser } from '../../../common/auth-user';
+import { companyOf, hasPermission, type AuthUser } from '../../../common/auth-user';
 import { badRequest, conflict, forbidden, notFound } from '../../../common/errors';
 import { Paged } from '../../../common/interceptors/response.interceptor';
 import { addBusinessDays, todayISO } from '../../../common/utils/dates';
@@ -22,6 +22,7 @@ import {
   OrderTestEntity,
   PanelEntryEntity,
   PatientEntity,
+  PracticeEntity,
   PracticeLocationEntity,
   ReferringProviderEntity,
   TestTypeEntity,
@@ -34,6 +35,10 @@ import { AvailabilityService } from './availability.service';
 import { OrderStore } from './order-store.service';
 
 const EDITABLE_BY_PRACTICE = new Set(['draft', 'received', 'needs_information']);
+/** Insurance and the patient call are recorded only before the booking is confirmed. */
+const INSURANCE_OPEN = new Set(['received', 'needs_information', 'new', 'insurance_verified']);
+/** Only these can be submitted. A second submit must never undo a booking (B5, B6). */
+const SUBMITTABLE = new Set(['draft', 'received', 'needs_information']);
 
 @Injectable()
 export class OrdersService {
@@ -82,10 +87,11 @@ export class OrdersService {
   async create(user: AuthUser, dto: CreateOrderDto): Promise<OrderDto> {
     const id = await this.ds.transaction(async (m) => {
       const practiceId = this.resolvePracticeId(user, dto.practiceId);
-      await this.validateRefs(m, practiceId, dto);
+      await this.validateRefs(m, companyOf(user), practiceId, dto);
       const orderId = await this.counters.nextOrderId(m);
       await m.getRepository(OrderEntity).insert({
         id: orderId,
+        companyId: companyOf(user),
         source: 'portal',
         status: 'draft',
         practiceId,
@@ -122,7 +128,7 @@ export class OrdersService {
       }
       if (!isOps && !hasPermission(user, 'order:create')) throw forbidden();
       if (dto.practiceId && dto.practiceId !== order.practiceId) throw badRequest('VALIDATION_FAILED', 'An order cannot move to another practice.');
-      await this.validateRefs(m, order.practiceId, dto);
+      await this.validateRefs(m, order.companyId, order.practiceId, dto);
 
       const patch: Partial<OrderEntity> = {};
       const fields = ['practiceLocationId', 'referringProviderId', 'patientId', 'diagoneLocationId', 'diagnosisCodes', 'clinicalNote', 'technicianNote', 'insurancePaymentType', 'missingInfo'] as const;
@@ -150,8 +156,12 @@ export class OrdersService {
   async submit(user: AuthUser, id: string): Promise<OrderDto> {
     await this.ds.transaction(async (m) => {
       const order = await this.store.load(m, user, id, { lock: true });
+      if (!SUBMITTABLE.has(order.status)) {
+        throw conflict('ORDER_INVALID_STATE', 'This order was already submitted.', { from: order.status });
+      }
       assertTransition(order.status, 'new');
       if (!order.tests.length) throw badRequest('VALIDATION_FAILED', 'Add at least one test before submitting.');
+      if (!order.diagnosisCodes?.length) throw badRequest('VALIDATION_FAILED', 'Add at least one diagnosis code before submitting.');
       const appt = order.appointment;
       if (!appt) throw badRequest('VALIDATION_FAILED', 'Pick a date and time window before submitting.');
       const earliest = addBusinessDays(todayISO(), HOLD_RULES.portalMinLeadBusinessDays);
@@ -255,10 +265,26 @@ export class OrdersService {
     return { fileName: doc.fileName, data: await this.storage.get(doc.storageKey), meta: documentDto(doc) };
   }
 
+  /** Result PDFs open for anyone who may see the order (A2). A missing file is "not found", never a server error. */
+  async downloadResultFile(user: AuthUser, id: string, orderTestId: string, fileId: string): Promise<{ fileName: string; data: Buffer }> {
+    const order = await this.store.load(this.ds.manager, user, id);
+    const file = order.tests.find((t) => t.id === orderTestId)?.resultFiles.find((f) => f.id === fileId);
+    if (!file?.storageKey) throw notFound('File');
+    let data: Buffer;
+    try {
+      data = await this.storage.get(file.storageKey);
+    } catch {
+      throw notFound('File');
+    }
+    await this.audit.log(user, { category: 'phi_access', action: 'Result file downloaded', detail: file.id, entityId: order.id, sensitive: true });
+    return { fileName: file.fileName, data };
+  }
+
   /** Per-test insurance result (LLD 4.4.6). The order becomes insurance_verified when every test is covered or self-pay. */
   async setTestInsurance(user: AuthUser, id: string, orderTestId: string, dto: TestInsuranceDto): Promise<OrderDto> {
     await this.ds.transaction(async (m) => {
       const order = await this.store.load(m, user, id, { lock: true });
+      this.assertInsuranceOpen(order);
       const t = order.tests.find((x) => x.id === orderTestId);
       if (!t) throw notFound('Order test');
       const tests = await this.store.testCodes(m);
@@ -281,14 +307,20 @@ export class OrdersService {
   async setInsuranceDetails(user: AuthUser, id: string, dto: InsuranceDetailsDto): Promise<OrderDto> {
     await this.ds.transaction(async (m) => {
       const order = await this.store.load(m, user, id, { lock: true });
+      this.assertInsuranceOpen(order);
+      const denied = dto.deniedTestIds ?? [];
+      const known = new Set(order.tests.map((t) => t.id));
+      if ([...dto.verifiedTestIds, ...denied].some((tid) => !known.has(tid))) throw badRequest('VALIDATION_FAILED', 'A test in the list is not on this order.');
+      if (denied.some((tid) => dto.verifiedTestIds.includes(tid))) throw badRequest('VALIDATION_FAILED', 'A test cannot be both verified and denied.');
       const share = order.tests.length ? Math.round(dto.amountOwed / order.tests.length) : 0;
       for (const t of order.tests) {
         const verified = dto.verifiedTestIds.includes(t.id);
-        t.insuranceResult = verified ? (dto.paymentType === 'self_pay' ? 'self_pay' : 'covered') : 'checking';
+        const isDenied = denied.includes(t.id);
+        t.insuranceResult = isDenied ? 'denied' : verified ? (dto.paymentType === 'self_pay' ? 'self_pay' : 'covered') : 'checking';
         await m.getRepository(OrderTestEntity).update(t.id, {
           insuranceResult: t.insuranceResult,
-          amountOwed: share,
-          ...(verified ? { verifiedBy: user.name, verifiedAt: new Date() } : {}),
+          amountOwed: isDenied ? 0 : share,
+          ...(verified || isDenied ? { verifiedBy: user.name, verifiedAt: new Date() } : {}),
         });
       }
       await this.store.touch(m, order, { insuranceProvider: dto.provider, insurancePaymentType: dto.paymentType, testCode: dto.testCode });
@@ -310,6 +342,7 @@ export class OrdersService {
   async switchToSelfPay(user: AuthUser, id: string): Promise<OrderDto> {
     await this.ds.transaction(async (m) => {
       const order = await this.store.load(m, user, id, { lock: true });
+      this.assertInsuranceOpen(order);
       const panel = await m.getRepository(PanelEntryEntity).find({ where: { practiceId: order.practiceId } });
       for (const t of order.tests) {
         if (t.insuranceResult === 'checking' || t.insuranceResult === 'denied') {
@@ -328,10 +361,19 @@ export class OrdersService {
   async setCallConfirmed(user: AuthUser, id: string, value: boolean): Promise<OrderDto> {
     await this.ds.transaction(async (m) => {
       const order = await this.store.load(m, user, id, { lock: true });
+      if (!['new', 'insurance_verified'].includes(order.status)) {
+        throw conflict('ORDER_INVALID_STATE', 'The patient call is recorded before the booking is confirmed.', { from: order.status });
+      }
       await this.store.touch(m, order, { patientCallConfirmed: value });
       if (value) await this.audit.log(user, { category: 'booking', action: 'Patient called', detail: 'Patient confirmed the appointment by phone.', entityId: order.id }, m);
     });
     return toOrderDto(await this.store.load(this.ds.manager, user, id));
+  }
+
+  private assertInsuranceOpen(order: OrderEntity): void {
+    if (!INSURANCE_OPEN.has(order.status)) {
+      throw conflict('ORDER_INVALID_STATE', 'Insurance can only be recorded before the booking is confirmed.', { from: order.status });
+    }
   }
 
   private async reconcileInsuranceStatus(m: EntityManager, user: AuthUser, order: OrderEntity, fromDetails = false): Promise<void> {
@@ -358,8 +400,12 @@ export class OrdersService {
     return requested;
   }
 
-  /** Every referenced record must exist and belong to the order's practice. */
-  private async validateRefs(m: EntityManager, practiceId: string, dto: OrderFieldsDto): Promise<void> {
+  /**
+   * Every referenced record must exist, belong to the order's company and, for practice records,
+   * to the order's practice. Another company's records answer like missing ones.
+   */
+  private async validateRefs(m: EntityManager, companyId: string, practiceId: string, dto: OrderFieldsDto): Promise<void> {
+    if (!(await m.getRepository(PracticeEntity).exists({ where: { id: practiceId, companyId } }))) throw notFound('Practice');
     const checks: Promise<void>[] = [];
     const must = async (p: Promise<boolean>, msg: string) => {
       if (!(await p)) throw badRequest('VALIDATION_FAILED', msg);
@@ -367,7 +413,7 @@ export class OrdersService {
     if (dto.practiceLocationId) checks.push(must(m.getRepository(PracticeLocationEntity).exists({ where: { id: dto.practiceLocationId, practiceId } }), 'Practice location not found for this practice.'));
     if (dto.referringProviderId) checks.push(must(m.getRepository(ReferringProviderEntity).exists({ where: { id: dto.referringProviderId, practiceId } }), 'Referring provider not found for this practice.'));
     if (dto.patientId) checks.push(must(m.getRepository(PatientEntity).exists({ where: { id: dto.patientId, practiceId } }), 'Patient not found for this practice.'));
-    if (dto.diagoneLocationId) checks.push(must(m.getRepository(DiagoneLocationEntity).exists({ where: { id: dto.diagoneLocationId, isActive: true } }), 'Diagone location not found.'));
+    if (dto.diagoneLocationId) checks.push(must(m.getRepository(DiagoneLocationEntity).exists({ where: { id: dto.diagoneLocationId, companyId, isActive: true } }), 'Diagone location not found.'));
     if (dto.testIds?.length) {
       const unique = [...new Set(dto.testIds)];
       checks.push(must(m.getRepository(TestTypeEntity).count({ where: { id: In(unique), isActive: true } }).then((n) => n === unique.length), 'One or more tests are unknown or inactive.'));

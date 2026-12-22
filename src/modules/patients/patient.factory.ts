@@ -16,6 +16,7 @@ export async function createPatientRow(m: EntityManager, counters: CounterServic
   const seq = await counters.next(m, `mrn:${practiceId}`, 100600);
   const row = m.getRepository(PatientEntity).create({
     id: newId('p'),
+    companyId: practice.companyId,
     practiceId,
     mrn: `${prefix}-${seq}`,
     firstName: dto.firstName,

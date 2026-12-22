@@ -21,6 +21,7 @@ import { PracticeEntity } from './practice.entity';
 export class OrderEntity {
   /** Human order number, e.g. DG-24117. */
   @PrimaryColumn({ type: 'varchar', length: 20 }) id!: string;
+  @Index('IDX_patient_order_company') @Column({ type: 'varchar', length: 40 }) companyId!: string;
   @Column({ type: 'varchar', length: 10 }) source!: OrderSource;
   @Index() @Column({ type: 'varchar', length: 24, default: 'draft' }) status!: OrderStatus;
   @Column({ type: 'varchar', length: 40 }) practiceId!: string;

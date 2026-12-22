@@ -1,15 +1,23 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import type { AuthUser } from '../../../common/auth-user';
 import { badRequest, conflict, notFound } from '../../../common/errors';
 import { newId } from '../../../common/utils/ids';
 import { AuditService } from '../../../core/audit.service';
+import type { Env } from '../../../config/env';
 import { NotifyService } from '../../../core/notify.service';
+import { SettingsService } from '../../../core/settings.service';
+import { StorageService } from '../../../core/storage.service';
+import { TIME_WINDOWS } from '../../../common/utils/scheduling';
 import {
+  DiagoneLocationEntity,
   DocumentEntity,
   OrderEntity,
+  PatientEntity,
   PracticeEntity,
+  ReferringProviderEntity,
   ReportDeliveryEntity,
   ReportEntity,
   type DiagnosisForm,
@@ -19,6 +27,7 @@ import { toOrderDto, type OrderDto } from '../order.mapper';
 import { assertTransition } from '../order-state';
 import { DeliveryGateway } from './delivery.gateway';
 import { OrderStore } from './order-store.service';
+import { buildReportPdf } from './report-pdf';
 import { EMPTY_DIAGNOSIS } from './testing.service';
 
 function pickForm(dto: DiagnosisFormDto, base: DiagnosisForm): DiagnosisForm {
@@ -26,6 +35,18 @@ function pickForm(dto: DiagnosisFormDto, base: DiagnosisForm): DiagnosisForm {
   for (const k of Object.keys(EMPTY_DIAGNOSIS) as (keyof DiagnosisForm)[]) {
     if (dto[k] !== undefined) (out as Record<string, unknown>)[k] = dto[k];
   }
+  return out;
+}
+
+/** P1: the fields a report cannot be signed without (the same ones the screen requires). */
+export function missingRequired(f: DiagnosisForm): string[] {
+  const out: string[] = [];
+  if (!f.medicalHistory?.trim()) out.push('medicalHistory');
+  if (!f.cstResult) out.push('cstResult');
+  if (!f.recommendation?.trim()) out.push('recommendation');
+  if (f.ctsibInterpretation && !f.ctsibResult) out.push('ctsibResult');
+  if (f.tympInterpretation && !f.tympResult) out.push('tympResult');
+  if (f.abrInterpretation && !f.abrResult) out.push('abrResult');
   return out;
 }
 
@@ -40,6 +61,9 @@ export class ReportService {
     private readonly audit: AuditService,
     private readonly notify: NotifyService,
     private readonly gateway: DeliveryGateway,
+    private readonly storage: StorageService,
+    private readonly settings: SettingsService,
+    private readonly config: ConfigService<Env, true>,
   ) {}
 
   async saveDraft(user: AuthUser, id: string, dto: DiagnosisFormDto): Promise<OrderDto> {
@@ -66,22 +90,63 @@ export class ReportService {
       assertTransition(o.status, 'result_finalized');
       const practice = await m.getRepository(PracticeEntity).findOneByOrFail({ id: o.practiceId });
       const form = pickForm(dto, o.report.form);
-      const sig = await this.store.addSignature(m, user, o.id, 'final_report', { ...dto.signature, signerRole: 'doctor', device: dto.signature.device ?? 'Web portal' }, { form, version: o.report.reportVersion }, { locked: true });
+      const missing = missingRequired(form);
+      if (missing.length) throw badRequest('VALIDATION_FAILED', 'Complete the required fields before finalizing.', { fields: missing });
+      // P4: the doctor's name comes from the signed-in account, never from the request.
+      const sig = await this.store.addSignature(m, user, o.id, 'final_report', { ...dto.signature, signerName: user.name, signerRole: 'doctor', device: dto.signature.device ?? 'Web portal' }, { form, version: o.report.reportVersion }, { locked: true });
       const now = new Date();
-      await m.getRepository(ReportEntity).update(o.report.id, { form, attested: true, savedAt: now, finalizedAt: now, finalizedBy: user.name, signatureId: sig.id, version: o.report.version + 1 });
-      await m.getRepository(ReportDeliveryEntity).insert([
-        { id: newId('dlv'), reportId: o.report.id, channel: 'email', destination: practice.reportEmail, status: 'queued', attemptNo: 1, attemptedAt: now, error: null },
-        { id: newId('dlv'), reportId: o.report.id, channel: 'fax', destination: practice.fax, status: 'queued', attemptNo: 1, attemptedAt: now, error: null },
+
+      // B3: the PDF is made from the saved data and stored first. If that fails, the transaction rolls
+      // back, so a report is never signed without its PDF.
+      const [patient, location, provider, codes, operatorName] = await Promise.all([
+        m.getRepository(PatientEntity).findOneByOrFail({ id: o.patientId }),
+        m.getRepository(DiagoneLocationEntity).findOneByOrFail({ id: o.diagoneLocationId }),
+        m.getRepository(ReferringProviderEntity).findOneBy({ id: o.referringProviderId }),
+        this.store.testCodes(m),
+        this.settings.get<string>('operatorName'),
       ]);
+      const window = TIME_WINDOWS.find((w) => w.id === o.appointment?.windowId);
+      const pdf = await buildReportPdf({
+        operatorName: operatorName ?? 'Diagone',
+        orderId: o.id,
+        reportVersion: o.report.reportVersion,
+        practice: { name: practice.name, phone: practice.phone, fax: practice.fax },
+        patient: { name: `${patient.firstName} ${patient.lastName}`, dob: patient.dob, mrn: patient.mrn },
+        visit: { date: o.appointment?.date ?? '', time: window ? `${window.start}-${window.end}` : '', locationName: location.name },
+        provider: provider?.name ?? '',
+        tests: o.tests.map((t) => ({
+          code: codes.get(t.testId)?.code ?? t.testId,
+          name: codes.get(t.testId)?.name ?? '',
+          cpt: codes.get(t.testId)?.cpt ?? '',
+          status: t.status,
+          notes: t.notes,
+          declineReason: t.declineReason,
+          declineExplanation: t.declineExplanation,
+          files: t.resultFiles.map((f) => f.fileName),
+        })),
+        form,
+        signer: { name: sig.signerName, signedAt: sig.signedAt, image: sig.image, device: sig.device, contentHash: sig.contentHash },
+      });
+      const fileName = `Final_report_${o.id}_v${o.report.reportVersion}.pdf`;
+      const stored = await this.storage.put(`orders/${o.id}/report`, fileName, pdf);
+
+      await m.getRepository(ReportEntity).update(o.report.id, { form, attested: true, savedAt: now, finalizedAt: now, finalizedBy: user.name, signatureId: sig.id, version: o.report.version + 1 });
+      // B10: nothing is sent unless delivery is switched on. Without it no delivery rows exist and the order stays result_finalized.
+      if (this.config.get('REPORT_DELIVERY_ENABLED', { infer: true })) {
+        await m.getRepository(ReportDeliveryEntity).insert([
+          { id: newId('dlv'), reportId: o.report.id, channel: 'email', destination: practice.reportEmail, status: 'queued', attemptNo: 1, attemptedAt: now, error: null },
+          { id: newId('dlv'), reportId: o.report.id, channel: 'fax', destination: practice.fax, status: 'queued', attemptNo: 1, attemptedAt: now, error: null },
+        ]);
+      }
       await m.getRepository(DocumentEntity).insert({
         id: newId('doc'),
         orderId: o.id,
         practiceId: null,
         kind: 'final_report',
-        fileName: `Final_report_${o.id}_v${o.report.reportVersion}.pdf`,
-        sizeKb: 340,
-        storageKey: null,
-        sha256: null,
+        fileName,
+        sizeKb: stored.sizeKb,
+        storageKey: stored.storageKey,
+        sha256: stored.sha256,
         uploadedAt: now,
         uploadedBy: user.name,
         locked: true,
@@ -90,10 +155,11 @@ export class ReportService {
       await this.store.touch(m, o, { status: 'result_finalized' });
       await this.notify.completeTasks(m, o.id, { audience: 'doctor' });
       await this.audit.log(user, { category: 'signature', action: 'Report e-signed', detail: `Attestation recorded as the doctor's signature (${sig.contentHash}).`, entityId: o.id, sensitive: true }, m);
-      await this.audit.log(user, { category: 'report', action: 'Report finalized', detail: `Final report v${o.report.reportVersion} published to the portal.`, entityId: o.id }, m);
+      await this.audit.log(user, { category: 'report', action: 'Report finalized', detail: `Final report v${o.report.reportVersion} saved as a PDF on the portal. Not sent by email or fax.`, entityId: o.id }, m);
+      if (!this.config.get('REPORT_DELIVERY_ENABLED', { infer: true })) await this.notify.notify(m, ['clinic'], 'Final report ready', `${o.id} final report is ready to download from the portal.`, `order-${o.id}`, o.id);
     });
-    // After commit: hand queued deliveries to the gateway (a queue worker in production).
-    await this.dispatch(id);
+    // After commit: hand queued deliveries to the gateway. With delivery off there are none, so nothing is sent.
+    if (this.config.get('REPORT_DELIVERY_ENABLED', { infer: true })) await this.dispatch(id);
     return toOrderDto(await this.store.load(this.ds.manager, user, id));
   }
 

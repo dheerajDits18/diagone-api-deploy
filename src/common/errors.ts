@@ -31,6 +31,7 @@ export type ErrorCode =
   | 'FILE_TOO_LARGE'
   | 'UNSUPPORTED_MEDIA_TYPE'
   | 'RATE_LIMITED'
+  | 'COMPANY_SUSPENDED'
   | 'INTERNAL';
 
 export class AppException extends HttpException {

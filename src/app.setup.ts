@@ -1,6 +1,7 @@
 import { ValidationPipe, type INestApplication } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import helmet from 'helmet';
+import { clientIpMiddleware } from './common/client-ip';
 import { requestIdMiddleware } from './common/request-id.middleware';
 import type { Env } from './config/env';
 
@@ -13,6 +14,8 @@ export function configureApp(app: INestApplication): void {
   app.setGlobalPrefix('api/v1', { exclude: ['health'] });
   app.use(helmet());
   app.use(requestIdMiddleware);
+  // Before the guards, so rate limits and audit see the client IP the frontend server reports.
+  app.use(clientIpMiddleware(config.get('PROXY_SHARED_SECRET', { infer: true })));
   app.enableCors({
     origin: config.get('CORS_ORIGINS', { infer: true }),
     credentials: true,

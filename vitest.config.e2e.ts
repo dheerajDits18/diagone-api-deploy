@@ -13,9 +13,16 @@ export default defineConfig({
       NODE_ENV: 'test',
       RUN_SCHEDULER: 'false',
       DATABASE_URL: process.env.TEST_DATABASE_URL ?? 'postgres://diagone:diagone@localhost:5432/diagone_test',
-      STORAGE_DIR: './storage-test',
+      // Tests keep files in the test database, never in a real bucket from a developer's .env.
+      S3_ENDPOINT: '',
+      S3_REGION: '',
+      S3_BUCKET: '',
+      S3_ACCESS_KEY_ID: '',
+      S3_SECRET_ACCESS_KEY: '',
       // Local test database only; seed refuses SEED_PASSWORD for any other database.
       SEED_PASSWORD: 'e2e-Local-Only-Password-1',
+      // Test-only value: the e2e tests act as the frontend server with it.
+      PROXY_SHARED_SECRET: 'e2e-only-proxy-secret-0123456789abcdef',
     },
   },
   plugins: [swc.vite({ module: { type: 'es6' } })],

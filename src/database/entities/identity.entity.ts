@@ -2,6 +2,25 @@ import { Column, CreateDateColumn, Entity, Index, JoinColumn, ManyToOne, OneToMa
 import type { GroupPermission, ModulePermission, UserRole } from '../../contracts/domain';
 import type { RoleScope } from '../../contracts/rbac';
 
+export type CompanyStatus = 'active' | 'suspended';
+
+/**
+ * An operator: the company that buys Diagone. Every user (except Super Admins), role, practice,
+ * location, technician, provider, patient and order belongs to exactly one company.
+ */
+@Entity('company')
+export class CompanyEntity {
+  @PrimaryColumn({ type: 'varchar', length: 40 }) id!: string;
+  @Column({ type: 'varchar', length: 160 }) name!: string;
+  /** Lower-cased, trimmed name: keeps names unique regardless of case. */
+  @Index('UQ_company_name_key', { unique: true }) @Column({ type: 'varchar', length: 160 }) nameKey!: string;
+  @Column({ type: 'varchar', length: 12, default: 'active' }) status!: CompanyStatus;
+  @Column({ type: 'varchar', length: 40, nullable: true }) createdBy!: string | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+  @VersionColumn() version!: number;
+}
+
 /** Permission catalog. Built-in keys are enforced by the API; a Super Admin can add custom keys. */
 @Entity('permission')
 export class PermissionEntity {
@@ -13,10 +32,18 @@ export class PermissionEntity {
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
+/**
+ * A role belongs to one company. A role with no company is a template (copied into each new
+ * company) or the platform Super Admin role. Keys are unique within a company, and among templates.
+ */
 @Entity('role')
+@Index('UQ_role_company_key', ['companyId', 'key'], { unique: true, where: '"company_id" IS NOT NULL' })
+@Index('UQ_role_template_key', ['key'], { unique: true, where: '"company_id" IS NULL' })
 export class RoleEntity {
   @PrimaryColumn({ type: 'varchar', length: 40 }) id!: string;
-  @Index({ unique: true }) @Column({ type: 'varchar', length: 60 }) key!: string;
+  @Column({ type: 'varchar', length: 40, nullable: true }) companyId!: string | null;
+  @ManyToOne(() => CompanyEntity, { onDelete: 'RESTRICT' }) @JoinColumn({ name: 'company_id' }) company!: CompanyEntity | null;
+  @Column({ type: 'varchar', length: 60 }) key!: string;
   @Column({ type: 'varchar', length: 120 }) label!: string;
   @Column({ type: 'varchar', length: 60 }) shortLabel!: string;
   @Column({ type: 'text', default: '' }) description!: string;
@@ -42,6 +69,9 @@ export class RolePermissionEntity {
 export class UserEntity {
   @PrimaryColumn({ type: 'varchar', length: 40 }) id!: string;
   @Index({ unique: true }) @Column({ type: 'varchar', length: 254 }) email!: string;
+  /** Null only for Super Admins, who belong to the platform. */
+  @Index('IDX_app_user_company') @Column({ type: 'varchar', length: 40, nullable: true }) companyId!: string | null;
+  @ManyToOne(() => CompanyEntity, { onDelete: 'RESTRICT' }) @JoinColumn({ name: 'company_id' }) company!: CompanyEntity | null;
   @Column({ type: 'varchar', length: 200, select: false }) passwordHash!: string;
   @Column({ type: 'varchar', length: 80 }) firstName!: string;
   @Column({ type: 'varchar', length: 80 }) lastName!: string;
@@ -102,6 +132,7 @@ export class PasswordResetTokenEntity {
 @Entity('user_group')
 export class UserGroupEntity {
   @PrimaryColumn({ type: 'varchar', length: 40 }) id!: string;
+  @Index('IDX_user_group_company') @Column({ type: 'varchar', length: 40 }) companyId!: string;
   @Column({ type: 'varchar', length: 120 }) name!: string;
   /** Region / State / Practice / Location include-exclude rules (exclude wins). */
   @Column({ type: 'jsonb', default: () => "'[]'" }) permissions!: GroupPermission[];
@@ -120,6 +151,7 @@ export class UserGroupMemberEntity {
 /** Module CRUD matrix per job role (Users > Roles screen). */
 @Entity('role_matrix')
 export class RoleMatrixEntity {
+  @PrimaryColumn({ type: 'varchar', length: 40 }) companyId!: string;
   @PrimaryColumn({ type: 'varchar', length: 60 }) roleName!: string;
   @Column({ type: 'jsonb' }) modules!: ModulePermission[];
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;

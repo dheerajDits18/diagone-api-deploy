@@ -16,6 +16,10 @@ export const RequireAnyPermission = (...permissions: Permission[]) => (target: o
   SetMetadata(PERMISSIONS_MODE, 'any')(target, key as string, descriptor as PropertyDescriptor);
 };
 
+export const PLATFORM_ADMIN = 'platformAdmin';
+/** Super Admins only. Anyone else gets 404, so the route does not reveal that it exists. */
+export const PlatformAdmin = () => SetMetadata(PLATFORM_ADMIN, true);
+
 export const RESPONSE_MESSAGE = 'responseMessage';
 /** Optional human message placed in the response envelope. */
 export const ResponseMessage = (message: string) => SetMetadata(RESPONSE_MESSAGE, message);

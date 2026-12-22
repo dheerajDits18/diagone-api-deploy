@@ -39,6 +39,7 @@ export class IcdCodeEntity {
 @Index(['practiceId', 'lastName'])
 export class PatientEntity {
   @PrimaryColumn({ type: 'varchar', length: 40 }) id!: string;
+  @Index('IDX_patient_company') @Column({ type: 'varchar', length: 40 }) companyId!: string;
   @Column({ type: 'varchar', length: 40 }) practiceId!: string;
   @Index({ unique: true }) @Column({ type: 'varchar', length: 40 }) mrn!: string;
   @Column({ type: 'varchar', length: 80 }) firstName!: string;

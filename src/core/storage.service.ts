@@ -1,9 +1,12 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { InjectDataSource } from '@nestjs/typeorm';
+import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname, join, normalize } from 'node:path';
+import { DataSource } from 'typeorm';
 import { newId } from '../common/utils/ids';
+import type { Env } from '../config/env';
+import { StoredFileEntity } from '../database/entities';
 
 export interface StoredFile {
   storageKey: string;
@@ -12,32 +15,45 @@ export interface StoredFile {
 }
 
 /**
- * File storage port. This adapter writes to a local directory (STORAGE_DIR).
- * In production bind an S3 (SSE-KMS) adapter with the same interface.
+ * File storage port. With the S3 settings present, files go to the object-store bucket; without them
+ * they are kept in Postgres (table `stored_file`). Either way they survive restarts and redeploys.
+ * Everything goes through this class, and a file is only ever served by the API after its access check:
+ * no bucket address is stored or returned, so the bucket's own visibility setting does not expose files.
  */
 @Injectable()
 export class StorageService {
-  private readonly root: string;
+  private readonly s3?: { client: S3Client; bucket: string };
 
-  constructor(config: ConfigService) {
-    this.root = config.get<string>('STORAGE_DIR') ?? './storage';
+  constructor(
+    @InjectDataSource() private readonly ds: DataSource,
+    config: ConfigService<Env, true>,
+  ) {
+    const cfg = config.get('S3', { infer: true }) as Env['S3'];
+    if (cfg) {
+      this.s3 = {
+        bucket: cfg.bucket,
+        client: new S3Client({ endpoint: cfg.endpoint, region: cfg.region, forcePathStyle: true, requestChecksumCalculation: 'WHEN_REQUIRED', responseChecksumValidation: 'WHEN_REQUIRED', credentials: { accessKeyId: cfg.accessKeyId, secretAccessKey: cfg.secretAccessKey } }),
+      };
+    }
   }
 
   async put(folder: string, fileName: string, data: Buffer): Promise<StoredFile> {
     const safeName = fileName.replace(/[^\w.\-]+/g, '_').slice(-120);
     const storageKey = `${folder}/${newId('f')}_${safeName}`;
-    const path = this.resolve(storageKey);
-    await mkdir(dirname(path), { recursive: true });
-    await writeFile(path, data);
+    if (this.s3) await this.s3.client.send(new PutObjectCommand({ Bucket: this.s3.bucket, Key: storageKey, Body: data, ContentLength: data.length }));
+    else await this.ds.getRepository(StoredFileEntity).insert({ key: storageKey, data, sizeBytes: data.length });
     return { storageKey, sha256: createHash('sha256').update(data).digest('hex'), sizeKb: Math.max(1, Math.round(data.length / 1024)) };
   }
 
+  /** Throws when the key is unknown; callers turn that into "not found". */
   async get(storageKey: string): Promise<Buffer> {
-    return readFile(this.resolve(storageKey));
-  }
-
-  private resolve(key: string): string {
-    const clean = normalize(key).replace(/^(\.\.(\/|\\|$))+/, '');
-    return join(this.root, clean);
+    if (this.s3) {
+      const out = await this.s3.client.send(new GetObjectCommand({ Bucket: this.s3.bucket, Key: storageKey }));
+      if (!out.Body) throw new Error('Stored file not found.');
+      return Buffer.from(await out.Body.transformToByteArray());
+    }
+    const row = await this.ds.getRepository(StoredFileEntity).findOne({ where: { key: storageKey }, select: { key: true, data: true } });
+    if (!row) throw new Error('Stored file not found.');
+    return row.data;
   }
 }

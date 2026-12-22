@@ -6,7 +6,8 @@ const resultsOnly: NotificationPrefs = { cancellations: false, finalResults: tru
 /** Price list shared by most practices; each practice overrides a few lines. */
 function panel(overrides: Partial<Record<string, Partial<PanelEntry>>> = {}): PanelEntry[] {
   const base: Record<string, PanelEntry> = {
-    aht: { testId: "aht", price: 16500, inPanel: true, defaultSelected: true },
+    // Active Head Rotation (92546) is in the panel but not preselected: its CPT code ends on 1 Jan 2027, so demo orders should not carry it by default.
+    aht: { testId: "aht", price: 16500, inPanel: true, defaultSelected: false },
     abr: { testId: "abr", price: 21000, inPanel: true, defaultSelected: true },
     cal: { testId: "cal", price: 28500, inPanel: true, defaultSelected: true },
     cvemp: { testId: "cvemp", price: 14000, inPanel: true, defaultSelected: true },

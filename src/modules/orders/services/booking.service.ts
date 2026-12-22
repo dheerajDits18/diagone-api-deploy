@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { DataSource } from 'typeorm';
+import { DataSource, In } from 'typeorm';
+import { companyKey } from '../../../core/access-policy.service';
 import type { SlotConfig } from '../../../contracts/domain';
 import type { AuthUser } from '../../../common/auth-user';
 import { badRequest, conflict, notFound } from '../../../common/errors';
@@ -53,6 +54,9 @@ export class BookingService {
       if (order.status !== 'insurance_verified') {
         throw conflict('INSURANCE_NOT_VERIFIED', 'Verify insurance (or agree self-pay) for every test before confirming.', { from: order.status });
       }
+      if (!order.patientCallConfirmed) {
+        throw conflict('ORDER_INVALID_STATE', 'Call the patient and record the call before confirming.', { missing: 'patient_call' });
+      }
       assertTransition(order.status, 'scheduled');
       await this.availability.lockWindow(m, order.diagoneLocationId, appt.date, appt.windowId);
       await this.assertTechnicianFree(m, order, technicianId, appt.date, appt.windowId);
@@ -98,27 +102,30 @@ export class BookingService {
   }
 
   /** Technician sessions (assigned appointments) for a location and date range. */
-  async calendar(locationId: string | undefined, from: string, to: string, technicianId?: string) {
+  async calendar(user: AuthUser, locationId: string | undefined, from: string, to: string, technicianId?: string) {
     const qb = this.ds
       .getRepository(AppointmentEntity)
       .createQueryBuilder('a')
       .innerJoin(OrderEntity, 'o', 'o.id = a.orderId')
       .select(['a.id AS id', 'a.order_id AS "orderId"', 'a.date AS date', 'a.window_id AS "windowId"', 'a.technician_id AS "technicianId"', 'a.status AS status', 'o.diagone_location_id AS "locationId"', 'o.patient_id AS "patientId"', 'o.status AS "orderStatus"'])
-      .where('a.date BETWEEN :from AND :to', { from, to })
+      .where('o.company_id = :company', { company: companyKey(user) })
+      .andWhere('a.date BETWEEN :from AND :to', { from, to })
       .andWhere("o.status NOT IN ('draft', 'cancelled')");
     if (locationId) qb.andWhere('o.diagone_location_id = :locationId', { locationId });
     if (technicianId) qb.andWhere('a.technician_id = :technicianId', { technicianId });
     return qb.orderBy('a.date').addOrderBy('a.window_id').getRawMany();
   }
 
-  async listSlotConfigs(locationId?: string): Promise<SlotConfig[]> {
-    const rows = await this.ds.getRepository(SlotConfigEntity).find({ where: locationId ? { locationId } : {}, order: { createdAt: 'DESC' } });
+  async listSlotConfigs(user: AuthUser, locationId?: string): Promise<SlotConfig[]> {
+    const own = (await this.ds.getRepository(DiagoneLocationEntity).find({ where: { companyId: companyKey(user) }, select: { id: true } })).map((l) => l.id);
+    const ids = locationId ? own.filter((id) => id === locationId) : own;
+    const rows = ids.length ? await this.ds.getRepository(SlotConfigEntity).find({ where: { locationId: In(ids) }, order: { createdAt: 'DESC' } }) : [];
     return rows.map((c) => ({ id: c.id, locationId: c.locationId, occurrence: c.occurrence, startDate: c.startDate, endDate: c.endDate, windows: c.windows, createdAt: c.createdAt.toISOString() }));
   }
 
   async addSlotConfig(user: AuthUser, dto: CreateSlotConfigDto): Promise<SlotConfig> {
     if (dto.endDate < dto.startDate) throw badRequest('VALIDATION_FAILED', 'endDate must be on or after startDate.');
-    if (!(await this.ds.getRepository(DiagoneLocationEntity).exists({ where: { id: dto.locationId } }))) throw notFound('Diagone location');
+    if (!(await this.ds.getRepository(DiagoneLocationEntity).exists({ where: { id: dto.locationId, companyId: companyKey(user) } }))) throw notFound('Diagone location');
     const row = { id: newId('sc'), ...dto, createdAt: new Date() };
     await this.ds.transaction(async (m) => {
       await m.getRepository(SlotConfigEntity).insert(row);

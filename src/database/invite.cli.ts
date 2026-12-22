@@ -3,7 +3,8 @@
  *
  *   npm run invite -- person@example.com
  *
- * The link is a credential. It is appended to invites.local.txt (git-ignored), never printed,
+ * The link is a credential. It is appended to invites.local.txt (git-ignored) in the repo's root
+ * folder, wherever the command is run from. It is never printed,
  * so hand it to the person yourself and delete the line once used. Uses DATABASE_URL and
  * APP_URL from the environment: check both before running against a hosted database.
  */
@@ -14,7 +15,8 @@ import { issueInvitation } from '../modules/auth/invitation';
 import dataSource from './data-source';
 import { PasswordResetTokenEntity, UserEntity } from './entities';
 
-const OUT = resolve(process.cwd(), 'invites.local.txt');
+/** Next to package.json (from src/database or dist/database), so the .gitignore entry always covers it. */
+const OUT = resolve(__dirname, '..', '..', 'invites.local.txt');
 
 async function main(): Promise<void> {
   const email = process.argv[2]?.trim();
@@ -26,7 +28,7 @@ async function main(): Promise<void> {
   if (user.status !== 'active') throw new Error(`Account ${user.id} is not active.`);
   const { link, expiresAt } = await issueInvitation(dataSource.getRepository(PasswordResetTokenEntity), user.id, appUrl);
   appendFileSync(OUT, `${user.email}\t${expiresAt.toISOString()}\t${link}\n`, { mode: 0o600 });
-  console.log(`Invitation for user ${user.id} created, expires ${expiresAt.toISOString()}, app ${new URL(appUrl).origin}. Link saved to invites.local.txt.`);
+  console.log(`Invitation for user ${user.id} created, expires ${expiresAt.toISOString()}, app ${new URL(appUrl).origin}. Link saved to ${OUT}.`);
 }
 
 main()

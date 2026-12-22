@@ -1,5 +1,4 @@
 import { Module } from '@nestjs/common';
-import { IntakeController } from './controllers/intake.controller';
 import { OrdersController } from './controllers/orders.controller';
 import { ReportsController } from './controllers/reports.controller';
 import { SchedulingController } from './controllers/scheduling.controller';
@@ -16,7 +15,8 @@ import { TestingService } from './services/testing.service';
 
 /** Order lifecycle: portal orders, holds and booking, intake, testing, diagnosis and delivery. */
 @Module({
-  controllers: [OrdersController, SchedulingController, TestingController, ReportsController, IntakeController],
+  // IntakeController is closed until intake is kept apart by company (D4); see app.module.ts.
+  controllers: [OrdersController, SchedulingController, TestingController, ReportsController],
   providers: [OrderStore, OrdersService, AvailabilityService, BookingService, TestingService, ReportService, IntakeService, DeliveryGateway, HoldSweeper],
   exports: [OrdersService, AvailabilityService, ReportService, HoldSweeper],
 })
