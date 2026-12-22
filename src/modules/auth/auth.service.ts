@@ -21,6 +21,7 @@ import {
 } from '../../database/entities';
 import { toRoleDefinition, type Persona } from '../rbac/role-mapper';
 import type { AccessTokenPayload } from './jwt.strategy';
+import { lockUser } from './user-lock';
 
 const MAX_FAILED_LOGINS = 5;
 const LOCK_MINUTES = 15;
@@ -154,8 +155,35 @@ export class AuthService implements OnModuleInit {
     }
     if (user.status !== 'active') throw genericLoginError();
 
-    await this.users.update(user.id, { failedLoginCount: 0, lockedUntil: null, lastLoginAt: new Date() });
-    const { tokens } = await this.issueTokens(this.users.manager, user.id, user.role.key, newId('fam'), meta);
+    // The lock was read before bcrypt ran, and parallel wrong guesses may have set it since (R4).
+    // Claim the success with one conditional update: it waits for their updates and re-checks the
+    // lock, the status and the password against the newest row, and keeps the row locked while
+    // the session is created.
+    const now = new Date();
+    const signedIn = await this.users.manager.transaction(async (m) => {
+      const claimed = await m
+        .createQueryBuilder()
+        .update(UserEntity)
+        .set({ failedLoginCount: 0, lockedUntil: null, lastLoginAt: now })
+        .where('id = :id AND status = :active AND password_hash = :hash AND (locked_until IS NULL OR locked_until <= :now)', {
+          id: user.id,
+          active: 'active',
+          hash: user.passwordHash,
+          now,
+        })
+        .execute();
+      if (claimed.affected !== 1) return null;
+      return this.issueTokens(m, user.id, user.role.key, newId('fam'), meta);
+    });
+    if (!signedIn) {
+      const latest = await this.users.findOneBy({ id: user.id });
+      if (latest?.lockedUntil && latest.lockedUntil > new Date()) {
+        throw new AppException('ACCOUNT_LOCKED', 'Too many failed sign-in attempts. Try again in 15 minutes or reset your password.', HttpStatus.UNAUTHORIZED);
+      }
+      // The password was changed or the account deactivated while this sign-in was checked.
+      throw genericLoginError();
+    }
+    const { tokens } = signedIn;
     const authUser = (await this.loadAuthUser(user.id))!;
     await this.audit.log({ ...authUser, ip: meta.ip, requestId: meta.requestId }, { category: 'session', action: 'Signed in', detail: `Signed in as ${user.role.label}.` });
     return { ...tokens, profile: await this.profile(authUser) };
@@ -165,12 +193,20 @@ export class AuthService implements OnModuleInit {
    * Rotates a refresh token. The old token is marked used with a conditional update inside a
    * transaction, so two parallel calls cannot both rotate it. The loser of such a race gets
    * REFRESH_RACE and the session lives on; a token reused after REFRESH_GRACE_MS ends the session.
+   * The user's row is locked first (see lockUser), so a password change, reset or sign-out
+   * running at the same time either sees the new token or makes this refresh fail.
    */
   async refresh(refreshToken: string, meta: { ip?: string; userAgent?: string }): Promise<TokenPair> {
     const outcome = await this.refreshTokens.manager.transaction(async (m): Promise<RefreshOutcome> => {
       const repo = m.getRepository(RefreshTokenEntity);
-      const row = await repo.findOne({ where: { tokenHash: sha256(refreshToken) }, relations: { user: { role: true } } });
-      if (!row || row.expiresAt < new Date() || row.user.status !== 'active') return { expired: true };
+      const found = await repo.findOne({ where: { tokenHash: sha256(refreshToken) }, select: { id: true, userId: true } });
+      if (!found) return { expired: true };
+      const user = await lockUser(m, found.userId);
+      // Read again under the user's lock: a flow that held it may have revoked or rotated the token.
+      const row = await repo.findOne({ where: { id: found.id }, relations: { user: { role: true } } });
+      if (!user || !row || row.expiresAt < new Date() || user.status !== 'active') return { expired: true };
+      // Second guard: a token older than the last password change never refreshes, revoked or not.
+      if (user.passwordChangedAt && user.passwordChangedAt > row.createdAt) return { expired: true };
       if (!row.revokedAt) {
         const claimed = await repo
           .createQueryBuilder()
@@ -204,7 +240,10 @@ export class AuthService implements OnModuleInit {
     if ('reused' in outcome) {
       // A rotated token was presented again after the grace window: treat the family as stolen.
       const { familyId, userId } = outcome.reused;
-      await this.refreshTokens.update({ familyId, revokedAt: IsNull() }, { revokedAt: new Date() });
+      await this.refreshTokens.manager.transaction(async (m) => {
+        await lockUser(m, userId);
+        await m.getRepository(RefreshTokenEntity).update({ familyId, revokedAt: IsNull() }, { revokedAt: new Date() });
+      });
       await this.audit.log({ system: 'Auth' }, { category: 'session', action: 'Refresh token reuse', detail: `Token family revoked for user ${userId}.`, entityId: userId });
       throw new AppException('TOKEN_REUSED', 'Session expired. Sign in again.', HttpStatus.UNAUTHORIZED);
     }
@@ -218,12 +257,17 @@ export class AuthService implements OnModuleInit {
       const row = await this.refreshTokens.findOne({ where: { tokenHash: sha256(refreshToken), userId: user.id } });
       if (row) familyId = row.familyId;
     }
-    if (familyId) {
-      await this.refreshTokens.update({ userId: user.id, familyId, revokedAt: IsNull() }, { revokedAt: new Date() });
-    } else if (!user.impersonatorId) {
-      // Access token issued before session ids existed (at most one access-token lifetime): end every session.
-      await this.refreshTokens.update({ userId: user.id, revokedAt: IsNull() }, { revokedAt: new Date() });
-    }
+    // Under the user's lock, so a refresh of this session running now cannot leave a live token behind.
+    await this.refreshTokens.manager.transaction(async (m) => {
+      await lockUser(m, user.id);
+      const tokens = m.getRepository(RefreshTokenEntity);
+      if (familyId) {
+        await tokens.update({ userId: user.id, familyId, revokedAt: IsNull() }, { revokedAt: new Date() });
+      } else if (!user.impersonatorId) {
+        // Access token issued before session ids existed (at most one access-token lifetime): end every session.
+        await tokens.update({ userId: user.id, revokedAt: IsNull() }, { revokedAt: new Date() });
+      }
+    });
     await this.audit.log(user, { category: 'session', action: 'Signed out', detail: 'User signed out of one session.' });
   }
 
@@ -262,12 +306,14 @@ export class AuthService implements OnModuleInit {
     const passwordHash = await AuthService.hashPassword(newPassword);
     const { userId, invite } = await this.resetTokens.manager.transaction(async (m) => {
       const links = m.getRepository(PasswordResetTokenEntity);
-      const row = await links.findOne({ where: { tokenHash: sha256(token) } });
+      // The user first, then the links: two links for one account used together run one after
+      // the other instead of deadlocking (R8), and the second finds its link already ended.
+      const user = await lockUser(m, found.userId);
+      if (!user || user.status !== 'active') throw linkInvalid();
+      const row = await links.findOne({ where: { id: found.id } });
       if (!row || row.expiresAt < new Date()) throw linkInvalid();
       const claimed = await links.createQueryBuilder().update().set({ usedAt: new Date() }).where('id = :id AND used_at IS NULL', { id: row.id }).execute();
       if (claimed.affected !== 1) throw linkInvalid();
-      const user = await m.getRepository(UserEntity).findOneBy({ id: row.userId });
-      if (!user || user.status !== 'active') throw linkInvalid();
       await m.getRepository(UserEntity).update(row.userId, { passwordHash, passwordChangedAt: new Date(), failedLoginCount: 0, lockedUntil: null });
       await links.update({ userId: row.userId, usedAt: IsNull() }, { usedAt: new Date() });
       await m.getRepository(RefreshTokenEntity).update({ userId: row.userId, revokedAt: IsNull() }, { revokedAt: new Date() });
@@ -292,6 +338,10 @@ export class AuthService implements OnModuleInit {
     const passwordHash = await AuthService.hashPassword(next);
     const tokens = await this.users.manager.transaction(async (m) => {
       const repo = m.getRepository(RefreshTokenEntity);
+      // Under the user's lock, so a refresh running now cannot keep a session alive (R3). If the
+      // password changed while bcrypt ran (a reset, say), the current password is no longer it.
+      const locked = await lockUser(m, user.id);
+      if (!locked || locked.passwordHash !== row.passwordHash) throw new AppException('INVALID_CREDENTIALS', 'Current password is incorrect.', HttpStatus.BAD_REQUEST);
       // Whole second, so tokens issued for this session below are not older than the change.
       await m.getRepository(UserEntity).update(user.id, { passwordHash, passwordChangedAt: new Date(Math.floor(Date.now() / 1000) * 1000) });
       const keep = user.sessionId && !user.impersonatorId ? user.sessionId : undefined;
@@ -383,6 +433,8 @@ export class AuthService implements OnModuleInit {
       replacedBy: null,
       userAgent: meta.userAgent?.slice(0, 300) ?? null,
       ip: meta.ip ?? null,
+      // App clock, like passwordChangedAt, which refresh compares it with.
+      createdAt: new Date(),
     });
     return {
       rowId,

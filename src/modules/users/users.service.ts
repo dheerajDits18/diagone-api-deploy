@@ -22,6 +22,7 @@ import {
 } from '../../database/entities';
 import { AuthService } from '../auth/auth.service';
 import { issueInvitation } from '../auth/invitation';
+import { lockUser } from '../auth/user-lock';
 import type { CreateUserDto, GroupDto, GroupPermissionDto, ListUsersQueryDto, UserFieldsDto } from './users.dto';
 
 export type AppUserDto = Omit<AppUser, 'role'> & { role: UserRole | null; roleKey: string; roleLabel: string; practiceId?: string; referringProviderId?: string };
@@ -119,6 +120,9 @@ export class UsersService {
 
   async update(actor: AuthUser, id: string, dto: UserFieldsDto): Promise<AppUserDto> {
     await this.ds.transaction(async (m) => {
+      // Lock the user first, as every sign-in flow does, so a refresh running now cannot keep a
+      // session alive past a deactivation or role change (R3).
+      if (!(await lockUser(m, id))) throw notFound('User');
       const u = await m.getRepository(UserEntity).findOne({ where: { id }, relations: { role: true } });
       if (!u) throw notFound('User');
       if (u.role.isSuperAdmin && !actor.isSuperAdmin) throw forbidden('Only a Super Admin can change a Super Admin.');

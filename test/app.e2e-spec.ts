@@ -406,6 +406,119 @@ describe('Diagone API (e2e)', () => {
     });
   });
 
+  describe('lock order (R3, R4, R8)', () => {
+    const tokenOf = (link: string) => new URL(link).searchParams.get('token')!;
+    const invite = async (userId: string) =>
+      tokenOf((await issueInvitation(app.get(DataSource).getRepository(PasswordResetTokenEntity), userId, 'http://localhost:3000')).link);
+    const refresh = (refreshToken: string) => http.post(`${API}/auth/refresh`).send({ refreshToken });
+
+    /** A second connection that holds a user's row lock, standing in for another flow mid-transaction. */
+    const holdUserLock = async (userId: string) => {
+      const c = new Client({ connectionString: process.env.DATABASE_URL });
+      await c.connect();
+      await c.query('BEGIN');
+      await c.query('SELECT id FROM app_user WHERE id = $1 FOR UPDATE', [userId]);
+      return c;
+    };
+    /** Waits until some other connection is blocked on a lock. */
+    const someoneWaits = async (c: Client) => {
+      for (let i = 0; i < 100; i++) {
+        const r = await c.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()");
+        if (r.rows[0].n > 0) return true;
+        await new Promise((res) => setTimeout(res, 50));
+      }
+      return false;
+    };
+
+    it('a refresh waits for the user\'s lock before rotating, so a revocation in progress ends it (R3)', async () => {
+      const s = await session('marco.silva@diagone.example');
+      const hash = createHash('sha256').update(s.refreshToken).digest('hex');
+      const c = await holdUserLock('us_marco');
+      try {
+        const pending = refresh(s.refreshToken).then((r) => r);
+        expect(await someoneWaits(c)).toBe(true);
+        const row = await c.query('SELECT revoked_at FROM refresh_token WHERE token_hash = $1', [hash]);
+        expect(row.rows[0].revoked_at).toBeNull(); // not rotated while the lock is held
+        // What a reset does while it holds the lock: end every session.
+        await c.query('UPDATE refresh_token SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL', ['us_marco']);
+        await c.query('COMMIT');
+        const r = await pending;
+        expect(r.status).toBe(401);
+        expect(r.body.error.code).toBe('UNAUTHENTICATED');
+      } finally {
+        await c.end();
+      }
+    });
+
+    it('refuses to refresh a token older than the last password change, even if it was not revoked (R3)', async () => {
+      const s = await session('marco.silva@diagone.example');
+      await app.get(DataSource).query('UPDATE app_user SET password_changed_at = now() + interval \'1 second\' WHERE id = $1', ['us_marco']);
+      const r = await refresh(s.refreshToken);
+      expect(r.status).toBe(401);
+      expect(r.body.error.code).toBe('UNAUTHENTICATED');
+      await app.get(DataSource).query('UPDATE app_user SET password_changed_at = NULL WHERE id = $1', ['us_marco']);
+    });
+
+    it('refreshes and resets run together: no refreshed token outlives the reset (R3)', async () => {
+      for (let round = 0; round < 3; round++) {
+        const s = await session('dana.brooks@diagone.example', round === 0 ? DEMO_PASSWORD : `Reset-Password-${round}`);
+        const link = await invite('us_dana');
+        const [ref, reset] = await Promise.all([
+          refresh(s.refreshToken),
+          http.post(`${API}/auth/reset-password`).send({ token: link, newPassword: `Reset-Password-${round + 1}` }),
+        ]);
+        expectOk(reset);
+        if (ref.status === 200) expect((await refresh(ref.body.data.refreshToken)).status).toBe(401);
+        else expect(ref.status).toBe(401);
+      }
+    });
+
+    it('a correct password that arrives while a lock is being set is refused (R4)', async () => {
+      const email = 'reza.karimi@diagone.example';
+      const c = await holdUserLock('us_reza');
+      try {
+        const pending = login(email).then((r) => r);
+        expect(await someoneWaits(c)).toBe(true); // checked the password, now waiting to claim the sign-in
+        // What the fifth parallel wrong guess does: set the lock.
+        await c.query("UPDATE app_user SET locked_until = now() + interval '15 minutes', failed_login_count = 0 WHERE id = $1", ['us_reza']);
+        await c.query('COMMIT');
+        const r = await pending;
+        expect(r.status).toBe(401);
+        expect(r.body.error.code).toBe('ACCOUNT_LOCKED');
+      } finally {
+        await c.end();
+      }
+      await app.get(DataSource).query('UPDATE app_user SET locked_until = NULL WHERE id = $1', ['us_reza']);
+    });
+
+    it('ten parallel guesses, the right one last: it never signs in once the lock is set (R4)', async () => {
+      const email = 'sam.rivera@diagone.example';
+      const wrong = Array.from({ length: 9 }, () => login(email, 'Wrong-Password-1'));
+      await new Promise((res) => setTimeout(res, 20));
+      const results = await Promise.all([...wrong, login(email)]);
+      expect(results.slice(0, 9).every((r) => r.status === 401)).toBe(true);
+      // Which wins depends on timing: signed in before the fifth wrong guess counted, or refused as locked.
+      const last = results[9];
+      if (last.status !== 200) expect(last.body.error.code).toBe('ACCOUNT_LOCKED');
+      // Nine wrong guesses always set the lock (a success in between only restarts the count), and it holds.
+      // Through the service: an 11th HTTP attempt would hit the per-account rate limit instead.
+      await expect(session(email)).rejects.toMatchObject({ code: 'ACCOUNT_LOCKED' });
+      await app.get(DataSource).query('UPDATE app_user SET locked_until = NULL, failed_login_count = 0 WHERE id = $1', ['us_sam']);
+    });
+
+    it('two links for one account used together: one works, the other is LINK_INVALID, never a 500 (R8)', async () => {
+      for (let round = 0; round < 3; round++) {
+        const [a, b] = [await invite('us_tara'), await invite('us_tara')];
+        const results = await Promise.all(
+          [a, b].map((token, i) => http.post(`${API}/auth/reset-password`).send({ token, newPassword: `Tara-Password-${round}-${i}` })),
+        );
+        const statuses = results.map((r) => r.status).sort();
+        expect(statuses, JSON.stringify(results.map((r) => r.body))).toEqual([200, 400]);
+        expect(results.find((r) => r.status === 400)!.body.error.code).toBe('LINK_INVALID');
+      }
+    });
+  });
+
   describe('dynamic roles and permissions', () => {
     it('non super admins cannot manage roles', async () => {
       const r = await as('clinic').post('/roles').send({ key: 'x_role', label: 'X role', scope: 'practice', permissions: [] });
