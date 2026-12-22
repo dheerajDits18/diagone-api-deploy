@@ -53,6 +53,9 @@ export class BookingService {
       if (order.status !== 'insurance_verified') {
         throw conflict('INSURANCE_NOT_VERIFIED', 'Verify insurance (or agree self-pay) for every test before confirming.', { from: order.status });
       }
+      if (!order.patientCallConfirmed) {
+        throw conflict('ORDER_INVALID_STATE', 'Call the patient and record the call before confirming.', { missing: 'patient_call' });
+      }
       assertTransition(order.status, 'scheduled');
       await this.availability.lockWindow(m, order.diagoneLocationId, appt.date, appt.windowId);
       await this.assertTechnicianFree(m, order, technicianId, appt.date, appt.windowId);
