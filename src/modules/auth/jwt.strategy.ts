@@ -18,6 +18,21 @@ export interface AccessTokenPayload {
   typ: 'access';
   /** Issued at, in seconds (set by the JWT library). */
   iat?: number;
+  /** Issued at, in milliseconds. Missing on tokens issued before it was added. */
+  ims?: number;
+}
+
+const sessionExpired = () => new AppException('UNAUTHENTICATED', 'Session expired. Sign in again.', HttpStatus.UNAUTHORIZED);
+
+/**
+ * Whether a token was issued before the last password change. Milliseconds via `ims`; older
+ * tokens without it fall back to whole seconds via `iat` (they expire within one token lifetime).
+ */
+export function issuedBeforePasswordChange(payload: Pick<AccessTokenPayload, 'iat' | 'ims'>, passwordChangedAt: Date | null | undefined): boolean {
+  if (!passwordChangedAt) return false;
+  const changed = passwordChangedAt.getTime();
+  if (typeof payload.ims === 'number') return payload.ims < changed;
+  return (payload.iat ?? 0) < Math.floor(changed / 1000);
 }
 
 @Injectable()
@@ -42,10 +57,11 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
     if (payload.typ !== 'access') throw new AppException('UNAUTHENTICATED', 'Invalid token.', HttpStatus.UNAUTHORIZED);
     const user = await this.auth.loadAuthUser(payload.sub);
     if (!user) throw new AppException('UNAUTHENTICATED', 'Your account is not active.', HttpStatus.UNAUTHORIZED);
-    // A password change or reset ends every access token issued before it (whole seconds, as in `iat`).
-    if (user.passwordChangedAt && (payload.iat ?? 0) < Math.floor(user.passwordChangedAt.getTime() / 1000)) {
-      throw new AppException('UNAUTHENTICATED', 'Session expired. Sign in again.', HttpStatus.UNAUTHORIZED);
-    }
+    // A password change or reset ends every access token issued before it (R7).
+    if (issuedBeforePasswordChange(payload, user.passwordChangedAt)) throw sessionExpired();
+    // A signed-out or ended session ends its access tokens too (R5). Tokens without `sid`
+    // (impersonation, or issued before sessions had ids) have no session to check.
+    if (payload.sid && !(await this.auth.sessionIsLive(user.id, payload.sid))) throw sessionExpired();
     if (payload.sid) user.sessionId = payload.sid;
     user.ip = clientIpOf(req);
     user.requestId = req.requestId;

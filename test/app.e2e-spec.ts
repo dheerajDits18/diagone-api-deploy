@@ -8,6 +8,7 @@ import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
 import { createHash, randomBytes } from 'node:crypto';
 import { AuditEventEntity, PasswordResetTokenEntity, RefreshTokenEntity } from '../src/database/entities';
+import { JwtService } from '@nestjs/jwt';
 import { AuthService } from '../src/modules/auth/auth.service';
 import { seed } from '../src/database/seed';
 import { issueInvitation } from '../src/modules/auth/invitation';
@@ -139,12 +140,18 @@ describe('Diagone API (e2e)', () => {
       expect(second.status).toBe(200);
       const rt2 = second.body.data.refreshToken;
       expect(rt2).not.toBe(rt1);
+      const me = (accessToken: string) => http.get(`${API}/auth/me`).set('Authorization', `Bearer ${accessToken}`);
+      // Rotation keeps the session, so the previous access token still works until it expires.
+      expect((await me(first.body.data.accessToken)).status).toBe(200);
       await backdateRotation(rt1, 60_000);
       const reuse = await http.post(`${API}/auth/refresh`).send({ refreshToken: rt1 });
       expect(reuse.status).toBe(401);
       expect(reuse.body.error.code).toBe('TOKEN_REUSED');
       const afterReuse = await http.post(`${API}/auth/refresh`).send({ refreshToken: rt2 });
       expect(afterReuse.status).toBe(401);
+      // Ending the family for theft ends its access tokens at once (R5).
+      expect((await me(first.body.data.accessToken)).status).toBe(401);
+      expect((await me(second.body.data.accessToken)).status).toBe(401);
     });
   });
 
@@ -169,6 +176,11 @@ describe('Diagone API (e2e)', () => {
       const out = await http.post(`${API}/auth/logout`).set('Authorization', `Bearer ${a.accessToken}`).send({ refreshToken: a.refreshToken });
       expectOk(out);
       expect((await refresh(a.refreshToken)).status).toBe(401);
+      // The signed-out session's access token stops at once (R5); the other session's keeps working.
+      const after = await me(a.accessToken);
+      expect(after.status).toBe(401);
+      expect(after.body.error.code).toBe('UNAUTHENTICATED');
+      expect((await me(b.accessToken)).status).toBe(200);
       expect((await refresh(b.refreshToken)).status).toBe(200);
     });
 
@@ -191,7 +203,7 @@ describe('Diagone API (e2e)', () => {
     it('changing the password keeps this session, ends the others and refuses old access tokens', async () => {
       const a = await session(email);
       const b = await session(email);
-      await new Promise((r) => setTimeout(r, 1100)); // tokens above are from an earlier second than the change
+      // No pause: tokens issued in the same second as the change must stop too (R7).
       const changed = await http
         .post(`${API}/auth/change-password`)
         .set('Authorization', `Bearer ${a.accessToken}`)
@@ -206,6 +218,27 @@ describe('Diagone API (e2e)', () => {
       const other = await refresh(b.refreshToken);
       expect(other.status).toBe(401);
       expect(other.body.error.code).toBe('UNAUTHENTICATED');
+      // The caller's own old refresh token is a plain sign-out, not theft, now and after the grace window (R6).
+      const own = await refresh(a.refreshToken);
+      expect(own.body.error.code).toBe('UNAUTHENTICATED');
+      await backdateRotation(a.refreshToken, 60_000);
+      const ownLater = await refresh(a.refreshToken);
+      expect(ownLater.status).toBe(401);
+      expect(ownLater.body.error.code).toBe('UNAUTHENTICATED');
+      // ...and the kept session still works with its new tokens.
+      expect((await me(fresh.accessToken)).status).toBe(200);
+    });
+
+    it('tokens issued before this release (no sid, no ims) still work until they expire', async () => {
+      const jwt = app.get(JwtService);
+      const legacy = await jwt.signAsync({ sub: 'us_dee', role: 'clinic', typ: 'access' });
+      expect((await me(legacy)).status).toBe(200);
+      const live = await session('dee@hillcountry-ear.example');
+      const sid = (jwt.decode(live.accessToken) as { sid: string }).sid;
+      const noIms = await jwt.signAsync({ sub: 'us_dee', role: 'clinic', typ: 'access', sid });
+      expect((await me(noIms)).status).toBe(200);
+      expectOk(await http.post(`${API}/auth/logout`).set('Authorization', `Bearer ${live.accessToken}`).send({ refreshToken: live.refreshToken }));
+      expect((await me(noIms)).status).toBe(401); // its session ended
     });
 
     it('refuses a password change with the wrong current password', async () => {
