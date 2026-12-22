@@ -3,9 +3,17 @@ import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { Client } from 'pg';
 import request from 'supertest';
+import { DataSource } from 'typeorm';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
-import { DEMO_PASSWORD, seed } from '../src/database/seed';
+import { createHash } from 'node:crypto';
+import { PasswordResetTokenEntity, RefreshTokenEntity } from '../src/database/entities';
+import { AuthService } from '../src/modules/auth/auth.service';
+import { seed } from '../src/database/seed';
+import { issueInvitation } from '../src/modules/auth/invitation';
+
+/** Local test database only: set in vitest.config.e2e.ts. */
+const DEMO_PASSWORD = process.env.SEED_PASSWORD!;
 
 const API = '/api/v1';
 
@@ -43,6 +51,14 @@ describe('Diagone API (e2e)', () => {
     patch: (p: string) => http.patch(`${API}${p}`).set('Authorization', `Bearer ${tokens[who]}`),
     delete: (p: string) => http.delete(`${API}${p}`).set('Authorization', `Bearer ${tokens[who]}`),
   });
+
+  /** Signs in without HTTP, so these tests do not use up the sign-in rate limit. */
+  const session = (email: string, password = DEMO_PASSWORD) => app.get(AuthService).login(email, password, {});
+  /** Moves a rotated token's rotation time into the past, to step outside the grace window. */
+  const backdateRotation = async (refreshToken: string, ms: number) => {
+    const hash = createHash('sha256').update(refreshToken).digest('hex');
+    await app.get(DataSource).getRepository(RefreshTokenEntity).update({ tokenHash: hash }, { revokedAt: new Date(Date.now() - ms) });
+  };
 
   beforeAll(async () => {
     await ensureDatabase(process.env.DATABASE_URL!);
@@ -116,17 +132,188 @@ describe('Diagone API (e2e)', () => {
       for (const p of perms.body.data as { key: string }[]) expect(mine.has(p.key), p.key).toBe(true);
     });
 
-    it('rotates refresh tokens and revokes the family on reuse', async () => {
+    it('rotates refresh tokens and revokes the family on reuse after the grace window', async () => {
       const first = await login('maya.patel@diagone.example');
       const rt1 = first.body.data.refreshToken;
       const second = await http.post(`${API}/auth/refresh`).send({ refreshToken: rt1 });
       expect(second.status).toBe(200);
       const rt2 = second.body.data.refreshToken;
       expect(rt2).not.toBe(rt1);
+      await backdateRotation(rt1, 60_000);
       const reuse = await http.post(`${API}/auth/refresh`).send({ refreshToken: rt1 });
       expect(reuse.status).toBe(401);
+      expect(reuse.body.error.code).toBe('TOKEN_REUSED');
       const afterReuse = await http.post(`${API}/auth/refresh`).send({ refreshToken: rt2 });
       expect(afterReuse.status).toBe(401);
+    });
+  });
+
+  describe('sessions (W2)', () => {
+    const email = 'ebrandt@hillcountry-ear.example';
+    const refresh = (refreshToken: string) => http.post(`${API}/auth/refresh`).send({ refreshToken });
+    const me = (accessToken: string) => http.get(`${API}/auth/me`).set('Authorization', `Bearer ${accessToken}`);
+
+    it('two parallel refreshes with one token: one rotates, the other gets REFRESH_RACE, the session lives', async () => {
+      const s = await session(email);
+      const [a, b] = await Promise.all([refresh(s.refreshToken), refresh(s.refreshToken)]);
+      expect([a.status, b.status].sort()).toEqual([200, 401]);
+      const loser = a.status === 401 ? a : b;
+      const winner = a.status === 200 ? a : b;
+      expect(loser.body.error.code).toBe('REFRESH_RACE');
+      expect((await refresh(winner.body.data.refreshToken)).status).toBe(200);
+    });
+
+    it('logout with a refresh token ends that session only', async () => {
+      const a = await session(email);
+      const b = await session(email);
+      const out = await http.post(`${API}/auth/logout`).set('Authorization', `Bearer ${a.accessToken}`).send({ refreshToken: a.refreshToken });
+      expectOk(out);
+      expect((await refresh(a.refreshToken)).status).toBe(401);
+      expect((await refresh(b.refreshToken)).status).toBe(200);
+    });
+
+    it('logout without a body ends the access token\'s session only', async () => {
+      const a = await session(email);
+      const b = await session(email);
+      expectOk(await http.post(`${API}/auth/logout`).set('Authorization', `Bearer ${a.accessToken}`).send({}));
+      const after = await refresh(a.refreshToken);
+      expect(after.status).toBe(401);
+      expect(after.body.error.code).toBe('UNAUTHENTICATED');
+      expect((await refresh(b.refreshToken)).status).toBe(200);
+    });
+
+    it('rejects unknown logout fields', async () => {
+      const a = await session(email);
+      const r = await http.post(`${API}/auth/logout`).set('Authorization', `Bearer ${a.accessToken}`).send({ everywhere: true });
+      expect(r.status).toBe(400);
+    });
+
+    it('changing the password keeps this session, ends the others and refuses old access tokens', async () => {
+      const a = await session(email);
+      const b = await session(email);
+      await new Promise((r) => setTimeout(r, 1100)); // tokens above are from an earlier second than the change
+      const changed = await http
+        .post(`${API}/auth/change-password`)
+        .set('Authorization', `Bearer ${a.accessToken}`)
+        .send({ currentPassword: DEMO_PASSWORD, newPassword: 'Changed-Password-42' });
+      expectOk(changed);
+      const fresh = changed.body.data as { accessToken: string; refreshToken: string };
+      expect(fresh.accessToken).toBeTruthy();
+      expect((await me(fresh.accessToken)).status).toBe(200);
+      expect((await refresh(fresh.refreshToken)).status).toBe(200);
+      expect((await me(a.accessToken)).status).toBe(401);
+      expect((await me(b.accessToken)).status).toBe(401);
+      const other = await refresh(b.refreshToken);
+      expect(other.status).toBe(401);
+      expect(other.body.error.code).toBe('UNAUTHENTICATED');
+    });
+
+    it('refuses a password change with the wrong current password', async () => {
+      const s = await session(email, 'Changed-Password-42'); // set by the test above
+      const r = await http.post(`${API}/auth/change-password`).set('Authorization', `Bearer ${s.accessToken}`).send({ currentPassword: 'not-it', newPassword: 'Another-Password-42' });
+      expect(r.status).toBe(400);
+      expect(r.body.error.code).toBe('INVALID_CREDENTIALS');
+    });
+  });
+
+  describe('rate limits (A-4)', () => {
+    const attempt = (email: string, forwardedFor: string) =>
+      http.post(`${API}/auth/login`).set('X-Forwarded-For', forwardedFor).send({ email, password: 'Wrong-Password-1' });
+
+    it('limits sign-in per account, ignores a spoofed X-Forwarded-For, and leaves other accounts alone', async () => {
+      const statuses: number[] = [];
+      for (let i = 0; i < 11; i++) statuses.push((await attempt('nobody.limit@example.com', `203.0.113.${i}`)).status);
+      expect(statuses.slice(0, 10).every((st) => st === 401)).toBe(true);
+      const limited = await attempt('nobody.limit@example.com', '198.51.100.7');
+      expect(limited.status).toBe(429);
+      expect(limited.body.error.code).toBe('RATE_LIMITED');
+      expect((await attempt('nobody.other@example.com', '203.0.113.1')).status).toBe(401);
+    });
+  });
+
+  describe('invitations (A1, B11)', () => {
+    const tokenOf = (link: string) => new URL(link).searchParams.get('token')!;
+    const invite = async (userId: string) =>
+      tokenOf((await issueInvitation(app.get(DataSource).getRepository(PasswordResetTokenEntity), userId, 'http://localhost:3000')).link);
+
+    it('an invitation link sets the password once, and the new password signs in', async () => {
+      const token = await invite('us_dee');
+      const set = await http.post(`${API}/auth/reset-password`).send({ token, newPassword: 'Invited-Person-42' });
+      expectOk(set);
+      expect((await login('dee@hillcountry-ear.example', 'Invited-Person-42')).status).toBe(200);
+      const again = await http.post(`${API}/auth/reset-password`).send({ token, newPassword: 'Another-Person-42' });
+      expect(again.status).toBe(400);
+      expect(again.body.error.code).toBe('LINK_INVALID');
+      expect((await login('dee@hillcountry-ear.example', 'Another-Person-42')).status).toBe(401);
+    });
+
+    it('a link used by two requests at once sets the password once', async () => {
+      const token = await invite('us_marcus');
+      const [a, b] = await Promise.all([
+        http.post(`${API}/auth/reset-password`).send({ token, newPassword: 'Parallel-First-42' }),
+        http.post(`${API}/auth/reset-password`).send({ token, newPassword: 'Parallel-Second-42' }),
+      ]);
+      expect([a.status, b.status].sort()).toEqual([200, 400]);
+      const winner = a.status === 200 ? 'Parallel-First-42' : 'Parallel-Second-42';
+      expect((await session('marcus.webb@diagone.example', winner)).accessToken).toBeTruthy();
+    });
+
+    it('using a link ends every other unused link for the account', async () => {
+      const older = await invite('us_helena');
+      const newer = await invite('us_helena');
+      expectOk(await http.post(`${API}/auth/reset-password`).send({ token: newer, newPassword: 'Helena-Newer-42' }));
+      const r = await http.post(`${API}/auth/reset-password`).send({ token: older, newPassword: 'Helena-Older-42' });
+      expect(r.status).toBe(400);
+      expect(r.body.error.code).toBe('LINK_INVALID');
+    });
+
+    it('refuses an expired link and a link for an inactive account', async () => {
+      const expired = await invite('us_sam');
+      await app.get(DataSource).getRepository(PasswordResetTokenEntity).update(
+        { tokenHash: createHash('sha256').update(expired).digest('hex') },
+        { expiresAt: new Date(Date.now() - 1000) },
+      );
+      const r1 = await http.post(`${API}/auth/reset-password`).send({ token: expired, newPassword: 'Expired-Link-42' });
+      expect(r1.body.error?.code).toBe('LINK_INVALID');
+      const inactive = await invite('us_grace');
+      const r2 = await http.post(`${API}/auth/reset-password`).send({ token: inactive, newPassword: 'Inactive-User-42' });
+      expect(r2.status).toBe(400);
+      expect(r2.body.error.code).toBe('LINK_INVALID');
+    });
+
+    it('resending an invitation says no email was delivered', async () => {
+      const r = await as('super').post('/users/us_mei/resend-invitation');
+      expect(r.status).toBe(200);
+      expect(r.body.data.delivered).toBe(false);
+      expect(r.body.message).toMatch(/No email was sent/);
+    });
+
+    it('forgot-password does not claim an email was sent', async () => {
+      const r = await http.post(`${API}/auth/forgot-password`).send({ email: 'nobody.forgot@example.com' });
+      expectOk(r);
+      expect(r.body.message).toMatch(/no email was sent/i);
+    });
+
+    it('refuses an invitation link whose token is not exact', async () => {
+      const token = await invite('us_brandt');
+      const r = await http.post(`${API}/auth/reset-password`).send({ token: `${token}x`, newPassword: 'Invited-Person-42' });
+      expect(r.status).toBe(400);
+      expect(r.body.error.code).toBe('LINK_INVALID');
+    });
+  });
+
+  describe('account lock (A-9)', () => {
+    const email = 'nora.haddad@diagone.example';
+
+    it('counts parallel wrong attempts, and only the right password learns about the lock', async () => {
+      const wrong = await Promise.all(Array.from({ length: 5 }, () => login(email, 'Wrong-Password-1')));
+      expect(wrong.every((r) => r.status === 401 && r.body.error.code === 'INVALID_CREDENTIALS')).toBe(true);
+      const stillWrong = await login(email, 'Wrong-Password-1');
+      expect(stillWrong.status).toBe(401);
+      expect(stillWrong.body.error.code).toBe('INVALID_CREDENTIALS');
+      const right = await login(email);
+      expect(right.status).toBe(401);
+      expect(right.body.error.code).toBe('ACCOUNT_LOCKED');
     });
   });
 

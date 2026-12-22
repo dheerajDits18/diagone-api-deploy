@@ -6,7 +6,7 @@ import { DataSource } from 'typeorm';
 import { Public } from '../../common/decorators';
 
 @ApiTags('Health')
-@SkipThrottle()
+@SkipThrottle({ default: true, ip: true })
 @Controller('health')
 export class HealthController {
   constructor(@InjectDataSource() private readonly ds: DataSource) {}

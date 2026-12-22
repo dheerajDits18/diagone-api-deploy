@@ -6,10 +6,13 @@
  *   npm run seed            # migrate, then seed an empty database
  *   npm run seed -- --reset # drop everything, migrate, seed
  *
- * Never run against production: it creates accounts with a shared demo password.
+ * Accounts get no usable password. Give each person a one-time set-password link with
+ * `npm run invite -- <email>`. For a local database only, SEED_PASSWORD may be set to give
+ * every account that password; it is refused for any other database.
  */
 import 'reflect-metadata';
 import * as bcrypt from 'bcryptjs';
+import { randomBytes } from 'node:crypto';
 import type { EntityManager } from 'typeorm';
 import type { Order, Signature } from '../contracts/domain';
 import { BUILT_IN_PERMISSIONS, type BuiltInRoleKey, type RoleScope } from '../contracts/rbac';
@@ -29,7 +32,28 @@ import { technicianLeave, technicians } from './seed-data/staff';
 import { cstOptions, declineReasons, icd10Library, medicalHistorySet, testCatalog } from './seed-data/tests';
 import { seedGroups, seedRoleMatrix, seedUsers } from './seed-data/users';
 
-export const DEMO_PASSWORD = process.env.SEED_PASSWORD ?? 'Diagone!2026';
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+/** True when the connection string points at a database on this machine. */
+export function isLocalDatabase(url: string | undefined): boolean {
+  if (!url) return false;
+  try {
+    return LOCAL_HOSTS.has(new URL(url).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/** SEED_PASSWORD, only for a local database. Returns null when accounts should get no usable password. */
+export function seedPassword(env: NodeJS.ProcessEnv = process.env): string | null {
+  const password = env.SEED_PASSWORD;
+  if (!password) return null;
+  // data-source.ts falls back to localhost when DATABASE_URL is unset.
+  if (!isLocalDatabase(env.DATABASE_URL ?? 'postgres://localhost')) {
+    throw new Error('SEED_PASSWORD is only allowed for a local database. Unset it and use `npm run invite -- <email>`.');
+  }
+  return password;
+}
 const dt = (v: string) => parseDateTime(v);
 
 const PERMISSION_INFO: Record<string, [module: string, label: string, description: string]> = {
@@ -245,7 +269,8 @@ async function seedOps(m: EntityManager) {
 }
 
 async function seedUsersData(m: EntityManager, roleIds: Map<string, string>) {
-  const hash = await bcrypt.hash(DEMO_PASSWORD, 12);
+  const password = seedPassword();
+  const hash = await bcrypt.hash(password ?? randomBytes(32).toString('base64url'), 12);
   const portalRole = (r: string, technicianId?: string) => (r === 'Doctor' ? 'doctor' : technicianId ? 'technician' : 'operations');
   const providers: Record<string, string> = { us_patel: 'rp_patel', us_okafor: 'rp_okafor' };
   for (const u of seedUsers) {
@@ -275,6 +300,7 @@ async function seedUsersData(m: EntityManager, roleIds: Map<string, string>) {
 }
 
 export async function seed(opts: { reset?: boolean } = {}): Promise<void> {
+  const local = seedPassword() !== null; // Fails before anything is dropped if SEED_PASSWORD is misused.
   const ds = dataSource.isInitialized ? dataSource : await dataSource.initialize();
   if (opts.reset) {
     await ds.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public;');
@@ -293,5 +319,5 @@ export async function seed(opts: { reset?: boolean } = {}): Promise<void> {
     await seedOps(m);
     await seedUsersData(m, roleIds);
   });
-  console.log(`Seeded. Sign in with any demo account and password "${DEMO_PASSWORD}".`);
+  console.log(local ? 'Seeded. Accounts use the SEED_PASSWORD from your environment.' : 'Seeded. Accounts have no password yet: run `npm run invite -- <email>` for each person.');
 }

@@ -7,6 +7,8 @@ export type ErrorCode =
   | 'INVALID_CREDENTIALS'
   | 'ACCOUNT_LOCKED'
   | 'TOKEN_REUSED'
+  | 'REFRESH_RACE'
+  | 'LINK_INVALID'
   | 'FORBIDDEN'
   | 'NOT_FOUND'
   | 'CONFLICT_UNIQUE'
