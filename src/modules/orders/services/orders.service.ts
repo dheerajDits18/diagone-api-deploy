@@ -34,6 +34,8 @@ import { AvailabilityService } from './availability.service';
 import { OrderStore } from './order-store.service';
 
 const EDITABLE_BY_PRACTICE = new Set(['draft', 'received', 'needs_information']);
+/** Only these can be submitted. A second submit must never undo a booking (B5, B6). */
+const SUBMITTABLE = new Set(['draft', 'received', 'needs_information']);
 
 @Injectable()
 export class OrdersService {
@@ -150,8 +152,12 @@ export class OrdersService {
   async submit(user: AuthUser, id: string): Promise<OrderDto> {
     await this.ds.transaction(async (m) => {
       const order = await this.store.load(m, user, id, { lock: true });
+      if (!SUBMITTABLE.has(order.status)) {
+        throw conflict('ORDER_INVALID_STATE', 'This order was already submitted.', { from: order.status });
+      }
       assertTransition(order.status, 'new');
       if (!order.tests.length) throw badRequest('VALIDATION_FAILED', 'Add at least one test before submitting.');
+      if (!order.diagnosisCodes?.length) throw badRequest('VALIDATION_FAILED', 'Add at least one diagnosis code before submitting.');
       const appt = order.appointment;
       if (!appt) throw badRequest('VALIDATION_FAILED', 'Pick a date and time window before submitting.');
       const earliest = addBusinessDays(todayISO(), HOLD_RULES.portalMinLeadBusinessDays);
