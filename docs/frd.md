@@ -1,0 +1,166 @@
+# Diagone: functional requirements for the 22 January demo
+
+**Status:** draft for review · 22 Dec 2026 · Owner: Anirudh Chauhan · Goes in `docs/` in both repos
+
+This document says what the four demo flows must do, and how to check each one. How they are built is in [specs.md](specs.md). Dates and owners are in [plan.md](plan.md).
+
+## 1. How to read it
+
+| Mark | Meaning |
+|---|---|
+| (none) | From the Dated Plan (22 Dec) or the Gate 1 brief |
+| `[DESIGN]` | From the design documents |
+| `[CODE]` | From the existing API or frontend code, read on 22 Dec |
+| `[GUESS]` | My choice, because nothing settles it. Please confirm or change. |
+| C1, B1, W1 | A conflict (C), or a known fault in the API (B) or frontend (W). All are listed in specs.md. |
+
+**API today** in the tables shows how far the API code already goes: **Yes**, **Partly** or **No**. It comes from reading the code, not running it. **On the screens, every flow still uses sample data**, so all frontend work is still to do.
+
+## 2. Scope
+
+| # | Flow | User | Result |
+|---|---|---|---|
+| 1 | Order | Clinic staff | An order with patient, tests, location and time is saved and submitted |
+| 2 | Confirm and assign | Operations | Insurance recorded per test, technician assigned, order confirmed |
+| 3 | Result upload | Technician | Outcome and result file saved per test, results submitted |
+| 4 | Report PDF | Doctor | Report signed; real PDF stored and downloadable |
+
+**A flow is done when** it saves to the hosted database, shows on the hosted link with no sample data, and has a test.
+
+**Out until after 22 Jan:** report email, superbill codes, Medicare coverage flag, super admin, fax and email intake, clearinghouse eligibility check, test device import, billing claims and invoices, training, messaging and tasks.
+
+**Also not in the demo** `[GUESS]`**:** two-factor sign-in, notifications, no-show and reschedule screens, follow-up orders for declined tests, dashboards, calendars and admin screens.
+
+## 3. Who uses it
+
+Diagone is sold to companies such as Topple that provide vestibular diagnosis to clinics (Anirudh, 22 Dec). That company is the **operator**. The **practice** is the clinic that refers the patient.
+
+| Role | Works for | Sees |
+|---|---|---|
+| Clinic staff | Practice | Their practice's orders |
+| Operations | Operator | All orders |
+| Technician | Operator | Visits assigned to them |
+| Doctor | Practice | Their practice's orders `[CODE]` |
+
+| ID | Requirement | How to check | API today |
+|---|---|---|---|
+| A1 | Each person signs in with their own account. No shared password. | Four people sign in with four different passwords | Partly: demo accounts share one password (B11) |
+| A2 | A record outside a person's access is reported as not found. | A second practice's clinic user opens the order's address and sees "not found" | Yes |
+| A3 | Every patient is synthetic. | Review the seed data | Yes |
+| A4 | A diagnosis is visible only to the doctor until it is signed. `[GUESS]` | While the report is a draft, clinic staff and the technician cannot see it, on screen or in the API reply | No (B8) |
+| U1 | The demo shows one operator, with a made-up name unless Topple agrees to be shown. `[GUESS]` | Read the screens | Seed data says "Diagone" |
+| U2 | Screens and the PDF show the operator's name where they mean the company doing the test. The name comes from one setting. | Change the setting; every screen and the PDF change | No |
+
+## 4. Flow 1: Order
+
+**Clinic staff.** Find or add a patient; choose provider, tests and diagnosis codes; choose location and time; add documents; review and submit.
+
+| ID | Requirement | How to check | API today |
+|---|---|---|---|
+| O1 | Submitting saves the order with status `new`. | Submit, sign out, sign in: it is still there | Yes |
+| O2 | The order list and detail read only from the API. | The order shows in a second browser | Yes |
+| O3 | A time shows only if a technician at that location is free and can do every test. Clinic staff see neither technician names nor how many are free `[DESIGN]`. | Book the last free technician; the time disappears. Read the API reply as clinic staff. | Partly: slots are right, but names and counts are sent (B9) |
+| O4 | Submitting holds one technician session. If the time has just gone, the user is told and sees fresh times. | Two users submit for the last place at once: one succeeds, one gets the message | Yes |
+| O5 | Pressing Submit twice makes one order, and never changes an order that is already booked. | Double-click; send submit again on a confirmed order | No (B5, B6) |
+| O6 | A missing required field is named on its own step. | Try each step empty | Partly: the API does not check diagnosis codes or documents (B7) |
+| O7 | Uploaded documents open from the order. | Upload a PDF and a photo, restart the API, open both | No (B2, B4) |
+| O8 | A patient can be found by name or MRN. `[CODE]` | Search both | Yes. Birth date and phone are in the design, not the code. |
+| O9 | An unfinished order can be saved as a draft and finished later. | Save, sign in again, submit | Yes, once patient, provider, location and one test are chosen |
+
+**Required:** patient, provider, at least one test, at least one ICD-10 code, location, date and time, demographics document, insurance card. Self-pay patients do not need an insurance card `[CODE]`. Hearing test and office notes are optional.
+
+**Rules** `[CODE]`**:** five times a day, business days only, at least 3 business days ahead. An unconfirmed hold is released 1 business day before the visit, at 17:00 UTC.
+
+## 5. Flow 2: Confirm and assign
+
+**Operations.** Open a new order; record insurance; call the patient; choose a technician; confirm.
+
+| ID | Requirement | How to check | API today |
+|---|---|---|---|
+| F1 | The order becomes `insurance_verified` only when every test is covered or self-pay. | Mark one test denied: it stays `new` | Yes |
+| F2 | Confirm is refused until insurance is verified and the patient has been called. | Try each one missing | Partly: the call is checked on screen only (B7) |
+| F3 | Only technicians at that location, free then and able to do every test, can be chosen. | Compare the list with skills and leave | Yes |
+| F4 | Confirming sets `scheduled`. The clinic sees date, time and location; the technician sees the visit. | Sign in as each | Yes |
+| F5 | A technician never has two patients in one session. | Two people confirm the same technician at once: one is refused | Yes |
+| F6 | Changing the time before confirming frees the old one and resets the hold. | Move an order; the old time returns | Yes |
+
+Insurance is recorded per test as covered, self-pay, denied or checking, with insurer and amount owed. Prior authorization is not shown `[GUESS]`.
+
+## 6. Flow 3: Result upload
+
+**Technician.** Start the visit; fill in medical history; record each test; collect signatures; upload result files; submit.
+
+| ID | Requirement | How to check | API today |
+|---|---|---|---|
+| R1 | Starting a visit sets `test_in_progress`. | Start one | Yes |
+| R2 | A result file is accepted only for a test marked performed. `[CODE]` | Upload to a pending test: refused | Yes |
+| R3 | Only PDF files are accepted, checked on the server. | Rename an image to `.pdf`: refused | Yes. The size limit is 50 MB in the API but lower on Vercel (W6). |
+| R4 | Result files still open after the API restarts. | Upload, restart, open | No (B1, B4) |
+| R5 | Submit is refused if any test has no outcome, or a performed test has no file. | Try both | Yes |
+| R6 | After submit the order is `pending_result` and is in the doctor's list. | Sign in as the doctor | Yes |
+| R7 | Patient and technician sign on screen before submit. | Submit with one missing: refused | Partly: a signature with no drawing is accepted (B7) |
+| R8 | Medical history must be recorded before submit. `[CODE]` | Submit without it: refused | Partly: an empty form is accepted (B7) |
+| R9 | A declined test records a reason, an explanation and the patient's signature. | Decline without a signature: refused | Yes |
+
+Medical history is the 14-question form already in the API. The API also has a `skipped` outcome that needs no reason; do not offer it in the demo `[GUESS]`.
+
+## 7. Flow 4: Report PDF
+
+**Doctor.** Open the results; fill in the form; preview; confirm and finalize. The PDF is made and stored.
+
+| ID | Requirement | How to check | API today |
+|---|---|---|---|
+| P1 | Finalize is refused if the confirmation is not ticked or a required field is empty. | Try each | Partly: only the tick is checked (B7) |
+| P2 | Finalizing makes a real PDF from the saved data. | Open it | No: only a file name is saved (B3) |
+| P3 | The PDF shows practice, patient name and birth date, order number, visit date and location, tests with outcomes, every form field, the confirmation, and the doctor's name with signing time. `[GUESS on layout]` | Compare with the order | No (B3) |
+| P4 | The tick is saved as the doctor's e-signature: account, name, time, IP address, device, version and a hash of the content. The name comes from the account. | Send a different name in the request: the account's name is kept | Partly: the name is taken from the request (B7) |
+| P5 | A signed report cannot be edited. | Save after finalizing: refused | Yes. Corrected versions are not built, and are not in the demo. |
+| P6 | People allowed to see the order can download the PDF. There is no public link. | Clinic staff download it; another practice cannot | No (B2, B3) |
+| P7 | Finalizing sends nothing, and nothing says it did. The order stays `result_finalized`. | Finalize; read the order and the messages | No: it is marked as delivered by email and fax (B10) |
+| P8 | The doctor can open every result file before signing. | Open each | No: there is no download route (B1) |
+
+**Form fields** `[CODE]`
+
+| Field | Type | Required on screen today |
+|---|---|---|
+| Medical history | Text | Yes |
+| Cervical screening test (CST): impression; notes | List; text | No |
+| CST result | Normal or abnormal | Yes |
+| CTSIB, tympanometry, auditory brain response: interpretation; result | On or off; normal or abnormal | Result, if interpretation is on |
+| Otoacoustic emission: interpretation | On or off | No |
+| oVEMP | Normal or abnormal | No |
+| Right amplitude; left amplitude | Text | No |
+| Electrocochleography impression | Text | No |
+| Recommendation | Text | Yes |
+
+Use the same required fields in the API `[GUESS]`. **For a clinician:** the CST result is always required, but CST is not one of the nine orderable tests. Calorics, cVEMP and active head rotation can be ordered but have no field. Are both intended?
+
+## 8. Requirements for every flow
+
+| ID | Requirement |
+|---|---|
+| N1 | Every screen has loading, empty and error states. An error says what to do and keeps what the user typed. |
+| N2 | A button cannot be pressed again while its action is running. |
+| N3 | No patient or order data is kept in the browser's storage. |
+| N4 | Each change to an order, and each opening of an order or file, is recorded in the audit log with who and when. |
+| N5 | Logs hold IDs, not patient details. |
+| N6 | The four flows work in current Chrome and Edge on a laptop, and flow 3 on a tablet. `[GUESS]` |
+
+## 9. Acceptance test: 8 January and demo day
+
+On the hosted link, with four separate sign-ins:
+
+1. Clinic staff submit an order with two tests and two documents. It is in the list after a refresh.
+2. Operations record insurance for both tests, confirm the call, assign a technician and confirm. The clinic sees the appointment.
+3. The technician starts the visit, records the medical history and both outcomes, collects both signatures, uploads two PDFs and submits.
+4. The doctor opens both result files, completes the form, confirms and finalizes.
+5. The clinic downloads the PDF. Its patient, tests, findings and signature match what was entered.
+
+By 13 Jan each flow also has an automated test in CI with at least one refusal `[GUESS on cases]`: a taken time, confirm before insurance is verified, a file for a pending test, and finalize without the confirmation. The API's existing end-to-end test already covers the successful path, except downloads and the PDF.
+
+## 10. Questions
+
+- [ ] Is the diagnosis form right, given the two gaps in section 7? (a clinician, before 7 Jan)
+- [ ] May clinic staff see a draft diagnosis? This document says no.
+- [ ] Do Topple's technicians test at Topple's own sites, inside clinics, or both?
+- [ ] What operator name should the demo show?
