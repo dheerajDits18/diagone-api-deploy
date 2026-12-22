@@ -55,6 +55,7 @@ export interface SessionProfile {
 }
 
 const sha256 = (v: string) => createHash('sha256').update(v).digest('hex');
+const linkInvalid = () => new AppException('LINK_INVALID', 'This link has expired or was already used.', HttpStatus.BAD_REQUEST);
 const sessionExpired = () => new AppException('UNAUTHENTICATED', 'Session expired. Sign in again.', HttpStatus.UNAUTHORIZED);
 type RefreshOutcome = { ok: TokenPair } | { race: true } | { reused: { familyId: string; userId: string } } | { expired: true };
 const genericLoginError = () => new AppException('INVALID_CREDENTIALS', 'Email or password is incorrect.', HttpStatus.UNAUTHORIZED);
@@ -113,16 +114,25 @@ export class AuthService {
       await bcrypt.compare(password, '$2a$12$abcdefghijklmnopqrstuuJ0QJkCjV2kH6r5Q4z6pY9M8q1i0bNa'); // equalise timing
       throw genericLoginError();
     }
-    if (user.lockedUntil && user.lockedUntil > new Date()) {
-      throw new AppException('ACCOUNT_LOCKED', 'Too many failed sign-in attempts. Try again later or reset your password.', HttpStatus.UNAUTHORIZED);
-    }
     const ok = await bcrypt.compare(password, user.passwordHash);
+    const locked = !!user.lockedUntil && user.lockedUntil > new Date();
+    if (locked) {
+      // Only someone with the right password learns about the lock, so it does not reveal that an account exists.
+      if (ok) throw new AppException('ACCOUNT_LOCKED', 'Too many failed sign-in attempts. Try again in 15 minutes or reset your password.', HttpStatus.UNAUTHORIZED);
+      throw genericLoginError();
+    }
     if (!ok) {
-      const failed = user.failedLoginCount + 1;
-      await this.users.update(user.id, {
-        failedLoginCount: failed >= MAX_FAILED_LOGINS ? 0 : failed,
-        lockedUntil: failed >= MAX_FAILED_LOGINS ? new Date(Date.now() + LOCK_MINUTES * 60_000) : null,
-      });
+      // One statement, so parallel wrong attempts are all counted.
+      await this.users
+        .createQueryBuilder()
+        .update(UserEntity)
+        .set({
+          failedLoginCount: () => `CASE WHEN failed_login_count + 1 >= ${MAX_FAILED_LOGINS} THEN 0 ELSE failed_login_count + 1 END`,
+          lockedUntil: () => `CASE WHEN failed_login_count + 1 >= ${MAX_FAILED_LOGINS} THEN CAST(:lockUntil AS timestamptz) ELSE locked_until END`,
+        })
+        .where('id = :id', { id: user.id })
+        .setParameter('lockUntil', new Date(Date.now() + LOCK_MINUTES * 60_000))
+        .execute();
       await this.audit.log({ system: 'Auth' }, { category: 'session', action: 'Sign-in failed', detail: `Failed sign-in for user ${user.id}.`, entityId: user.id });
       throw genericLoginError();
     }
@@ -208,20 +218,38 @@ export class AuthService {
     const token = randomBytes(32).toString('base64url');
     await this.resetTokens.insert({ id: newId('prt'), userId: user.id, tokenHash: sha256(token), expiresAt: new Date(Date.now() + RESET_TTL_MINUTES * 60_000), usedAt: null });
     const link = `${this.config.get('APP_URL', { infer: true })}/reset-password?token=${token}`;
-    // Email gateway port: replace with SES (BAA) in production. Never log links in production.
+    // No email gateway yet (needs one with a BAA). Outside production the link goes to the log; in
+    // production an administrator gives the person a link with `npm run invite`. Never log links in production.
     if (this.config.get('NODE_ENV', { infer: true }) !== 'production') this.logger.log(`Password reset link for ${user.id}: ${link}`);
     await this.audit.log({ system: 'Auth' }, { category: 'session', action: 'Password reset requested', detail: `Reset link issued for user ${user.id}.`, entityId: user.id });
   }
 
+  /**
+   * Sets a password from a reset or invitation link. The link is claimed with a conditional update,
+   * so it works once even under parallel requests. Every other unused link for the account stops
+   * working, and every session is signed out.
+   */
   async resetPassword(token: string, newPassword: string): Promise<void> {
-    const row = await this.resetTokens.findOne({ where: { tokenHash: sha256(token) } });
-    if (!row || row.usedAt || row.expiresAt < new Date()) {
-      throw new AppException('UNAUTHENTICATED', 'This reset link is invalid or has expired.', HttpStatus.BAD_REQUEST);
-    }
-    await this.users.update(row.userId, { passwordHash: await AuthService.hashPassword(newPassword), passwordChangedAt: new Date(), failedLoginCount: 0, lockedUntil: null });
-    await this.resetTokens.update(row.id, { usedAt: new Date() });
-    await this.refreshTokens.update({ userId: row.userId, revokedAt: IsNull() }, { revokedAt: new Date() });
-    await this.audit.log({ system: 'Auth' }, { category: 'session', action: 'Password reset', detail: `Password reset for user ${row.userId}; all sessions signed out.`, entityId: row.userId });
+    const passwordHash = await AuthService.hashPassword(newPassword);
+    const { userId, invite } = await this.resetTokens.manager.transaction(async (m) => {
+      const links = m.getRepository(PasswordResetTokenEntity);
+      const row = await links.findOne({ where: { tokenHash: sha256(token) } });
+      if (!row || row.expiresAt < new Date()) throw linkInvalid();
+      const claimed = await links.createQueryBuilder().update().set({ usedAt: new Date() }).where('id = :id AND used_at IS NULL', { id: row.id }).execute();
+      if (claimed.affected !== 1) throw linkInvalid();
+      const user = await m.getRepository(UserEntity).findOneBy({ id: row.userId });
+      if (!user || user.status !== 'active') throw linkInvalid();
+      await m.getRepository(UserEntity).update(row.userId, { passwordHash, passwordChangedAt: new Date(), failedLoginCount: 0, lockedUntil: null });
+      await links.update({ userId: row.userId, usedAt: IsNull() }, { usedAt: new Date() });
+      await m.getRepository(RefreshTokenEntity).update({ userId: row.userId, revokedAt: IsNull() }, { revokedAt: new Date() });
+      return { userId: row.userId, invite: row.id.startsWith('inv') };
+    });
+    await this.audit.log(
+      { system: 'Auth' },
+      invite
+        ? { category: 'session', action: 'Invitation accepted', detail: `Password set from an invitation for user ${userId}.`, entityId: userId }
+        : { category: 'session', action: 'Password reset', detail: `Password reset for user ${userId}; all sessions signed out.`, entityId: userId },
+    );
   }
 
   /**

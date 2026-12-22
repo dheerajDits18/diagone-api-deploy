@@ -243,13 +243,77 @@ describe('Diagone API (e2e)', () => {
       expect((await login('dee@hillcountry-ear.example', 'Invited-Person-42')).status).toBe(200);
       const again = await http.post(`${API}/auth/reset-password`).send({ token, newPassword: 'Another-Person-42' });
       expect(again.status).toBe(400);
+      expect(again.body.error.code).toBe('LINK_INVALID');
       expect((await login('dee@hillcountry-ear.example', 'Another-Person-42')).status).toBe(401);
+    });
+
+    it('a link used by two requests at once sets the password once', async () => {
+      const token = await invite('us_marcus');
+      const [a, b] = await Promise.all([
+        http.post(`${API}/auth/reset-password`).send({ token, newPassword: 'Parallel-First-42' }),
+        http.post(`${API}/auth/reset-password`).send({ token, newPassword: 'Parallel-Second-42' }),
+      ]);
+      expect([a.status, b.status].sort()).toEqual([200, 400]);
+      const winner = a.status === 200 ? 'Parallel-First-42' : 'Parallel-Second-42';
+      expect((await session('marcus.webb@diagone.example', winner)).accessToken).toBeTruthy();
+    });
+
+    it('using a link ends every other unused link for the account', async () => {
+      const older = await invite('us_helena');
+      const newer = await invite('us_helena');
+      expectOk(await http.post(`${API}/auth/reset-password`).send({ token: newer, newPassword: 'Helena-Newer-42' }));
+      const r = await http.post(`${API}/auth/reset-password`).send({ token: older, newPassword: 'Helena-Older-42' });
+      expect(r.status).toBe(400);
+      expect(r.body.error.code).toBe('LINK_INVALID');
+    });
+
+    it('refuses an expired link and a link for an inactive account', async () => {
+      const expired = await invite('us_sam');
+      await app.get(DataSource).getRepository(PasswordResetTokenEntity).update(
+        { tokenHash: createHash('sha256').update(expired).digest('hex') },
+        { expiresAt: new Date(Date.now() - 1000) },
+      );
+      const r1 = await http.post(`${API}/auth/reset-password`).send({ token: expired, newPassword: 'Expired-Link-42' });
+      expect(r1.body.error?.code).toBe('LINK_INVALID');
+      const inactive = await invite('us_grace');
+      const r2 = await http.post(`${API}/auth/reset-password`).send({ token: inactive, newPassword: 'Inactive-User-42' });
+      expect(r2.status).toBe(400);
+      expect(r2.body.error.code).toBe('LINK_INVALID');
+    });
+
+    it('resending an invitation says no email was delivered', async () => {
+      const r = await as('super').post('/users/us_mei/resend-invitation');
+      expect(r.status).toBe(200);
+      expect(r.body.data.delivered).toBe(false);
+      expect(r.body.message).toMatch(/No email was sent/);
+    });
+
+    it('forgot-password does not claim an email was sent', async () => {
+      const r = await http.post(`${API}/auth/forgot-password`).send({ email: 'nobody.forgot@example.com' });
+      expectOk(r);
+      expect(r.body.message).toMatch(/no email was sent/i);
     });
 
     it('refuses an invitation link whose token is not exact', async () => {
       const token = await invite('us_brandt');
       const r = await http.post(`${API}/auth/reset-password`).send({ token: `${token}x`, newPassword: 'Invited-Person-42' });
       expect(r.status).toBe(400);
+      expect(r.body.error.code).toBe('LINK_INVALID');
+    });
+  });
+
+  describe('account lock (A-9)', () => {
+    const email = 'nora.haddad@diagone.example';
+
+    it('counts parallel wrong attempts, and only the right password learns about the lock', async () => {
+      const wrong = await Promise.all(Array.from({ length: 5 }, () => login(email, 'Wrong-Password-1')));
+      expect(wrong.every((r) => r.status === 401 && r.body.error.code === 'INVALID_CREDENTIALS')).toBe(true);
+      const stillWrong = await login(email, 'Wrong-Password-1');
+      expect(stillWrong.status).toBe(401);
+      expect(stillWrong.body.error.code).toBe('INVALID_CREDENTIALS');
+      const right = await login(email);
+      expect(right.status).toBe(401);
+      expect(right.body.error.code).toBe('ACCOUNT_LOCKED');
     });
   });
 
