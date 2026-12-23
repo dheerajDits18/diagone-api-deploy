@@ -18,7 +18,10 @@ export function dataSourceOptions(
     namingStrategy: new SnakeNamingStrategy(),
     synchronize: false,
     migrationsRun: false,
-    logging: opts.logging ? ['query', 'error'] : ['error'],
+    // TypeORM's error log prints the failed SQL with its parameters, which can hold patient data, so
+    // it is off unless DB_LOGGING is set (local debugging only). Errors still reach the exception
+    // filter, which maps the database's own checks to API errors and logs the rest without values.
+    logging: opts.logging ? ['query', 'error'] : false,
     ssl: opts.ssl ? { rejectUnauthorized: true } : false,
   };
 }

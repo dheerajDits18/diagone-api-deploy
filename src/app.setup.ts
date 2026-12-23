@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import helmet from 'helmet';
 import { clientIpMiddleware } from './common/client-ip';
 import { requestIdMiddleware } from './common/request-id.middleware';
+import { UuidParamsPipe } from './common/uuid-params.pipe';
 import type { Env } from './config/env';
 
 /** Shared by main.ts and the e2e tests so both run the same pipeline. */
@@ -24,6 +25,7 @@ export function configureApp(app: INestApplication): void {
     exposedHeaders: ['X-Request-Id'],
   });
   app.useGlobalPipes(
+    new UuidParamsPipe(),
     new ValidationPipe({
       whitelist: true,
       forbidNonWhitelisted: true,

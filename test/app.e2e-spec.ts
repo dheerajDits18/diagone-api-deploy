@@ -125,6 +125,15 @@ describe('Diagone API (e2e)', () => {
       expect(r.status).toBe(404);
     });
 
+    it('answers 404 for a record id that is not a UUID (an old order number)', async () => {
+      const r = await as('ops').get('/orders/DG-24117');
+      expect(r.status).toBe(404);
+      expect(r.body.error.code).toBe('NOT_FOUND');
+      const ok = await as('ops').get(`/orders/${S('DG-24117')}`);
+      expect(ok.status).toBe(200);
+      expect(ok.body.data.orderNumber).toBe('DG-24117');
+    });
+
     it('rejects anonymous requests with the error envelope', async () => {
       const r = await http.get(`${API}/orders`);
       expect(r.status).toBe(401);
