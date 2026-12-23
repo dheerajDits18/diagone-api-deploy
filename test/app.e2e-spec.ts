@@ -614,9 +614,8 @@ describe('Diagone API (e2e)', () => {
     it('a password change while impersonating ends the account\'s sessions and the impersonation token, and gives no tokens', async () => {
       await setPassword('us_sam', 'Sam-Password-1');
       const own = await session('sam.rivera@diagone.example', 'Sam-Password-1');
-      const imp = await as('super').post('/auth/impersonate/us_sam');
-      expect(imp.status).toBe(200);
-      const actingToken = imp.body.data.accessToken as string;
+      // The route refuses company users (D2), so the impersonation token is signed here, as the API would.
+      const actingToken = await app.get(JwtService).signAsync({ sub: 'us_sam', role: 'technician', imp: 'us_super', typ: 'access', ims: Date.now() });
       const r = await http.post(`${API}/auth/change-password`).set('Authorization', `Bearer ${actingToken}`).send({ currentPassword: 'Sam-Password-1', newPassword: 'Sam-Password-2' });
       expectOk(r);
       expect(r.body.data).toBeNull();
@@ -624,8 +623,14 @@ describe('Diagone API (e2e)', () => {
       expect((await me(actingToken)).status).toBe(401);
       // The admin's own session is not touched.
       expect((await as('super').get('/auth/me')).status).toBe(200);
-      const audit = await latestAudit('Impersonation started', 'us_sam');
-      expect(audit.detail).not.toMatch(/Sam|Rivera/);
+    });
+
+    it('a Super Admin cannot act as a company user (D2)', async () => {
+      for (const id of ['us_sam', 'us_owner', 'us_nb_ops']) {
+        const r = await as('super').post(`/auth/impersonate/${id}`);
+        expect(r.status, id).toBe(403);
+      }
+      expect((await as('ops').post('/auth/impersonate/us_sam')).status).toBe(403);
     });
 
     it('only a Super Admin can create an invitation link for a Super Admin (R11a)', async () => {
@@ -682,9 +687,9 @@ describe('Diagone API (e2e)', () => {
       expect(user.status).toBe(201);
       const userId = user.body.data.id;
 
-      const imp = await as('super').post(`/auth/impersonate/${userId}`);
-      expect(imp.status).toBe(200);
-      tokens.clerk = imp.body.data.accessToken;
+      const clerkToken = new URL((await issueInvitation(app.get(DataSource).getRepository(PasswordResetTokenEntity), userId, 'http://localhost:3000')).link).searchParams.get('token')!;
+      expectOk(await http.post(`${API}/auth/reset-password`).send({ token: clerkToken, newPassword: 'Bill-Clerk-Pass-1' }));
+      tokens.clerk = (await login('bill.clerk@diagone.example', 'Bill-Clerk-Pass-1')).body.data.accessToken;
 
       expect((await as('clerk').get('/orders')).status).toBe(403);
 
@@ -746,6 +751,29 @@ describe('Diagone API (e2e)', () => {
       expect((await as('super').get('/roles/front_desk')).status).toBe(404);
       expect((await as('super').patch('/admin/companies/co_default/roles/front_desk').send({ label: 'Front office' })).status).toBe(404);
       expectOk(await as('super').delete('/admin/companies/co_second/roles/front_desk'));
+    });
+
+    it('a user manager cannot give admin permissions they lack, or manage a user who has them (SA11)', async () => {
+      // Operations has user:manage but not role:manage, so it cannot make anyone a company owner.
+      const made = await as('ops').post('/users').send({ firstName: 'Ola', lastName: 'Up', email: 'ola.up@diagone.example', roleKey: 'company_owner' });
+      expect(made.status).toBe(403);
+      expect((await as('ops').patch('/users/us_priya').send({ roleKey: 'company_owner' })).status).toBe(403);
+      expect((await as('ops').patch('/users/us_owner').send({ status: 'inactive' })).status).toBe(403);
+      expect((await as('ops').post('/users/us_owner/resend-invitation')).status).toBe(403);
+      // The owner holds everything operations holds, so it manages operations users.
+      expectOk(await as('owner').patch('/users/us_priya').send({ title: 'Operations lead' }));
+      expectOk(await as('ops').patch('/users/us_priya').send({ title: 'Operations lead' }));
+    });
+
+    it('a user is linked only to their own company\'s practice, technician, provider and locations (SA4)', async () => {
+      const base = { firstName: 'Lin', lastName: 'Ked', roleKey: 'clinic' };
+      const other = await as('ops').post('/users').send({ ...base, email: 'lin.ked@diagone.example', practiceId: 'pr_nb_riverside' });
+      expect(other.status).toBe(400);
+      expect(other.body.error.details.fields).toEqual(['practiceId']);
+      expect((await as('ops').patch('/users/us_luis').send({ technicianId: 't_nb_ada' })).status).toBe(400);
+      expect((await as('ops').patch('/users/us_luis').send({ locationIds: ['dl_austin_s', 'dl_nb_tulsa'] })).status).toBe(400);
+      expect((await as('nbOwner').patch('/users/us_nb_clinic').send({ referringProviderId: 'rp_patel' })).status).toBe(400);
+      expect((await as('ops').post('/users').send({ ...base, email: 'lin.ked@diagone.example', practiceId: 'pr_lakeside' })).status).toBe(201);
     });
 
     it('the super admin role cannot be edited or deleted', async () => {
