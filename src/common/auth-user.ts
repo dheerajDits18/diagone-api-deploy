@@ -19,7 +19,6 @@ export interface AuthUser {
   technicianId: string | null;
   referringProviderId: string | null;
   locationIds: string[];
-  groupIds: string[];
   /** Refresh-token family of the signed-in session (the access token's `sid`). Absent for impersonation tokens. */
   sessionId?: string;
   /** Access tokens issued before this time are refused. */

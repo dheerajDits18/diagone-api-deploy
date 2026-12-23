@@ -14,7 +14,10 @@ describe('StorageService with an S3 bucket', () => {
 
   beforeAll(async () => {
     server = createServer((req, res) => {
-      seen.push({ method: req.method, auth: String(req.headers.authorization ?? '').slice(0, 16) });
+      seen.push({
+        method: req.method,
+        auth: String(req.headers.authorization ?? '').slice(0, 16),
+      });
       const chunks: Buffer[] = [];
       req.on('data', (c: Buffer) => chunks.push(c));
       req.on('end', () => {
@@ -22,13 +25,27 @@ describe('StorageService with an S3 bucket', () => {
         if (req.method === 'PUT') {
           objects.set(key, Buffer.concat(chunks));
           res.writeHead(200, { ETag: '"x"' }).end();
-        } else if (objects.has(key)) res.writeHead(200, { 'Content-Length': objects.get(key)!.length }).end(objects.get(key));
-        else res.writeHead(404, { 'Content-Type': 'application/xml' }).end('<Error><Code>NoSuchKey</Code></Error>');
+        } else if (objects.has(key))
+          res
+            .writeHead(200, { 'Content-Length': objects.get(key)!.length })
+            .end(objects.get(key));
+        else
+          res
+            .writeHead(404, { 'Content-Type': 'application/xml' })
+            .end('<Error><Code>NoSuchKey</Code></Error>');
       });
     });
     await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
     const port = (server.address() as AddressInfo).port;
-    const config = { get: () => ({ endpoint: `http://127.0.0.1:${port}`, region: 'auto', bucket: 'b', accessKeyId: 'k', secretAccessKey: 's' }) } as unknown as ConfigService<never, true>;
+    const config = {
+      get: () => ({
+        endpoint: `http://127.0.0.1:${port}`,
+        region: 'auto',
+        bucket: 'b',
+        accessKeyId: 'k',
+        secretAccessKey: 's',
+      }),
+    } as unknown as ConfigService<never, true>;
     storage = new StorageService({} as DataSource, config);
   });
   afterAll(() => new Promise<void>((ok) => server.close(() => ok())));
@@ -36,10 +53,12 @@ describe('StorageService with an S3 bucket', () => {
   it('stores the bytes in the bucket and reads them back', async () => {
     const bytes = Buffer.from('%PDF-1.4 test bytes');
     const stored = await storage.put('orders/DG-1', 'a b.pdf', bytes);
-    expect(stored.storageKey).toMatch(/^orders\/DG-1\/f_.*a_b\.pdf$/);
+    expect(stored.storageKey).toMatch(/^orders\/DG-1\/[0-9a-f-]{36}_a_b\.pdf$/);
     expect(objects.get(`/b/${stored.storageKey}`)?.equals(bytes)).toBe(true);
     expect((await storage.get(stored.storageKey)).equals(bytes)).toBe(true);
-    expect(seen.every((s) => s.auth?.startsWith('AWS4-HMAC-SHA256'))).toBe(true);
+    expect(seen.every((s) => s.auth?.startsWith('AWS4-HMAC-SHA256'))).toBe(
+      true,
+    );
   });
 
   it('throws for a key that is not in the bucket', async () => {

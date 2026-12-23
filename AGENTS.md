@@ -6,20 +6,20 @@ NestJS 12, strict TypeScript, Node 22.12 or later, PostgreSQL 16, TypeORM 1.x. (
 
 ## Commands
 
-| Task | Command |
-|---|---|
-| Install | `npm install`, then `cp .env.example .env` |
-| Run | `npm run start:dev` (port 4000, docs at `/api/docs`, health at `/health`) |
-| Build, run built app | `npm run build`, `npm run start:prod` |
-| Type check | `npm run typecheck` |
-| Format changed files | `npx prettier --write <files>` (`npm run format` does the whole repo; ask first) |
-| Unit tests | `npm test` |
-| One unit test file | `npx vitest run src/modules/orders/order-state.spec.ts` |
-| End-to-end tests | `npm run test:e2e` (needs PostgreSQL) |
-| New migration | `npm run migration:generate -- src/database/migrations/Name` |
-| Apply, undo migration | `npm run migration:run`, `npm run migration:revert` |
-| Load demo data | `npm run seed` |
-| Wipe and reload demo data | `npm run seed:reset` |
+| Task                      | Command                                                                          |
+| ------------------------- | -------------------------------------------------------------------------------- |
+| Install                   | `npm install`, then `cp .env.example .env`                                       |
+| Run                       | `npm run start:dev` (port 4000, docs at `/api/docs`, health at `/health`)        |
+| Build, run built app      | `npm run build`, `npm run start:prod`                                            |
+| Type check                | `npm run typecheck`                                                              |
+| Format changed files      | `npx prettier --write <files>` (`npm run format` does the whole repo; ask first) |
+| Unit tests                | `npm test`                                                                       |
+| One unit test file        | `npx vitest run src/modules/orders/order-state.spec.ts`                          |
+| End-to-end tests          | `npm run test:e2e` (needs PostgreSQL)                                            |
+| New migration             | `npm run migration:generate -- src/database/migrations/Name`                     |
+| Apply, undo migration     | `npm run migration:run`, `npm run migration:revert`                              |
+| Load demo data            | `npm run seed`                                                                   |
+| Wipe and reload demo data | `npm run seed:reset`                                                             |
 
 There is no lint script yet and no CI. The README mentions `docker compose`, but there is no compose file, so bring your own PostgreSQL.
 
@@ -28,7 +28,7 @@ There is no lint script yet and no CI. The README mentions `docker compose`, but
 - `seed:reset` **drops the whole schema**. It is blocked only when `NODE_ENV=production`, so a laptop whose `DATABASE_URL` points to staging will wipe staging. Check `DATABASE_URL` first, every time.
 - `test:e2e` also drops and reseeds its database. It uses `TEST_DATABASE_URL`, or `diagone_test` on localhost. Never point it at staging.
 - The Docker image applies migrations each time it starts. A merged migration reaches staging on the next deploy.
-- Never edit a migration that has run on staging. Add a new one and register it in `src/database/migrations/index.ts`.
+- Never edit a migration that has run on staging. Add a new one and register it in `src/database/migrations/index.ts`. (One exception, agreed on 23 Dec 2026: the five early migrations were replaced by `1799000000000-Baseline`, and staging is reset once when it is first deployed.)
 
 ## Where things are
 
@@ -44,15 +44,15 @@ test/              app.e2e-spec.ts: runs one order through all four flows
 
 Order code is in `src/modules/orders/`:
 
-| Flow | File |
-|---|---|
-| Order | `services/orders.service.ts` |
-| Slots | `services/availability.service.ts`, `common/utils/scheduling.ts` (windows and hold rules are constants) |
-| Confirm and assign | `services/booking.service.ts` |
-| Result upload | `services/testing.service.ts` |
-| Report | `services/report.service.ts`, `services/delivery.gateway.ts` |
-| Status rules | `order-state.ts` |
-| Order response | `order.mapper.ts` |
+| Flow               | File                                                                                                    |
+| ------------------ | ------------------------------------------------------------------------------------------------------- |
+| Order              | `services/orders.service.ts`                                                                            |
+| Slots              | `services/availability.service.ts`, `common/utils/scheduling.ts` (windows and hold rules are constants) |
+| Confirm and assign | `services/booking.service.ts`                                                                           |
+| Result upload      | `services/testing.service.ts`                                                                           |
+| Report             | `services/report.service.ts`, `services/delivery.gateway.ts`                                            |
+| Status rules       | `order-state.ts`                                                                                        |
+| Order response     | `order.mapper.ts`                                                                                       |
 
 ## Patterns to follow
 

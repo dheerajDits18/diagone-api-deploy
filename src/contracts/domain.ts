@@ -55,9 +55,9 @@ export interface PracticeContact {
   email: string;
   phone: string;
   locationId: string;
-  role: "Practice Admin" | "Practice Staff";
+  role: 'Practice Admin' | 'Practice Staff';
   title: string;
-  status: "active" | "inactive";
+  status: 'active' | 'inactive';
   notify: NotificationPrefs;
 }
 
@@ -96,8 +96,8 @@ export interface Practice {
   billingAddress?: Address;
   color: string;
   transactionId?: string;
-  status: "onboarding" | "active" | "inactive";
-  billingType: "by_test" | "by_patient";
+  status: 'onboarding' | 'active' | 'inactive';
+  billingType: 'by_test' | 'by_patient';
   requiresTwoFactor: boolean;
   workingHours: WorkingHours;
   locations: PracticeLocation[];
@@ -147,7 +147,7 @@ export interface TestType {
   testingPrompt: string;
 }
 
-export type QuestionType = "yes_no" | "single_choice" | "multi_choice" | "text";
+export type QuestionType = 'yes_no' | 'single_choice' | 'multi_choice' | 'text';
 
 export interface Question {
   id: string;
@@ -166,7 +166,7 @@ export interface QuestionSet {
   id: string;
   name: string;
   version: number;
-  scope: "medical_history" | "test";
+  scope: 'medical_history' | 'test';
   testId?: string;
   questions: Question[];
 }
@@ -203,7 +203,7 @@ export interface Patient {
   firstName: string;
   lastName: string;
   dob: ISODate;
-  sex: "F" | "M" | "X";
+  sex: 'F' | 'M' | 'X';
   phone: string;
   email: string;
   language: string;
@@ -215,29 +215,29 @@ export interface Patient {
  * Orders, scheduling, insurance
  * ------------------------------------------------------------------------- */
 
-export type OrderSource = "portal" | "fax" | "email";
+export type OrderSource = 'portal' | 'fax' | 'email';
 
 export type OrderStatus =
-  | "draft"
-  | "received"
-  | "needs_information"
-  | "new"
-  | "insurance_verified"
-  | "scheduled"
-  | "no_show"
-  | "test_in_progress"
-  | "test_performed"
-  | "pending_result"
-  | "report_in_progress"
-  | "result_finalized"
-  | "delivered"
-  | "delivery_failed"
-  | "closed"
-  | "cancelled";
+  | 'draft'
+  | 'received'
+  | 'needs_information'
+  | 'new'
+  | 'insurance_verified'
+  | 'scheduled'
+  | 'no_show'
+  | 'test_in_progress'
+  | 'test_performed'
+  | 'pending_result'
+  | 'report_in_progress'
+  | 'result_finalized'
+  | 'delivered'
+  | 'delivery_failed'
+  | 'closed'
+  | 'cancelled';
 
-export type OrderTestStatus = "pending" | "performed" | "declined" | "skipped";
+export type OrderTestStatus = 'pending' | 'performed' | 'declined' | 'skipped';
 
-export type InsuranceResult = "checking" | "covered" | "self_pay" | "denied";
+export type InsuranceResult = 'checking' | 'covered' | 'self_pay' | 'denied';
 
 export interface TestInsurance {
   priorAuthRequired: boolean;
@@ -251,7 +251,7 @@ export interface TestInsurance {
 export interface Signature {
   id: string;
   signerName: string;
-  signerRole: "patient" | "technician" | "doctor";
+  signerRole: 'patient' | 'technician' | 'doctor';
   /** PNG data URL of the drawn signature (or null for click-to-attest signatures). */
   image: string | null;
   signedAt: ISODateTime;
@@ -289,7 +289,7 @@ export interface TimeWindow {
   end: string; // "09:30"
 }
 
-export type HoldStatus = "active" | "confirmed" | "released" | "expired";
+export type HoldStatus = 'active' | 'confirmed' | 'released' | 'expired';
 
 export interface BookingHold {
   status: HoldStatus;
@@ -302,7 +302,13 @@ export interface BookingHold {
   releaseAt: ISODateTime;
 }
 
-export type AppointmentStatus = "requested" | "scheduled" | "in_progress" | "completed" | "no_show" | "cancelled";
+export type AppointmentStatus =
+  | 'requested'
+  | 'scheduled'
+  | 'in_progress'
+  | 'completed'
+  | 'no_show'
+  | 'cancelled';
 
 export interface Appointment {
   id: string;
@@ -314,15 +320,15 @@ export interface Appointment {
 }
 
 export type DocumentKind =
-  | "demographics"
-  | "insurance_card"
-  | "hearing_test"
-  | "office_notes"
-  | "referral"
-  | "testing_information"
-  | "declination_report"
-  | "superbill"
-  | "final_report";
+  | 'demographics'
+  | 'insurance_card'
+  | 'hearing_test'
+  | 'office_notes'
+  | 'referral'
+  | 'testing_information'
+  | 'declination_report'
+  | 'superbill'
+  | 'final_report';
 
 export interface OrderDocument {
   id: string;
@@ -340,8 +346,8 @@ export interface Icd10Code {
   description: string;
 }
 
-export type DeliveryChannel = "email" | "fax";
-export type DeliveryStatus = "queued" | "sent" | "delivered" | "failed";
+export type DeliveryChannel = 'email' | 'fax';
+export type DeliveryStatus = 'queued' | 'sent' | 'delivered' | 'failed';
 
 export interface ReportDelivery {
   id: string;
@@ -352,7 +358,7 @@ export interface ReportDelivery {
   error?: string;
 }
 
-export type NormalAbnormal = "normal" | "abnormal" | "";
+export type NormalAbnormal = 'normal' | 'abnormal' | '';
 
 /** Doctor's diagnosis form, field for field with the design. */
 export interface DiagnosisReport {
@@ -396,21 +402,24 @@ export interface AppointmentRecord {
   locationId: string;
   assignedTests: number;
   scheduledOn: ISODate;
-  status: "new" | "confirmed" | "rescheduled" | "done" | "cancelled" | "no_show";
+  status:
+    'new' | 'confirmed' | 'rescheduled' | 'done' | 'cancelled' | 'no_show';
   editedAt: ISODateTime;
   editor: string;
 }
 
 export interface OrderNote {
   id: string;
-  kind: "operation" | "technician";
+  kind: 'operation' | 'technician';
   author: string;
   text: string;
   at: ISODateTime;
 }
 
 export interface Order {
-  id: string; // "DG-24117"
+  id: string; // UUID: use it in URLs and API calls
+  /** What people see, e.g. "DG-24117". Unique within the company. */
+  orderNumber: string;
   source: OrderSource;
   status: OrderStatus;
   practiceId: string;
@@ -427,7 +436,7 @@ export interface Order {
   technicianNote: string;
   appointment?: Appointment;
   hold?: BookingHold;
-  insurancePaymentType: "insurance" | "self_pay";
+  insurancePaymentType: 'insurance' | 'self_pay';
   patientCallConfirmed: boolean;
   documents: OrderDocument[];
   intakeItemId?: string;
@@ -449,8 +458,9 @@ export interface Order {
  * Intake, billing, activity, notifications
  * ------------------------------------------------------------------------- */
 
-export type IntakeChannel = "fax" | "email";
-export type IntakeStatus = "new" | "in_review" | "needs_information" | "converted" | "deleted";
+export type IntakeChannel = 'fax' | 'email';
+export type IntakeStatus =
+  'new' | 'in_review' | 'needs_information' | 'converted' | 'deleted';
 
 export interface IntakeItem {
   id: string;
@@ -460,7 +470,7 @@ export interface IntakeItem {
   receivedAt: ISODateTime;
   pages: number;
   subject: string;
-  tag: "referral" | "insurance" | "records" | "other";
+  tag: 'referral' | 'insurance' | 'records' | 'other';
   status: IntakeStatus;
   extracted: {
     patientName: string;
@@ -472,7 +482,7 @@ export interface IntakeItem {
   orderId?: string;
 }
 
-export type InvoiceStatus = "draft" | "issued" | "settled_offline" | "void";
+export type InvoiceStatus = 'draft' | 'issued' | 'settled_offline' | 'void';
 
 export interface InvoiceLine {
   orderId: string;
@@ -494,7 +504,18 @@ export interface Invoice {
   settledNote?: string;
 }
 
-export type AuditCategory = "order" | "booking" | "insurance" | "testing" | "signature" | "report" | "phi_access" | "intake" | "billing" | "session" | "admin";
+export type AuditCategory =
+  | 'order'
+  | 'booking'
+  | 'insurance'
+  | 'testing'
+  | 'signature'
+  | 'report'
+  | 'phi_access'
+  | 'intake'
+  | 'billing'
+  | 'session'
+  | 'admin';
 
 export interface AuditEvent {
   id: string;
@@ -510,7 +531,7 @@ export interface AuditEvent {
 
 export interface AppNotification {
   id: string;
-  audience: import("./rbac").RoleKey[];
+  audience: import('./rbac').RoleKey[];
   title: string;
   body: string;
   at: ISODateTime;
@@ -522,8 +543,6 @@ export interface AppNotification {
  * Users, groups, roles, training, messages, open slots
  * ------------------------------------------------------------------------- */
 
-export type UserRole = "Admin" | "Operator" | "Technician" | "Doctor" | "Leader";
-
 export interface AppUser {
   id: string;
   firstName: string;
@@ -532,48 +551,24 @@ export interface AppUser {
   phone: string;
   officePhone: string;
   officeExt: string;
-  role: UserRole;
   title: string;
-  groupIds: string[];
   state: string;
   city: string;
+  /** Diagone locations the user works at (scope `location`). Stored in `user_location`. */
   locationIds: string[];
   primaryLocationId?: string;
-  status: "active" | "inactive";
+  status: 'active' | 'inactive';
   technicianId?: string;
   /** Portal role (see RoleDefinition) that drives permissions and data scope. */
-  roleKey?: import("./rbac").RoleKey;
+  roleKey?: import('./rbac').RoleKey;
 }
-
-export type PermissionType = "include" | "exclude" | "all";
-
-export interface GroupPermission {
-  category: "Region" | "State" | "Practice" | "Location";
-  type: PermissionType;
-  options: string[];
-}
-
-export interface UserGroup {
-  id: string;
-  name: string;
-  permissions: GroupPermission[];
-}
-
-export type CrudKey = "create" | "read" | "update" | "delete";
-export interface ModulePermission {
-  module: string;
-  enabled: boolean;
-  crud: Record<CrudKey, boolean>;
-  children?: ModulePermission[];
-}
-export type RoleMatrix = Record<string, ModulePermission[]>;
 
 export interface Course {
   id: string;
   name: string;
   description: string;
   contentFile: string;
-  cover: "lab" | "tablet" | "ear" | "balance" | "none";
+  cover: 'lab' | 'tablet' | 'ear' | 'balance' | 'none';
   audience: string[];
   createdAt: ISODateTime;
 }
@@ -590,9 +585,9 @@ export interface MessageThread {
   id: string;
   subject: string;
   counterpart: string;
-  counterpartKind: "practice" | "patient" | "team";
+  counterpartKind: 'practice' | 'patient' | 'team';
   orderId?: string;
-  audience: import("./rbac").RoleKey[];
+  audience: import('./rbac').RoleKey[];
   unread: boolean;
   messages: MessageItem[];
 }
@@ -600,7 +595,7 @@ export interface MessageThread {
 export interface SlotConfig {
   id: string;
   locationId: string;
-  occurrence: "Weekly" | "Monthly" | "Daily";
+  occurrence: 'Weekly' | 'Monthly' | 'Daily';
   startDate: ISODate;
   endDate: ISODate;
   windows: string[]; // ["w1".."w5"]
@@ -609,7 +604,7 @@ export interface SlotConfig {
 
 export interface Task {
   id: string;
-  audience: import("./rbac").RoleKey[];
+  audience: import('./rbac').RoleKey[];
   title: string;
   orderId?: string;
   due: ISODate;
@@ -619,10 +614,10 @@ export interface Task {
 /* ------------------------------- companies ------------------------------- */
 
 /** An operator: the company that buys Diagone. Its users only ever see its own records. */
-export type CompanyStatus = "active" | "suspended";
+export type CompanyStatus = 'active' | 'suspended';
 
 /** Where a company owner's invitation stands: a live link, a password set, or only ended links. */
-export type InvitationState = "pending" | "accepted" | "expired";
+export type InvitationState = 'pending' | 'accepted' | 'expired';
 
 export interface CompanyOwner {
   id: string;

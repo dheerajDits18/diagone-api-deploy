@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
 
-/** Atomic counters for human-readable numbers (order numbers, MRNs). */
+/** Atomic counters for human-readable numbers (order numbers, MRNs), one sequence per company. */
 @Injectable()
 export class CounterService {
   async next(m: EntityManager, key: string, start: number): Promise<number> {
@@ -14,7 +14,8 @@ export class CounterService {
     return rows[0].value;
   }
 
-  async nextOrderId(m: EntityManager): Promise<string> {
-    return `DG-${await this.next(m, 'order', 24200)}`;
+  /** The next order number in a company, e.g. DG-24201. Each company has its own sequence (D10). */
+  async nextOrderNumber(m: EntityManager, companyId: string): Promise<string> {
+    return `DG-${await this.next(m, `order:${companyId}`, 24200)}`;
   }
 }

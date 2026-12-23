@@ -15,19 +15,40 @@ export interface AuditInput {
 }
 
 /** A system actor may name the company the event belongs to; with none it is a platform event. */
-export type Actor = Pick<AuthUser, 'id' | 'name' | 'companyId' | 'roleLabel' | 'ip' | 'requestId' | 'impersonatorId'> | { system: string; companyId?: string | null };
+export type Actor =
+  | Pick<
+      AuthUser,
+      | 'id'
+      | 'name'
+      | 'companyId'
+      | 'roleLabel'
+      | 'ip'
+      | 'requestId'
+      | 'impersonatorId'
+    >
+  | { system: string; companyId?: string | null };
 
 /** Append-only audit trail. Writes join the caller's transaction when a manager is passed. */
 @Injectable()
 export class AuditService {
-  constructor(@InjectRepository(AuditEventEntity) private readonly repo: Repository<AuditEventEntity>) {}
+  constructor(
+    @InjectRepository(AuditEventEntity)
+    private readonly repo: Repository<AuditEventEntity>,
+  ) {}
 
-  async log(actor: Actor, input: AuditInput, manager?: EntityManager): Promise<void> {
+  async log(
+    actor: Actor,
+    input: AuditInput,
+    manager?: EntityManager,
+  ): Promise<void> {
     const repo = manager ? manager.getRepository(AuditEventEntity) : this.repo;
     const isSystem = 'system' in actor;
-    const detail = !isSystem && actor.impersonatorId ? `${input.detail} (impersonated by ${actor.impersonatorId})` : input.detail;
+    const detail =
+      !isSystem && actor.impersonatorId
+        ? `${input.detail} (impersonated by ${actor.impersonatorId})`
+        : input.detail;
     await repo.insert({
-      id: newId('ev'),
+      id: newId(),
       at: new Date(),
       companyId: actor.companyId ?? null,
       actorUserId: isSystem ? null : actor.id,

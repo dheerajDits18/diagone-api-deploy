@@ -2,10 +2,17 @@ import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, In } from 'typeorm';
 import type { Practice, ReferringProvider } from '../../contracts/domain';
-import { companyOf, hasPermission, type AuthUser } from '../../common/auth-user';
+import {
+  companyOf,
+  hasPermission,
+  type AuthUser,
+} from '../../common/auth-user';
 import { badRequest, conflict, forbidden, notFound } from '../../common/errors';
-import { newId } from '../../common/utils/ids';
-import { AccessPolicyService, companyKey } from '../../core/access-policy.service';
+import { NO_ID, newId } from '../../common/utils/ids';
+import {
+  AccessPolicyService,
+  companyKey,
+} from '../../core/access-policy.service';
 import { AuditService } from '../../core/audit.service';
 import { StorageService } from '../../core/storage.service';
 import {
@@ -20,11 +27,28 @@ import {
   type DocumentKind,
 } from '../../database/entities';
 import { documentDto } from '../orders/order.mapper';
-import type { BundleDto, ContactDto, CreatePracticeDto, PanelEntryPatchDto, PracticeLocationDto, ProviderDto, UpdatePracticeDto } from './practice.dto';
+import type {
+  BundleDto,
+  ContactDto,
+  CreatePracticeDto,
+  PanelEntryPatchDto,
+  PracticeLocationDto,
+  ProviderDto,
+  UpdatePracticeDto,
+} from './practice.dto';
 
-const RELATIONS = { locations: true, contacts: true, panel: true, bundles: true, documents: true } as const;
+const RELATIONS = {
+  locations: true,
+  contacts: true,
+  panel: true,
+  bundles: true,
+  documents: true,
+} as const;
 
-export function practiceDto(p: PracticeEntity, tests: TestTypeEntity[]): Practice {
+export function practiceDto(
+  p: PracticeEntity,
+  tests: TestTypeEntity[],
+): Practice {
   const order = new Map(tests.map((t, i) => [t.id, i]));
   return {
     id: p.id,
@@ -43,16 +67,66 @@ export function practiceDto(p: PracticeEntity, tests: TestTypeEntity[]): Practic
     billingType: p.billingType,
     requiresTwoFactor: p.requiresTwoFactor,
     workingHours: p.workingHours,
-    locations: [...(p.locations ?? [])].sort((a, b) => +a.createdAt - +b.createdAt).map((l) => ({ id: l.id, name: l.name, address: { line1: l.addressLine1, city: l.city, state: l.state, zip: l.postalCode }, geo: { lat: l.lat, lng: l.lng } })),
-    customPanel: [...(p.panel ?? [])].sort((a, b) => (order.get(a.testId) ?? 99) - (order.get(b.testId) ?? 99)).map((e) => ({ testId: e.testId, price: e.price, inPanel: e.inPanel, defaultSelected: e.defaultSelected })),
-    bundles: (p.bundles ?? []).filter((b) => b.isActive).map((b) => ({ id: b.id, whenCpts: b.whenCpts, billAsCpt: b.billAsCpt, name: b.name, price: b.price })),
-    contacts: [...(p.contacts ?? [])].sort((a, b) => +a.createdAt - +b.createdAt).map((c) => ({ id: c.id, name: c.name, email: c.email, phone: c.phone, locationId: c.locationId, role: c.role, title: c.title, status: c.status, notify: c.notify })),
-    documents: [...(p.documents ?? [])].sort((a, b) => +a.uploadedAt - +b.uploadedAt).map(documentDto),
+    locations: [...(p.locations ?? [])]
+      .sort((a, b) => +a.createdAt - +b.createdAt)
+      .map((l) => ({
+        id: l.id,
+        name: l.name,
+        address: {
+          line1: l.addressLine1,
+          city: l.city,
+          state: l.state,
+          zip: l.postalCode,
+        },
+        geo: { lat: l.lat, lng: l.lng },
+      })),
+    customPanel: [...(p.panel ?? [])]
+      .sort((a, b) => (order.get(a.testId) ?? 99) - (order.get(b.testId) ?? 99))
+      .map((e) => ({
+        testId: e.testId,
+        price: e.price,
+        inPanel: e.inPanel,
+        defaultSelected: e.defaultSelected,
+      })),
+    bundles: (p.bundles ?? [])
+      .filter((b) => b.isActive)
+      .map((b) => ({
+        id: b.id,
+        whenCpts: b.whenCpts,
+        billAsCpt: b.billAsCpt,
+        name: b.name,
+        price: b.price,
+      })),
+    contacts: [...(p.contacts ?? [])]
+      .sort((a, b) => +a.createdAt - +b.createdAt)
+      .map((c) => ({
+        id: c.id,
+        name: c.name,
+        email: c.email,
+        phone: c.phone,
+        locationId: c.locationId,
+        role: c.role,
+        title: c.title,
+        status: c.status,
+        notify: c.notify,
+      })),
+    documents: [...(p.documents ?? [])]
+      .sort((a, b) => +a.uploadedAt - +b.uploadedAt)
+      .map(documentDto),
   };
 }
 
 export function providerDto(r: ReferringProviderEntity): ReferringProvider {
-  return { id: r.id, practiceId: r.practiceId, name: r.name, npi: r.npi, title: r.title, ...(r.email ? { email: r.email } : {}), ...(r.phone ? { phone: r.phone } : {}), ...(r.providerType ? { providerType: r.providerType } : {}) };
+  return {
+    id: r.id,
+    practiceId: r.practiceId,
+    name: r.name,
+    npi: r.npi,
+    title: r.title,
+    ...(r.email ? { email: r.email } : {}),
+    ...(r.phone ? { phone: r.phone } : {}),
+    ...(r.providerType ? { providerType: r.providerType } : {}),
+  };
 }
 
 /** NPI check digit (Luhn over "80840" + first 9 digits). */
@@ -81,31 +155,61 @@ export class PracticesService {
   ) {}
 
   private tests() {
-    return this.ds.getRepository(TestTypeEntity).find({ order: { createdAt: 'ASC' } });
+    return this.ds
+      .getRepository(TestTypeEntity)
+      .find({ order: { createdAt: 'ASC' } });
   }
 
   async list(user: AuthUser): Promise<Practice[]> {
     const company = companyKey(user);
-    const where = user.scope === 'practice' && !user.isSuperAdmin ? { id: user.practiceId ?? '__none__', companyId: company } : { companyId: company };
-    const [rows, tests] = await Promise.all([this.ds.getRepository(PracticeEntity).find({ where, relations: RELATIONS, order: { name: 'ASC' } }), this.tests()]);
+    const where =
+      user.scope === 'practice' && !user.isSuperAdmin
+        ? { id: user.practiceId ?? NO_ID, companyId: company }
+        : { companyId: company };
+    const [rows, tests] = await Promise.all([
+      this.ds
+        .getRepository(PracticeEntity)
+        .find({ where, relations: RELATIONS, order: { name: 'ASC' } }),
+      this.tests(),
+    ]);
     return rows.map((p) => practiceDto(p, tests));
   }
 
   async get(user: AuthUser, id: string): Promise<Practice> {
-    const p = this.access.assertPractice(user, await this.ds.getRepository(PracticeEntity).findOne({ where: { id }, relations: RELATIONS }));
+    const p = this.access.assertPractice(
+      user,
+      await this.ds
+        .getRepository(PracticeEntity)
+        .findOne({ where: { id }, relations: RELATIONS }),
+    );
     return practiceDto(p, await this.tests());
   }
 
   /** Practice admins edit their own practice; Diagone admins edit any. */
-  private async assertCanEdit(user: AuthUser, practiceId: string): Promise<void> {
-    this.access.assertPractice(user, await this.ds.getRepository(PracticeEntity).findOne({ where: { id: practiceId }, select: { id: true, companyId: true } }));
+  private async assertCanEdit(
+    user: AuthUser,
+    practiceId: string,
+  ): Promise<void> {
+    this.access.assertPractice(
+      user,
+      await this.ds
+        .getRepository(PracticeEntity)
+        .findOne({
+          where: { id: practiceId },
+          select: { id: true, companyId: true },
+        }),
+    );
     if (hasPermission(user, 'practice:admin')) return;
-    if (hasPermission(user, 'practice:manage') && user.practiceId === practiceId) return;
+    if (
+      hasPermission(user, 'practice:manage') &&
+      user.practiceId === practiceId
+    )
+      return;
     throw forbidden('You cannot change this practice.');
   }
 
   async create(user: AuthUser, dto: CreatePracticeDto): Promise<Practice> {
-    const id = newId('pr');
+    const id = newId();
     await this.ds.transaction(async (m) => {
       await m.getRepository(PracticeEntity).insert({
         id,
@@ -124,116 +228,353 @@ export class PracticesService {
         status: dto.status ?? 'onboarding',
         billingType: dto.billingType ?? 'by_test',
         requiresTwoFactor: dto.requiresTwoFactor ?? false,
-        workingHours: dto.workingHours ?? { start: '08:00', end: '17:30', days: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'] },
+        workingHours: dto.workingHours ?? {
+          start: '08:00',
+          end: '17:30',
+          days: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'],
+        },
       });
       // Every active test starts in the panel at list price 0 until pricing is set.
-      const tests = await m.getRepository(TestTypeEntity).find({ where: { isActive: true } });
-      if (tests.length) await m.getRepository(PanelEntryEntity).insert(tests.map((t) => ({ id: newId('pe'), practiceId: id, testId: t.id, price: 0, inPanel: true, defaultSelected: false })));
-      await this.audit.log(user, { category: 'admin', action: 'Practice added', detail: dto.name, entityId: id }, m);
+      const tests = await m
+        .getRepository(TestTypeEntity)
+        .find({ where: { isActive: true } });
+      if (tests.length)
+        await m
+          .getRepository(PanelEntryEntity)
+          .insert(
+            tests.map((t) => ({
+              id: newId(),
+              practiceId: id,
+              testId: t.id,
+              price: 0,
+              inPanel: true,
+              defaultSelected: false,
+            })),
+          );
+      await this.audit.log(
+        user,
+        {
+          category: 'admin',
+          action: 'Practice added',
+          detail: dto.name,
+          entityId: id,
+        },
+        m,
+      );
     });
     return this.get(user, id);
   }
 
-  async update(user: AuthUser, id: string, dto: UpdatePracticeDto): Promise<Practice> {
+  async update(
+    user: AuthUser,
+    id: string,
+    dto: UpdatePracticeDto,
+  ): Promise<Practice> {
     await this.assertCanEdit(user, id);
     await this.ds.transaction(async (m) => {
-      const p = await m.getRepository(PracticeEntity).findOne({ where: { id }, lock: { mode: 'pessimistic_write' } });
+      const p = await m
+        .getRepository(PracticeEntity)
+        .findOne({ where: { id }, lock: { mode: 'pessimistic_write' } });
       if (!p) throw notFound('Practice');
-      if (dto.version !== undefined && dto.version !== p.version) throw conflict('VERSION_CONFLICT', 'Someone else changed this practice. Reload and try again.');
-      if ((dto.status || dto.billingType || dto.transactionId) && !hasPermission(user, 'practice:admin')) throw forbidden('Only Diagone can change status and billing settings.');
+      if (dto.version !== undefined && dto.version !== p.version)
+        throw conflict(
+          'VERSION_CONFLICT',
+          'Someone else changed this practice. Reload and try again.',
+        );
+      if (
+        (dto.status || dto.billingType || dto.transactionId) &&
+        !hasPermission(user, 'practice:admin')
+      )
+        throw forbidden('Only Diagone can change status and billing settings.');
       const { version: _v, ...patch } = dto;
       void _v;
       Object.assign(p, patch);
       await m.getRepository(PracticeEntity).save(p);
-      await this.audit.log(user, { category: 'admin', action: 'Practice updated', detail: `${p.name}: ${Object.keys(patch).join(', ')}.`, entityId: id }, m);
+      await this.audit.log(
+        user,
+        {
+          category: 'admin',
+          action: 'Practice updated',
+          detail: `${p.name}: ${Object.keys(patch).join(', ')}.`,
+          entityId: id,
+        },
+        m,
+      );
     });
     return this.get(user, id);
   }
 
-  async addLocation(user: AuthUser, practiceId: string, dto: PracticeLocationDto): Promise<Practice> {
+  async addLocation(
+    user: AuthUser,
+    practiceId: string,
+    dto: PracticeLocationDto,
+  ): Promise<Practice> {
     await this.assertCanEdit(user, practiceId);
     await this.ds.transaction(async (m) => {
-      await m.getRepository(PracticeLocationEntity).insert({ id: newId('pl'), practiceId, name: dto.name, addressLine1: dto.address.line1, city: dto.address.city, state: dto.address.state, postalCode: dto.address.zip, lat: dto.geo.lat, lng: dto.geo.lng });
-      await this.audit.log(user, { category: 'admin', action: 'Location added', detail: dto.name, entityId: practiceId }, m);
+      await m
+        .getRepository(PracticeLocationEntity)
+        .insert({
+          id: newId(),
+          practiceId,
+          name: dto.name,
+          addressLine1: dto.address.line1,
+          city: dto.address.city,
+          state: dto.address.state,
+          postalCode: dto.address.zip,
+          lat: dto.geo.lat,
+          lng: dto.geo.lng,
+        });
+      await this.audit.log(
+        user,
+        {
+          category: 'admin',
+          action: 'Location added',
+          detail: dto.name,
+          entityId: practiceId,
+        },
+        m,
+      );
     });
     return this.get(user, practiceId);
   }
 
-  async upsertContact(user: AuthUser, practiceId: string, dto: ContactDto): Promise<Practice> {
+  async upsertContact(
+    user: AuthUser,
+    practiceId: string,
+    dto: ContactDto,
+  ): Promise<Practice> {
     await this.assertCanEdit(user, practiceId);
     await this.ds.transaction(async (m) => {
-      if (!(await m.getRepository(PracticeLocationEntity).exists({ where: { id: dto.locationId, practiceId } }))) throw notFound('Practice location');
+      if (
+        !(await m
+          .getRepository(PracticeLocationEntity)
+          .exists({ where: { id: dto.locationId, practiceId } }))
+      )
+        throw notFound('Practice location');
       const repo = m.getRepository(PracticeContactEntity);
-      const existing = dto.id ? await repo.findOne({ where: { id: dto.id, practiceId } }) : null;
+      const existing = dto.id
+        ? await repo.findOne({ where: { id: dto.id, practiceId } })
+        : null;
       if (dto.id && !existing) throw notFound('Contact');
-      await repo.save({ id: existing?.id ?? newId('ct'), practiceId, name: dto.name, email: dto.email, phone: dto.phone, locationId: dto.locationId, role: dto.role, title: dto.title, status: dto.status ?? 'active', notify: dto.notify });
-      await this.audit.log(user, { category: 'admin', action: existing ? 'Contact updated' : 'Contact added', detail: `${dto.name} (${dto.role})`, entityId: practiceId }, m);
+      await repo.save({
+        id: existing?.id ?? newId(),
+        practiceId,
+        name: dto.name,
+        email: dto.email,
+        phone: dto.phone,
+        locationId: dto.locationId,
+        role: dto.role,
+        title: dto.title,
+        status: dto.status ?? 'active',
+        notify: dto.notify,
+      });
+      await this.audit.log(
+        user,
+        {
+          category: 'admin',
+          action: existing ? 'Contact updated' : 'Contact added',
+          detail: `${dto.name} (${dto.role})`,
+          entityId: practiceId,
+        },
+        m,
+      );
     });
     return this.get(user, practiceId);
   }
 
-  async updatePanelEntry(user: AuthUser, practiceId: string, testId: string, dto: PanelEntryPatchDto): Promise<Practice> {
-    if (!hasPermission(user, 'practice:admin')) throw forbidden('Only Diagone sets panel pricing.');
+  async updatePanelEntry(
+    user: AuthUser,
+    practiceId: string,
+    testId: string,
+    dto: PanelEntryPatchDto,
+  ): Promise<Practice> {
+    if (!hasPermission(user, 'practice:admin'))
+      throw forbidden('Only Diagone sets panel pricing.');
     await this.ds.transaction(async (m) => {
       const repo = m.getRepository(PanelEntryEntity);
       const e = await repo.findOne({ where: { practiceId, testId } });
-      const test = await m.getRepository(TestTypeEntity).findOne({ where: { id: testId } });
+      const test = await m
+        .getRepository(TestTypeEntity)
+        .findOne({ where: { id: testId } });
       if (!test) throw notFound('Test');
       if (e) await repo.update(e.id, dto);
-      else await repo.insert({ id: newId('pe'), practiceId, testId, price: dto.price ?? 0, inPanel: dto.inPanel ?? true, defaultSelected: dto.defaultSelected ?? false });
-      await this.audit.log(user, { category: 'admin', action: 'Pricing updated', detail: `${test.cpt} updated.`, entityId: practiceId }, m);
+      else
+        await repo.insert({
+          id: newId(),
+          practiceId,
+          testId,
+          price: dto.price ?? 0,
+          inPanel: dto.inPanel ?? true,
+          defaultSelected: dto.defaultSelected ?? false,
+        });
+      await this.audit.log(
+        user,
+        {
+          category: 'admin',
+          action: 'Pricing updated',
+          detail: `${test.cpt} updated.`,
+          entityId: practiceId,
+        },
+        m,
+      );
     });
     return this.get(user, practiceId);
   }
 
-  async addBundle(user: AuthUser, practiceId: string, dto: BundleDto): Promise<Practice> {
-    if (!hasPermission(user, 'practice:admin')) throw forbidden('Only Diagone configures billing bundles.');
+  async addBundle(
+    user: AuthUser,
+    practiceId: string,
+    dto: BundleDto,
+  ): Promise<Practice> {
+    if (!hasPermission(user, 'practice:admin'))
+      throw forbidden('Only Diagone configures billing bundles.');
     await this.ds.transaction(async (m) => {
-      if (!(await m.getRepository(PracticeEntity).exists({ where: { id: practiceId, companyId: companyKey(user) } }))) throw notFound('Practice');
-      await m.getRepository(BundleRuleEntity).insert({ id: newId('bd'), practiceId, ...dto, isActive: true });
-      await this.audit.log(user, { category: 'admin', action: 'Bundle configured', detail: `${dto.whenCpts.join(' + ')} billed as ${dto.billAsCpt}.`, entityId: practiceId }, m);
+      if (
+        !(await m
+          .getRepository(PracticeEntity)
+          .exists({ where: { id: practiceId, companyId: companyKey(user) } }))
+      )
+        throw notFound('Practice');
+      await m
+        .getRepository(BundleRuleEntity)
+        .insert({ id: newId(), practiceId, ...dto, isActive: true });
+      await this.audit.log(
+        user,
+        {
+          category: 'admin',
+          action: 'Bundle configured',
+          detail: `${dto.whenCpts.join(' + ')} billed as ${dto.billAsCpt}.`,
+          entityId: practiceId,
+        },
+        m,
+      );
     });
     return this.get(user, practiceId);
   }
 
-  async removeBundle(user: AuthUser, practiceId: string, bundleId: string): Promise<Practice> {
+  async removeBundle(
+    user: AuthUser,
+    practiceId: string,
+    bundleId: string,
+  ): Promise<Practice> {
     if (!hasPermission(user, 'practice:admin')) throw forbidden();
-    const res = await this.ds.getRepository(BundleRuleEntity).update({ id: bundleId, practiceId }, { isActive: false });
+    const res = await this.ds
+      .getRepository(BundleRuleEntity)
+      .update({ id: bundleId, practiceId }, { isActive: false });
     if (!res.affected) throw notFound('Bundle');
-    await this.audit.log(user, { category: 'admin', action: 'Bundle removed', detail: bundleId, entityId: practiceId });
-    return this.get(user, practiceId);
-  }
-
-  async addDocument(user: AuthUser, practiceId: string, kind: DocumentKind, file: Express.Multer.File): Promise<Practice> {
-    await this.assertCanEdit(user, practiceId);
-    const stored = await this.storage.put(`practices/${practiceId}`, file.originalname, file.buffer);
-    await this.ds.transaction(async (m) => {
-      await m.getRepository(DocumentEntity).insert({ id: newId('doc'), orderId: null, practiceId, kind, fileName: file.originalname.slice(0, 255), sizeKb: stored.sizeKb, storageKey: stored.storageKey, sha256: stored.sha256, uploadedAt: new Date(), uploadedBy: user.name, locked: false, version: null });
-      await this.audit.log(user, { category: 'admin', action: 'Practice document uploaded', detail: file.originalname, entityId: practiceId }, m);
+    await this.audit.log(user, {
+      category: 'admin',
+      action: 'Bundle removed',
+      detail: bundleId,
+      entityId: practiceId,
     });
     return this.get(user, practiceId);
   }
 
-  async listProviders(user: AuthUser, practiceId?: string): Promise<ReferringProvider[]> {
-    const scoped = user.scope === 'practice' && !user.isSuperAdmin ? user.practiceId ?? '__none__' : practiceId;
+  async addDocument(
+    user: AuthUser,
+    practiceId: string,
+    kind: DocumentKind,
+    file: Express.Multer.File,
+  ): Promise<Practice> {
+    await this.assertCanEdit(user, practiceId);
+    const stored = await this.storage.put(
+      `practices/${practiceId}`,
+      file.originalname,
+      file.buffer,
+    );
+    await this.ds.transaction(async (m) => {
+      await m
+        .getRepository(DocumentEntity)
+        .insert({
+          id: newId(),
+          orderId: null,
+          practiceId,
+          kind,
+          fileName: file.originalname.slice(0, 255),
+          sizeKb: stored.sizeKb,
+          storageKey: stored.storageKey,
+          sha256: stored.sha256,
+          uploadedAt: new Date(),
+          uploadedBy: user.name,
+          uploadedById: user.id,
+          locked: false,
+          version: null,
+        });
+      await this.audit.log(
+        user,
+        {
+          category: 'admin',
+          action: 'Practice document uploaded',
+          detail: file.originalname,
+          entityId: practiceId,
+        },
+        m,
+      );
+    });
+    return this.get(user, practiceId);
+  }
+
+  async listProviders(
+    user: AuthUser,
+    practiceId?: string,
+  ): Promise<ReferringProvider[]> {
+    const scoped =
+      user.scope === 'practice' && !user.isSuperAdmin
+        ? (user.practiceId ?? NO_ID)
+        : practiceId;
     const company = companyKey(user);
-    const rows = await this.ds.getRepository(ReferringProviderEntity).find({ where: scoped ? { practiceId: scoped, companyId: company } : { companyId: company }, order: { name: 'ASC' } });
+    const rows = await this.ds
+      .getRepository(ReferringProviderEntity)
+      .find({
+        where: scoped
+          ? { practiceId: scoped, companyId: company }
+          : { companyId: company },
+        order: { name: 'ASC' },
+      });
     return rows.map(providerDto);
   }
 
-  async addProvider(user: AuthUser, dto: ProviderDto): Promise<ReferringProvider> {
+  async addProvider(
+    user: AuthUser,
+    dto: ProviderDto,
+  ): Promise<ReferringProvider> {
     await this.assertCanEdit(user, dto.practiceId);
-    if (!isValidNpi(dto.npi)) throw badRequest('VALIDATION_FAILED', 'That NPI fails the check-digit test.');
-    const row = this.ds.getRepository(ReferringProviderEntity).create({ id: newId('rp'), companyId: companyOf(user), ...dto, email: dto.email ?? null, phone: dto.phone ?? null, providerType: dto.providerType ?? null });
+    if (!isValidNpi(dto.npi))
+      throw badRequest(
+        'VALIDATION_FAILED',
+        'That NPI fails the check-digit test.',
+      );
+    const row = this.ds
+      .getRepository(ReferringProviderEntity)
+      .create({
+        id: newId(),
+        companyId: companyOf(user),
+        ...dto,
+        email: dto.email ?? null,
+        phone: dto.phone ?? null,
+        providerType: dto.providerType ?? null,
+      });
     await this.ds.transaction(async (m) => {
       await m.getRepository(ReferringProviderEntity).insert(row);
-      await this.audit.log(user, { category: 'admin', action: 'Provider added', detail: `${dto.name}, NPI ${dto.npi}`, entityId: dto.practiceId }, m);
+      await this.audit.log(
+        user,
+        {
+          category: 'admin',
+          action: 'Provider added',
+          detail: `${dto.name}, NPI ${dto.npi}`,
+          entityId: dto.practiceId,
+        },
+        m,
+      );
     });
     return providerDto(row);
   }
 
   /** Practice locations by id across practices (used by lookups). */
   async locationsByIds(ids: string[]) {
-    return this.ds.getRepository(PracticeLocationEntity).find({ where: { id: In(ids) } });
+    return this.ds
+      .getRepository(PracticeLocationEntity)
+      .find({ where: { id: In(ids) } });
   }
 }

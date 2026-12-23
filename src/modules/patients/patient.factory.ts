@@ -6,16 +6,40 @@ import { PatientEntity, PracticeEntity } from '../../database/entities';
 import type { CreatePatientDto } from './patient.dto';
 
 export function patientDto(p: PatientEntity): Patient {
-  return { id: p.id, practiceId: p.practiceId, mrn: p.mrn, firstName: p.firstName, lastName: p.lastName, dob: p.dob, sex: p.sex, phone: p.phone, email: p.email, language: p.language, address: p.address, insurance: p.insurance };
+  return {
+    id: p.id,
+    practiceId: p.practiceId,
+    mrn: p.mrn,
+    firstName: p.firstName,
+    lastName: p.lastName,
+    dob: p.dob,
+    sex: p.sex,
+    phone: p.phone,
+    email: p.email,
+    language: p.language,
+    address: p.address,
+    insurance: p.insurance,
+  };
 }
 
 /** Creates a patient with a practice-prefixed MRN (e.g. LKE-100601). */
-export async function createPatientRow(m: EntityManager, counters: CounterService, practiceId: string, dto: Omit<CreatePatientDto, 'practiceId'>): Promise<PatientEntity> {
-  const practice = await m.getRepository(PracticeEntity).findOneByOrFail({ id: practiceId });
-  const prefix = practice.name.replace(/[^A-Za-z]/g, '').slice(0, 3).toUpperCase() || 'PT';
+export async function createPatientRow(
+  m: EntityManager,
+  counters: CounterService,
+  practiceId: string,
+  dto: Omit<CreatePatientDto, 'practiceId'>,
+): Promise<PatientEntity> {
+  const practice = await m
+    .getRepository(PracticeEntity)
+    .findOneByOrFail({ id: practiceId });
+  const prefix =
+    practice.name
+      .replace(/[^A-Za-z]/g, '')
+      .slice(0, 3)
+      .toUpperCase() || 'PT';
   const seq = await counters.next(m, `mrn:${practiceId}`, 100600);
   const row = m.getRepository(PatientEntity).create({
-    id: newId('p'),
+    id: newId(),
     companyId: practice.companyId,
     practiceId,
     mrn: `${prefix}-${seq}`,

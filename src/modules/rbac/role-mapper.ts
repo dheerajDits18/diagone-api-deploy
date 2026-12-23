@@ -41,7 +41,6 @@ export function toPermissionDefinition(
     module: p.module,
     label: p.label,
     description: p.description,
-    builtIn: p.builtIn,
     appliesTo: p.appliesTo,
   };
 }

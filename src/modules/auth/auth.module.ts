@@ -6,7 +6,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import type { Env } from '../../config/env';
 import {
   DiagoneLocationEntity,
-  PasswordResetTokenEntity,
+  AuthTokenEntity,
   PermissionEntity,
   PracticeEntity,
   RefreshTokenEntity,
@@ -23,10 +23,21 @@ import { JwtStrategy } from './jwt.strategy';
       inject: [ConfigService],
       useFactory: (config: ConfigService<Env, true>) => ({
         secret: config.get('JWT_ACCESS_SECRET', { infer: true }),
-        signOptions: { algorithm: 'HS256', issuer: 'diagone-api', audience: 'diagone-web' },
+        signOptions: {
+          algorithm: 'HS256',
+          issuer: 'diagone-api',
+          audience: 'diagone-web',
+        },
       }),
     }),
-    TypeOrmModule.forFeature([UserEntity, RefreshTokenEntity, PasswordResetTokenEntity, PermissionEntity, PracticeEntity, DiagoneLocationEntity]),
+    TypeOrmModule.forFeature([
+      UserEntity,
+      RefreshTokenEntity,
+      AuthTokenEntity,
+      PermissionEntity,
+      PracticeEntity,
+      DiagoneLocationEntity,
+    ]),
   ],
   controllers: [AuthController],
   providers: [AuthService, JwtStrategy],

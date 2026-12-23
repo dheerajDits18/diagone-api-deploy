@@ -11,7 +11,7 @@ import {
   AuditEventEntity,
   CompanyEntity,
   StoredFileEntity,
-  PasswordResetTokenEntity,
+  AuthTokenEntity,
   RefreshTokenEntity,
 } from '../src/database/entities';
 import { JwtService } from '@nestjs/jwt';
@@ -19,6 +19,7 @@ import { AuthService } from '../src/modules/auth/auth.service';
 import { seed } from '../src/database/seed';
 import { issueInvitation } from '../src/modules/auth/invitation';
 import { SECOND_COMPANY_USERS } from '../src/database/seed-data/second-company';
+import { seedId as S } from '../src/common/utils/ids';
 
 /** Local test database only: set in vitest.config.e2e.ts. */
 const DEMO_PASSWORD = process.env.SEED_PASSWORD!;
@@ -124,6 +125,15 @@ describe('Diagone API (e2e)', () => {
       expect(r.status).toBe(404);
     });
 
+    it('answers 404 for a record id that is not a UUID (an old order number)', async () => {
+      const r = await as('ops').get('/orders/DG-24117');
+      expect(r.status).toBe(404);
+      expect(r.body.error.code).toBe('NOT_FOUND');
+      const ok = await as('ops').get(`/orders/${S('DG-24117')}`);
+      expect(ok.status).toBe(200);
+      expect(ok.body.data.orderNumber).toBe('DG-24117');
+    });
+
     it('rejects anonymous requests with the error envelope', async () => {
       const r = await http.get(`${API}/orders`);
       expect(r.status).toBe(401);
@@ -153,7 +163,7 @@ describe('Diagone API (e2e)', () => {
     it('/auth/me names the company; a Super Admin has none (SA1)', async () => {
       const owner = await as('owner').get('/auth/me');
       expect(owner.body.data.company).toEqual({
-        id: 'co_default',
+        id: S('co_default'),
         name: 'Demo operator',
       });
       expect(owner.body.data.role.key).toBe('company_owner');
@@ -329,7 +339,7 @@ describe('Diagone API (e2e)', () => {
     it('tokens issued before this release (no sid, no ims) still work until they expire', async () => {
       const jwt = app.get(JwtService);
       const legacy = await jwt.signAsync({
-        sub: 'us_dee',
+        sub: S('us_dee'),
         role: 'clinic',
         typ: 'access',
       });
@@ -337,7 +347,7 @@ describe('Diagone API (e2e)', () => {
       const live = await session('dee@hillcountry-ear.example');
       const sid = (jwt.decode(live.accessToken) as { sid: string }).sid;
       const noIms = await jwt.signAsync({
-        sub: 'us_dee',
+        sub: S('us_dee'),
         role: 'clinic',
         typ: 'access',
         sid,
@@ -518,7 +528,7 @@ describe('Diagone API (e2e)', () => {
       tokenOf(
         (
           await issueInvitation(
-            app.get(DataSource).getRepository(PasswordResetTokenEntity),
+            app.get(DataSource).getRepository(AuthTokenEntity),
             userId,
             'http://localhost:3000',
           )
@@ -526,7 +536,7 @@ describe('Diagone API (e2e)', () => {
       );
 
     it('an invitation link sets the password once, and the new password signs in', async () => {
-      const token = await invite('us_dee');
+      const token = await invite(S('us_dee'));
       const set = await http
         .post(`${API}/auth/reset-password`)
         .send({ token, newPassword: 'Invited-Person-42' });
@@ -547,7 +557,7 @@ describe('Diagone API (e2e)', () => {
     });
 
     it('a link used by two requests at once sets the password once', async () => {
-      const token = await invite('us_marcus');
+      const token = await invite(S('us_marcus'));
       const [a, b] = await Promise.all([
         http
           .post(`${API}/auth/reset-password`)
@@ -565,8 +575,8 @@ describe('Diagone API (e2e)', () => {
     });
 
     it('using a link ends every other unused link for the account', async () => {
-      const older = await invite('us_helena');
-      const newer = await invite('us_helena');
+      const older = await invite(S('us_helena'));
+      const newer = await invite(S('us_helena'));
       expectOk(
         await http
           .post(`${API}/auth/reset-password`)
@@ -580,10 +590,10 @@ describe('Diagone API (e2e)', () => {
     });
 
     it('refuses an expired link and a link for an inactive account', async () => {
-      const expired = await invite('us_sam');
+      const expired = await invite(S('us_sam'));
       await app
         .get(DataSource)
-        .getRepository(PasswordResetTokenEntity)
+        .getRepository(AuthTokenEntity)
         .update(
           { tokenHash: createHash('sha256').update(expired).digest('hex') },
           { expiresAt: new Date(Date.now() - 1000) },
@@ -592,7 +602,7 @@ describe('Diagone API (e2e)', () => {
         .post(`${API}/auth/reset-password`)
         .send({ token: expired, newPassword: 'Expired-Link-42' });
       expect(r1.body.error?.code).toBe('LINK_INVALID');
-      const inactive = await invite('us_grace');
+      const inactive = await invite(S('us_grace'));
       const r2 = await http
         .post(`${API}/auth/reset-password`)
         .send({ token: inactive, newPassword: 'Inactive-User-42' });
@@ -601,7 +611,9 @@ describe('Diagone API (e2e)', () => {
     });
 
     it('resending an invitation says no email was delivered', async () => {
-      const r = await as('owner').post('/users/us_mei/resend-invitation');
+      const r = await as('owner').post(
+        `/users/${S('us_mei')}/resend-invitation`,
+      );
       expect(r.status).toBe(200);
       expect(r.body.data.delivered).toBe(false);
       expect(r.body.message).toMatch(/No email was sent/);
@@ -616,7 +628,7 @@ describe('Diagone API (e2e)', () => {
     });
 
     it('refuses an invitation link whose token is not exact', async () => {
-      const token = await invite('us_brandt');
+      const token = await invite(S('us_brandt'));
       const r = await http
         .post(`${API}/auth/reset-password`)
         .send({ token: `${token}x`, newPassword: 'Invited-Person-42' });
@@ -649,8 +661,8 @@ describe('Diagone API (e2e)', () => {
     });
 
     it('forgot-password answers before its work and still creates the link', async () => {
-      const links = app.get(DataSource).getRepository(PasswordResetTokenEntity);
-      const before = await links.count({ where: { userId: 'us_luis' } });
+      const links = app.get(DataSource).getRepository(AuthTokenEntity);
+      const before = await links.count({ where: { userId: S('us_luis') } });
       expectOk(
         await http
           .post(`${API}/auth/forgot-password`)
@@ -659,7 +671,7 @@ describe('Diagone API (e2e)', () => {
       let after = before;
       for (let i = 0; i < 20 && after === before; i++) {
         await new Promise((r) => setTimeout(r, 50));
-        after = await links.count({ where: { userId: 'us_luis' } });
+        after = await links.count({ where: { userId: S('us_luis') } });
       }
       expect(after).toBe(before + 1);
     });
@@ -701,7 +713,7 @@ describe('Diagone API (e2e)', () => {
       tokenOf(
         (
           await issueInvitation(
-            app.get(DataSource).getRepository(PasswordResetTokenEntity),
+            app.get(DataSource).getRepository(AuthTokenEntity),
             userId,
             'http://localhost:3000',
           )
@@ -735,7 +747,7 @@ describe('Diagone API (e2e)', () => {
     it("a refresh waits for the user's lock before rotating, so a revocation in progress ends it (R3)", async () => {
       const s = await session('marco.silva@diagone.example');
       const hash = createHash('sha256').update(s.refreshToken).digest('hex');
-      const c = await holdUserLock('us_marco');
+      const c = await holdUserLock(S('us_marco'));
       try {
         const pending = refresh(s.refreshToken).then((r) => r);
         expect(await someoneWaits(c)).toBe(true);
@@ -747,7 +759,7 @@ describe('Diagone API (e2e)', () => {
         // What a reset does while it holds the lock: end every session.
         await c.query(
           'UPDATE refresh_token SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL',
-          ['us_marco'],
+          [S('us_marco')],
         );
         await c.query('COMMIT');
         const r = await pending;
@@ -764,7 +776,7 @@ describe('Diagone API (e2e)', () => {
         .get(DataSource)
         .query(
           "UPDATE app_user SET password_changed_at = now() + interval '1 second' WHERE id = $1",
-          ['us_marco'],
+          [S('us_marco')],
         );
       const r = await refresh(s.refreshToken);
       expect(r.status).toBe(401);
@@ -772,7 +784,7 @@ describe('Diagone API (e2e)', () => {
       await app
         .get(DataSource)
         .query('UPDATE app_user SET password_changed_at = NULL WHERE id = $1', [
-          'us_marco',
+          S('us_marco'),
         ]);
     });
 
@@ -782,7 +794,7 @@ describe('Diagone API (e2e)', () => {
           'dana.brooks@diagone.example',
           round === 0 ? DEMO_PASSWORD : `Reset-Password-${round}`,
         );
-        const link = await invite('us_dana');
+        const link = await invite(S('us_dana'));
         const [ref, reset] = await Promise.all([
           refresh(s.refreshToken),
           http
@@ -798,14 +810,14 @@ describe('Diagone API (e2e)', () => {
 
     it('a correct password that arrives while a lock is being set is refused (R4)', async () => {
       const email = 'reza.karimi@diagone.example';
-      const c = await holdUserLock('us_reza');
+      const c = await holdUserLock(S('us_reza'));
       try {
         const pending = login(email).then((r) => r);
         expect(await someoneWaits(c)).toBe(true); // checked the password, now waiting to claim the sign-in
         // What the fifth parallel wrong guess does: set the lock.
         await c.query(
           "UPDATE app_user SET locked_until = now() + interval '15 minutes', failed_login_count = 0 WHERE id = $1",
-          ['us_reza'],
+          [S('us_reza')],
         );
         await c.query('COMMIT');
         const r = await pending;
@@ -817,7 +829,7 @@ describe('Diagone API (e2e)', () => {
       await app
         .get(DataSource)
         .query('UPDATE app_user SET locked_until = NULL WHERE id = $1', [
-          'us_reza',
+          S('us_reza'),
         ]);
     });
 
@@ -842,13 +854,13 @@ describe('Diagone API (e2e)', () => {
         .get(DataSource)
         .query(
           'UPDATE app_user SET locked_until = NULL, failed_login_count = 0 WHERE id = $1',
-          ['us_sam'],
+          [S('us_sam')],
         );
     });
 
     it('two links for one account used together: one works, the other is LINK_INVALID, never a 500 (R8)', async () => {
       for (let round = 0; round < 3; round++) {
-        const [a, b] = [await invite('us_tara'), await invite('us_tara')];
+        const [a, b] = [await invite(S('us_tara')), await invite(S('us_tara'))];
         const results = await Promise.all(
           [a, b].map((token, i) =>
             http
@@ -876,7 +888,7 @@ describe('Diagone API (e2e)', () => {
       new URL(
         (
           await issueInvitation(
-            app.get(DataSource).getRepository(PasswordResetTokenEntity),
+            app.get(DataSource).getRepository(AuthTokenEntity),
             userId,
             'http://localhost:3000',
           )
@@ -895,7 +907,7 @@ describe('Diagone API (e2e)', () => {
         .findOneOrFail({ where: { action, entityId }, order: { at: 'DESC' } });
 
     it('a password reset ends every session and its access tokens', async () => {
-      await setPassword('us_tara', 'Tara-Before-Reset-1');
+      await setPassword(S('us_tara'), 'Tara-Before-Reset-1');
       const a = await session(
         'tara.wells@diagone.example',
         'Tara-Before-Reset-1',
@@ -905,12 +917,10 @@ describe('Diagone API (e2e)', () => {
         'Tara-Before-Reset-1',
       );
       expectOk(
-        await http
-          .post(`${API}/auth/reset-password`)
-          .send({
-            token: await linkFor('us_tara'),
-            newPassword: 'Tara-After-Reset-1',
-          }),
+        await http.post(`${API}/auth/reset-password`).send({
+          token: await linkFor(S('us_tara')),
+          newPassword: 'Tara-After-Reset-1',
+        }),
       );
       for (const s of [a, b]) {
         expect((await me(s.accessToken)).status).toBe(401);
@@ -928,7 +938,7 @@ describe('Diagone API (e2e)', () => {
     });
 
     it('sign-out with a token from before session ids ends every session of that account', async () => {
-      await setPassword('us_luis', 'Luis-Password-1');
+      await setPassword(S('us_luis'), 'Luis-Password-1');
       const a = await session('luis.ortega@diagone.example', 'Luis-Password-1');
       const b = await session('luis.ortega@diagone.example', 'Luis-Password-1');
       expectOk(
@@ -936,7 +946,7 @@ describe('Diagone API (e2e)', () => {
           .post(`${API}/auth/logout`)
           .set(
             'Authorization',
-            `Bearer ${await legacyToken('us_luis', 'technician')}`,
+            `Bearer ${await legacyToken(S('us_luis'), 'technician')}`,
           )
           .send({}),
       );
@@ -945,12 +955,12 @@ describe('Diagone API (e2e)', () => {
     });
 
     it('a password change with a token from before session ids ends every session and returns no tokens', async () => {
-      await setPassword('us_marco', 'Marco-Password-1');
+      await setPassword(S('us_marco'), 'Marco-Password-1');
       const a = await session(
         'marco.silva@diagone.example',
         'Marco-Password-1',
       );
-      const legacy = await legacyToken('us_marco', 'technician');
+      const legacy = await legacyToken(S('us_marco'), 'technician');
       const r = await http
         .post(`${API}/auth/change-password`)
         .set('Authorization', `Bearer ${legacy}`)
@@ -968,18 +978,16 @@ describe('Diagone API (e2e)', () => {
     });
 
     it("a password change while impersonating ends the account's sessions and the impersonation token, and gives no tokens", async () => {
-      await setPassword('us_sam', 'Sam-Password-1');
+      await setPassword(S('us_sam'), 'Sam-Password-1');
       const own = await session('sam.rivera@diagone.example', 'Sam-Password-1');
       // The route refuses company users (D2), so the impersonation token is signed here, as the API would.
-      const actingToken = await app
-        .get(JwtService)
-        .signAsync({
-          sub: 'us_sam',
-          role: 'technician',
-          imp: 'us_super',
-          typ: 'access',
-          ims: Date.now(),
-        });
+      const actingToken = await app.get(JwtService).signAsync({
+        sub: S('us_sam'),
+        role: 'technician',
+        imp: S('us_super'),
+        typ: 'access',
+        ims: Date.now(),
+      });
       const r = await http
         .post(`${API}/auth/change-password`)
         .set('Authorization', `Bearer ${actingToken}`)
@@ -996,54 +1004,58 @@ describe('Diagone API (e2e)', () => {
     });
 
     it('a Super Admin cannot act as a company user (D2)', async () => {
-      for (const id of ['us_sam', 'us_owner', 'us_nb_ops']) {
+      for (const id of [S('us_sam'), S('us_owner'), S('us_nb_ops')]) {
         const r = await as('super').post(`/auth/impersonate/${id}`);
         expect(r.status, id).toBe(403);
       }
-      expect((await as('ops').post('/auth/impersonate/us_sam')).status).toBe(
-        403,
-      );
+      expect(
+        (await as('ops').post(`/auth/impersonate/${S('us_sam')}`)).status,
+      ).toBe(403);
     });
 
     it('only a Super Admin can create an invitation link for a Super Admin (R11a)', async () => {
       // A Super Admin belongs to no company, so a company's user admin cannot even find one (SA5).
-      const refused = await as('ops').post('/users/us_super/resend-invitation');
+      const refused = await as('ops').post(
+        `/users/${S('us_super')}/resend-invitation`,
+      );
       expect(refused.status).toBe(404);
       expect(
-        (await as('super').post('/users/us_super/resend-invitation')).status,
+        (await as('super').post(`/users/${S('us_super')}/resend-invitation`))
+          .status,
       ).toBe(200);
       // Other accounts still work for operations.
       expect(
-        (await as('ops').post('/users/us_luis/resend-invitation')).status,
+        (await as('ops').post(`/users/${S('us_luis')}/resend-invitation`))
+          .status,
       ).toBe(200);
     });
 
     it('audit text names user ids, not people (R10)', async () => {
-      expectOk(await as('ops').post('/users/us_luis/resend-invitation'));
+      expectOk(
+        await as('ops').post(`/users/${S('us_luis')}/resend-invitation`),
+      );
       expect(
-        (await latestAudit('Invitation link created', 'us_luis')).detail,
-      ).toBe('Set-password link created for user us_luis.');
+        (await latestAudit('Invitation link created', S('us_luis'))).detail,
+      ).toBe(`Set-password link created for user ${S('us_luis')}.`);
       expectOk(
         await as('ops')
-          .patch('/users/us_luis')
+          .patch(`/users/${S('us_luis')}`)
           .send({ title: 'Senior practice user' }),
       );
-      const updated = await latestAudit('User updated', 'us_luis');
-      expect(updated.detail).toBe('User us_luis changed: title.');
+      const updated = await latestAudit('User updated', S('us_luis'));
+      expect(updated.detail).toBe(`User ${S('us_luis')} changed: title.`);
       expect(updated.detail).not.toMatch(/Luis|Ortega/);
     });
   });
 
   describe('dynamic roles and permissions', () => {
     it('non super admins cannot manage roles', async () => {
-      const r = await as('clinic')
-        .post('/roles')
-        .send({
-          key: 'x_role',
-          label: 'X role',
-          scope: 'practice',
-          permissions: [],
-        });
+      const r = await as('clinic').post('/roles').send({
+        key: 'x_role',
+        label: 'X role',
+        scope: 'practice',
+        permissions: [],
+      });
       expect(r.status).toBe(403);
     });
 
@@ -1051,28 +1063,28 @@ describe('Diagone API (e2e)', () => {
       tokens.nbOwner = (
         await login(SECOND_COMPANY_USERS.owner)
       ).body.data.accessToken;
-      // Permission keys are one platform catalog: only a Super Admin adds one.
-      const newKey = {
-        key: 'reports:export',
-        module: 'Reports',
-        label: 'Export reports',
-      };
-      expect((await as('owner').post('/permissions').send(newKey)).status).toBe(
-        404,
-      );
-      expect((await as('super').post('/permissions').send(newKey)).status).toBe(
-        201,
-      );
-      expect(
-        (
-          await as('owner')
-            .patch('/permissions/reports:export')
-            .send({ label: 'Mine' })
-        ).status,
-      ).toBe(404);
-      expect(
-        (await as('owner').delete('/permissions/reports:export')).status,
-      ).toBe(404);
+      // There are no custom permission keys: the catalog is defined in code (U7).
+      for (const who of ['owner', 'super']) {
+        expect(
+          (
+            await as(who)
+              .post('/permissions')
+              .send({ key: 'reports:export', module: 'Reports', label: 'X' })
+          ).status,
+        ).toBe(404);
+        expect((await as(who).delete('/permissions/order:create')).status).toBe(
+          404,
+        );
+      }
+      const unknown = await as('owner')
+        .post('/roles')
+        .send({
+          key: 'exporter',
+          label: 'Exporter',
+          scope: 'all',
+          permissions: ['reports:export'],
+        });
+      expect(unknown.status).toBe(400);
 
       // Nobody grants a permission they do not hold.
       const clerk = {
@@ -1080,26 +1092,31 @@ describe('Diagone API (e2e)', () => {
         label: 'Billing clerk',
         scope: 'all',
         home: 'billing',
-        permissions: ['billing:manage', 'reports:export'],
+        permissions: ['billing:manage', 'testing:perform'],
       };
       const refused = await as('owner').post('/roles').send(clerk);
       expect(refused.status).toBe(403);
-      // The Super Admin gives the built-in owner role the new key, for every company at once (U1).
+      // The Super Admin gives the built-in owner role the key, for every company at once (U1).
       const ownerRole = (await as('super').get('/roles/company_owner')).body
         .data;
       expectOk(
         await as('super')
           .put('/roles/company_owner/permissions')
-          .send({ permissions: [...ownerRole.permissions, 'reports:export'] }),
+          .send({ permissions: [...ownerRole.permissions, 'testing:perform'] }),
       );
       expect(
         (await as('nbOwner').get('/auth/me')).body.data.role.permissions,
-      ).toContain('reports:export');
+      ).toContain('testing:perform');
 
       const role = await as('owner').post('/roles').send(clerk);
       expect(role.status).toBe(201);
       expect(role.body.data.permissions).toEqual(
-        expect.arrayContaining(['billing:manage', 'reports:export']),
+        expect.arrayContaining(['billing:manage', 'testing:perform']),
+      );
+      expectOk(
+        await as('super')
+          .put('/roles/company_owner/permissions')
+          .send({ permissions: ownerRole.permissions }),
       );
 
       const roles = await as('owner').get('/roles');
@@ -1107,21 +1124,19 @@ describe('Diagone API (e2e)', () => {
         (roles.body.data as { key: string }[]).map((r) => r.key),
       ).toContain('billing_clerk');
 
-      const user = await as('owner')
-        .post('/users')
-        .send({
-          firstName: 'Bill',
-          lastName: 'Clerk',
-          email: 'bill.clerk@diagone.example',
-          roleKey: 'billing_clerk',
-        });
+      const user = await as('owner').post('/users').send({
+        firstName: 'Bill',
+        lastName: 'Clerk',
+        email: 'bill.clerk@diagone.example',
+        roleKey: 'billing_clerk',
+      });
       expect(user.status).toBe(201);
       const userId = user.body.data.id;
 
       const clerkToken = new URL(
         (
           await issueInvitation(
-            app.get(DataSource).getRepository(PasswordResetTokenEntity),
+            app.get(DataSource).getRepository(AuthTokenEntity),
             userId,
             'http://localhost:3000',
           )
@@ -1142,7 +1157,7 @@ describe('Diagone API (e2e)', () => {
       const put = await as('owner')
         .put('/roles/billing_clerk/permissions')
         .send({
-          permissions: ['billing:manage', 'reports:export', 'order:view_all'],
+          permissions: ['billing:manage', 'order:view_all'],
         });
       expect(put.status).toBe(200);
       expect((await as('clerk').get('/orders')).status).toBe(200);
@@ -1164,14 +1179,12 @@ describe('Diagone API (e2e)', () => {
       expect((await as('nbOwner').get('/roles/billing_clerk')).status).toBe(
         404,
       );
-      const r = await as('nbOwner')
-        .post('/users')
-        .send({
-          firstName: 'Not',
-          lastName: 'Allowed',
-          email: 'not.allowed@northwind-balance.example',
-          roleKey: 'billing_clerk',
-        });
+      const r = await as('nbOwner').post('/users').send({
+        firstName: 'Not',
+        lastName: 'Allowed',
+        email: 'not.allowed@northwind-balance.example',
+        roleKey: 'billing_clerk',
+      });
       expect(r.status).toBe(400);
     });
 
@@ -1192,7 +1205,9 @@ describe('Diagone API (e2e)', () => {
       expect(
         (
           await as('super')
-            .put('/admin/companies/co_default/roles/company_owner/permissions')
+            .put(
+              `/admin/companies/${S('co_default')}/roles/company_owner/permissions`,
+            )
             .send({ permissions: own })
         ).status,
       ).toBe(403);
@@ -1220,7 +1235,7 @@ describe('Diagone API (e2e)', () => {
       expect(
         (
           await as('super').delete(
-            '/admin/companies/co_default/roles/company_owner',
+            `/admin/companies/${S('co_default')}/roles/company_owner`,
           )
         ).status,
       ).toBe(409);
@@ -1229,13 +1244,16 @@ describe('Diagone API (e2e)', () => {
     it('built-in roles are shared: a Super Admin change reaches every company at once (SA10, U1)', async () => {
       for (const who of ['ops', 'owner', 'nbOwner'])
         expect(
-          (await as(who).get('/admin/companies/co_second/roles')).status,
+          (await as(who).get(`/admin/companies/${S('co_second')}/roles`))
+            .status,
         ).toBe(404);
       expect(
-        (await as('super').get('/admin/companies/co_missing/roles')).status,
+        (await as('super').get(`/admin/companies/${S('co_missing')}/roles`))
+          .status,
       ).toBe(404);
-      const second = (await as('super').get('/admin/companies/co_second/roles'))
-        .body.data as {
+      const second = (
+        await as('super').get(`/admin/companies/${S('co_second')}/roles`)
+      ).body.data as {
         key: string;
         userCount: number;
         isSuperAdmin: boolean;
@@ -1279,7 +1297,7 @@ describe('Diagone API (e2e)', () => {
       );
 
       const made = await as('super')
-        .post('/admin/companies/co_second/roles')
+        .post(`/admin/companies/${S('co_second')}/roles`)
         .send({
           key: 'front_desk',
           label: 'Front desk',
@@ -1294,49 +1312,53 @@ describe('Diagone API (e2e)', () => {
       expect(
         (
           await as('super')
-            .patch('/admin/companies/co_default/roles/front_desk')
+            .patch(`/admin/companies/${S('co_default')}/roles/front_desk`)
             .send({ label: 'Front office' })
         ).status,
       ).toBe(404);
       expectOk(
-        await as('super').delete('/admin/companies/co_second/roles/front_desk'),
+        await as('super').delete(
+          `/admin/companies/${S('co_second')}/roles/front_desk`,
+        ),
       );
     });
 
     it('a user manager cannot give admin permissions they lack, or manage a user who has them (SA11)', async () => {
       // Operations has user:manage but not role:manage, so it cannot make anyone a company owner.
-      const made = await as('ops')
-        .post('/users')
-        .send({
-          firstName: 'Ola',
-          lastName: 'Up',
-          email: 'ola.up@diagone.example',
-          roleKey: 'company_owner',
-        });
+      const made = await as('ops').post('/users').send({
+        firstName: 'Ola',
+        lastName: 'Up',
+        email: 'ola.up@diagone.example',
+        roleKey: 'company_owner',
+      });
       expect(made.status).toBe(403);
       expect(
         (
           await as('ops')
-            .patch('/users/us_priya')
+            .patch(`/users/${S('us_priya')}`)
             .send({ roleKey: 'company_owner' })
         ).status,
       ).toBe(403);
       expect(
-        (await as('ops').patch('/users/us_owner').send({ status: 'inactive' }))
-          .status,
+        (
+          await as('ops')
+            .patch(`/users/${S('us_owner')}`)
+            .send({ status: 'inactive' })
+        ).status,
       ).toBe(403);
       expect(
-        (await as('ops').post('/users/us_owner/resend-invitation')).status,
+        (await as('ops').post(`/users/${S('us_owner')}/resend-invitation`))
+          .status,
       ).toBe(403);
       // The owner holds everything operations holds, so it manages operations users.
       expectOk(
         await as('owner')
-          .patch('/users/us_priya')
+          .patch(`/users/${S('us_priya')}`)
           .send({ title: 'Operations lead' }),
       );
       expectOk(
         await as('ops')
-          .patch('/users/us_priya')
+          .patch(`/users/${S('us_priya')}`)
           .send({ title: 'Operations lead' }),
       );
     });
@@ -1348,29 +1370,29 @@ describe('Diagone API (e2e)', () => {
         .send({
           ...base,
           email: 'lin.ked@diagone.example',
-          practiceId: 'pr_nb_riverside',
+          practiceId: S('pr_nb_riverside'),
         });
       expect(other.status).toBe(400);
       expect(other.body.error.details.fields).toEqual(['practiceId']);
       expect(
         (
           await as('ops')
-            .patch('/users/us_luis')
-            .send({ technicianId: 't_nb_ada' })
+            .patch(`/users/${S('us_luis')}`)
+            .send({ technicianId: S('t_nb_ada') })
         ).status,
       ).toBe(400);
       expect(
         (
           await as('ops')
-            .patch('/users/us_luis')
-            .send({ locationIds: ['dl_austin_s', 'dl_nb_tulsa'] })
+            .patch(`/users/${S('us_luis')}`)
+            .send({ locationIds: [S('dl_austin_s'), S('dl_nb_tulsa')] })
         ).status,
       ).toBe(400);
       expect(
         (
           await as('nbOwner')
-            .patch('/users/us_nb_clinic')
-            .send({ referringProviderId: 'rp_patel' })
+            .patch(`/users/${S('us_nb_clinic')}`)
+            .send({ referringProviderId: S('rp_patel') })
         ).status,
       ).toBe(400);
       expect(
@@ -1380,7 +1402,7 @@ describe('Diagone API (e2e)', () => {
             .send({
               ...base,
               email: 'lin.ked@diagone.example',
-              practiceId: 'pr_lakeside',
+              practiceId: S('pr_lakeside'),
             })
         ).status,
       ).toBe(201);
@@ -1453,7 +1475,7 @@ describe('Diagone API (e2e)', () => {
       expect(
         (
           await as('super')
-            .post('/admin/companies/co_second/roles/technician/clone')
+            .post(`/admin/companies/${S('co_second')}/roles/technician/clone`)
             .send({ key: 'lead_tech' })
         ).status,
       ).toBe(201);
@@ -1461,7 +1483,9 @@ describe('Diagone API (e2e)', () => {
         (await as('nbOwner').get('/roles/lead_tech')).body.data.label,
       ).toBe('Diagone Technician (copy)');
       expectOk(
-        await as('super').delete('/admin/companies/co_second/roles/lead_tech'),
+        await as('super').delete(
+          `/admin/companies/${S('co_second')}/roles/lead_tech`,
+        ),
       );
     });
 
@@ -1469,20 +1493,22 @@ describe('Diagone API (e2e)', () => {
       const ds = app.get(DataSource);
       await expect(
         ds.query(
-          `UPDATE app_user SET role_id = 'role_superadmin' WHERE id = 'us_priya'`,
+          `UPDATE app_user SET role_id = '${S('role_superadmin')}' WHERE id = '${S('us_priya')}'`,
         ),
       ).rejects.toThrow(/platform role/);
       await expect(
-        ds.query(`UPDATE app_user SET company_id = NULL WHERE id = 'us_priya'`),
+        ds.query(
+          `UPDATE app_user SET company_id = NULL WHERE id = '${S('us_priya')}'`,
+        ),
       ).rejects.toThrow(/platform role/);
       await expect(
         ds.query(
-          `INSERT INTO role_permission (role_id, permission_key) VALUES ('rt_operations', 'company:manage')`,
+          `INSERT INTO role_permission (role_id, permission_key) VALUES ('${S('rt_operations')}', 'company:manage')`,
         ),
       ).rejects.toThrow(/does not apply/);
       await expect(
         ds.query(
-          `INSERT INTO role_permission (role_id, permission_key) VALUES ('role_superadmin', 'phi:reveal')`,
+          `INSERT INTO role_permission (role_id, permission_key) VALUES ('${S('role_superadmin')}', 'phi:reveal')`,
         ),
       ).rejects.toThrow(/does not apply/);
     });
@@ -1505,8 +1531,10 @@ describe('Diagone API (e2e)', () => {
       const practices = new Set(
         (list.body.data as { practiceId: string }[]).map((o) => o.practiceId),
       );
-      expect([...practices]).toEqual(['pr_lakeside']);
-      expect((await as('clinic').get('/orders/DG-24052')).status).toBe(404);
+      expect([...practices]).toEqual([S('pr_lakeside')]);
+      expect((await as('clinic').get(`/orders/${S('DG-24052')}`)).status).toBe(
+        404,
+      );
     });
 
     it('technicians only see their assigned sessions', async () => {
@@ -1515,15 +1543,17 @@ describe('Diagone API (e2e)', () => {
       for (const o of list.body.data as {
         appointment?: { technicianId?: string };
       }[])
-        expect(o.appointment?.technicianId).toBe('t_jordan');
-      expect((await as('tech').get('/orders/DG-24079')).status).toBe(404);
+        expect(o.appointment?.technicianId).toBe(S('t_jordan'));
+      expect((await as('tech').get(`/orders/${S('DG-24079')}`)).status).toBe(
+        404,
+      );
     });
 
     it('masks contact details for roles without phi:view_contact', async () => {
-      const r = await as('doctor').get('/patients/p_reyes');
+      const r = await as('doctor').get(`/patients/${S('p_reyes')}`);
       expect(r.status).toBe(200);
       expect(r.body.data.phone).toContain('•');
-      const full = await as('clinic').get('/patients/p_reyes');
+      const full = await as('clinic').get(`/patients/${S('p_reyes')}`);
       expect(full.body.data.phone).not.toContain('•');
     });
   });
@@ -1534,14 +1564,14 @@ describe('Diagone API (e2e)', () => {
     let windowId = '';
 
     it('Active Head Rotation (92546) is in the practice panel but not preselected on new orders', async () => {
-      const r = await as('clinic').get('/practices/pr_lakeside');
+      const r = await as('clinic').get(`/practices/${S('pr_lakeside')}`);
       expect(r.status, JSON.stringify(r.body)).toBe(200);
       const panel = r.body.data.customPanel as {
         testId: string;
         inPanel: boolean;
         defaultSelected: boolean;
       }[];
-      const ahr = panel.find((e) => e.testId === 'aht')!;
+      const ahr = panel.find((e) => e.testId === S('aht'))!;
       expect(ahr.inPanel).toBe(true);
       expect(ahr.defaultSelected).toBe(false);
       expect(panel.filter((e) => e.defaultSelected).length).toBeGreaterThan(0);
@@ -1549,7 +1579,7 @@ describe('Diagone API (e2e)', () => {
 
     it('finds an open window', async () => {
       const r = await as('clinic').get(
-        '/scheduling/availability?locationId=dl_austin_s&testIds=cal,aht&days=15',
+        `/scheduling/availability?locationId=${S('dl_austin_s')}&testIds=${S('cal')},${S('aht')}&days=15`,
       );
       expect(r.status).toBe(200);
       const day = (
@@ -1568,11 +1598,11 @@ describe('Diagone API (e2e)', () => {
       const r = await as('clinic')
         .post('/orders')
         .send({
-          practiceLocationId: 'pl_lakeside_austin',
-          referringProviderId: 'rp_patel',
-          patientId: 'p_reyes',
-          diagoneLocationId: 'dl_austin_s',
-          testIds: ['cal', 'aht'],
+          practiceLocationId: S('pl_lakeside_austin'),
+          referringProviderId: S('rp_patel'),
+          patientId: S('p_reyes'),
+          diagoneLocationId: S('dl_austin_s'),
+          testIds: [S('cal'), S('aht')],
           diagnosisCodes: [
             {
               code: 'H81.11',
@@ -1601,11 +1631,11 @@ describe('Diagone API (e2e)', () => {
       const draft = await as('clinic')
         .post('/orders')
         .send({
-          practiceLocationId: 'pl_lakeside_austin',
-          referringProviderId: 'rp_patel',
-          patientId: 'p_reyes',
-          diagoneLocationId: 'dl_austin_s',
-          testIds: ['cal'],
+          practiceLocationId: S('pl_lakeside_austin'),
+          referringProviderId: S('rp_patel'),
+          patientId: S('p_reyes'),
+          diagoneLocationId: S('dl_austin_s'),
+          testIds: [S('cal')],
           appointment: { date, windowId },
         });
       expectOk(draft);
@@ -1674,15 +1704,13 @@ describe('Diagone API (e2e)', () => {
       expect(both.status).toBe(400);
       expect(
         (
-          await as('clinic')
-            .put(`/orders/${orderId}/insurance`)
-            .send({
-              provider: 'x',
-              paymentType: 'insurance',
-              testCode: 'x',
-              amountOwed: 0,
-              verifiedTestIds: [],
-            })
+          await as('clinic').put(`/orders/${orderId}/insurance`).send({
+            provider: 'x',
+            paymentType: 'insurance',
+            testCode: 'x',
+            amountOwed: 0,
+            verifiedTestIds: [],
+          })
         ).status,
       ).toBe(403);
     });
@@ -1692,15 +1720,13 @@ describe('Diagone API (e2e)', () => {
       const testIds = (order.body.data.tests as { id: string }[]).map(
         (t) => t.id,
       );
-      const ins = await as('ops')
-        .put(`/orders/${orderId}/insurance`)
-        .send({
-          provider: 'Aetna',
-          paymentType: 'insurance',
-          testCode: '92537',
-          amountOwed: 5000,
-          verifiedTestIds: testIds,
-        });
+      const ins = await as('ops').put(`/orders/${orderId}/insurance`).send({
+        provider: 'Aetna',
+        paymentType: 'insurance',
+        testCode: '92537',
+        amountOwed: 5000,
+        verifiedTestIds: testIds,
+      });
       expect(ins.status, JSON.stringify(ins.body)).toBe(200);
       expect(ins.body.data.status).toBe('insurance_verified');
 
@@ -1710,7 +1736,7 @@ describe('Diagone API (e2e)', () => {
       expect(elig.status).toBe(200);
       const techs = elig.body.data.technicians as { id: string }[];
       expect(techs.length).toBeGreaterThan(0);
-      bookedTech = (techs.find((t) => t.id === 't_jordan') ?? techs[0]).id;
+      bookedTech = (techs.find((t) => t.id === S('t_jordan')) ?? techs[0]).id;
 
       expect(
         (
@@ -1759,7 +1785,7 @@ describe('Diagone API (e2e)', () => {
       expect(lateIns.status).toBe(409);
 
       // Make sure the logged-in technician owns the session for the next steps.
-      if (bookedTech !== 't_jordan') {
+      if (bookedTech !== S('t_jordan')) {
         const u = await as('owner').get('/users?limit=100');
         const techUser = (
           u.body.data as { id: string; technicianId?: string; email: string }[]
@@ -1775,7 +1801,7 @@ describe('Diagone API (e2e)', () => {
       const refOps = await as('ops').get('/reference');
       expect(refOps.body.data.technicians.length).toBeGreaterThan(0);
 
-      const q = `/scheduling/availability?locationId=dl_austin_s&testIds=cal,aht&from=${date}&days=3`;
+      const q = `/scheduling/availability?locationId=${S('dl_austin_s')}&testIds=${S('cal')},${S('aht')}&from=${date}&days=3`;
       const windows = (r: {
         body: {
           data: { windows: { capacity: number; available: boolean }[] }[];
@@ -1804,16 +1830,16 @@ describe('Diagone API (e2e)', () => {
     it('the same technician cannot be booked twice in one window, and moving frees the time (F5, F6)', async () => {
       const patients = await as('clinic').get('/patients?limit=50');
       const other = (patients.body.data as { id: string }[]).find(
-        (p) => p.id !== 'p_reyes',
+        (p) => p.id !== S('p_reyes'),
       )!;
       const created = await as('clinic')
         .post('/orders')
         .send({
-          practiceLocationId: 'pl_lakeside_austin',
-          referringProviderId: 'rp_patel',
+          practiceLocationId: S('pl_lakeside_austin'),
+          referringProviderId: S('rp_patel'),
           patientId: other.id,
-          diagoneLocationId: 'dl_austin_s',
-          testIds: ['cal', 'aht'],
+          diagoneLocationId: S('dl_austin_s'),
+          testIds: [S('cal'), S('aht')],
           diagnosisCodes: [
             {
               code: 'H81.11',
@@ -1828,15 +1854,13 @@ describe('Diagone API (e2e)', () => {
       const ids = (created.body.data.tests as { id: string }[]).map(
         (t) => t.id,
       );
-      await as('ops')
-        .put(`/orders/${second}/insurance`)
-        .send({
-          provider: 'Aetna',
-          paymentType: 'insurance',
-          testCode: '92537',
-          amountOwed: 1000,
-          verifiedTestIds: ids,
-        });
+      await as('ops').put(`/orders/${second}/insurance`).send({
+        provider: 'Aetna',
+        paymentType: 'insurance',
+        testCode: '92537',
+        amountOwed: 1000,
+        verifiedTestIds: ids,
+      });
       await as('ops')
         .put(`/orders/${second}/call-confirmed`)
         .send({ value: true });
@@ -1848,7 +1872,7 @@ describe('Diagone API (e2e)', () => {
 
       // Move it to another window: the call must be repeated, and the old time is released.
       const avail = await as('ops').get(
-        `/scheduling/availability?locationId=dl_austin_s&testIds=cal,aht&from=${date}&days=10&excludeOrderId=${second}`,
+        `/scheduling/availability?locationId=${S('dl_austin_s')}&testIds=${S('cal')},${S('aht')}&from=${date}&days=10&excludeOrderId=${second}`,
       );
       const target = (
         avail.body.data as {
@@ -2230,14 +2254,12 @@ describe('Diagone API (e2e)', () => {
       expect((rf.body as Buffer).subarray(0, 5).toString()).toBe('%PDF-');
 
       // A4 / B8: a draft diagnosis is visible to the doctor only.
-      const draft = await as('doctor')
-        .put(`/orders/${orderId}/report`)
-        .send({
-          medicalHistory: 'Vertigo for two weeks',
-          recommendation: 'Vestibular rehab',
-          cstResult: 'abnormal',
-          ctsibInterpretation: true,
-        });
+      const draft = await as('doctor').put(`/orders/${orderId}/report`).send({
+        medicalHistory: 'Vertigo for two weeks',
+        recommendation: 'Vestibular rehab',
+        cstResult: 'abnormal',
+        ctsibInterpretation: true,
+      });
       expect(draft.status, JSON.stringify(draft.body)).toBe(200);
       expect(draft.body.data.report.medicalHistory).toBe(
         'Vertigo for two weeks',
@@ -2357,8 +2379,11 @@ describe('Diagone API (e2e)', () => {
         expect((await as('owner').get(path)).status, path).toBe(404);
       }
       expect(
-        (await as('ops').post('/invoices').send({ practiceId: 'pr_lakeside' }))
-          .status,
+        (
+          await as('ops')
+            .post('/invoices')
+            .send({ practiceId: S('pr_lakeside') })
+        ).status,
       ).toBe(404);
     });
   });
@@ -2370,7 +2395,7 @@ describe('Diagone API (e2e)', () => {
       app
         .get(DataSource)
         .getRepository(CompanyEntity)
-        .update('co_second', { status });
+        .update(S('co_second'), { status });
 
     beforeAll(async () => {
       tokens.nbOps = (await second('ops')).body.data.accessToken;
@@ -2382,48 +2407,58 @@ describe('Diagone API (e2e)', () => {
       const list = await as('nbOps').get('/orders?limit=100');
       expect(list.status).toBe(200);
       expect(list.body.data).toEqual([]);
-      expect((await as('nbOps').get('/orders/DG-24117')).status).toBe(404);
-      expect((await as('nbClinic').get('/orders/DG-24117')).status).toBe(404);
+      expect((await as('nbOps').get(`/orders/${S('DG-24117')}`)).status).toBe(
+        404,
+      );
+      expect(
+        (await as('nbClinic').get(`/orders/${S('DG-24117')}`)).status,
+      ).toBe(404);
       expect(
         (await as('ops').get('/orders?limit=100')).body.data.length,
       ).toBeGreaterThan(0);
     });
 
     it("another company's users cannot open this company's patients or practices", async () => {
-      expect((await as('nbOps').get('/patients/p_reyes')).status).toBe(404);
-      expect((await as('nbOps').get('/practices/pr_lakeside')).status).toBe(
+      expect((await as('nbOps').get(`/patients/${S('p_reyes')}`)).status).toBe(
         404,
       );
       expect(
+        (await as('nbOps').get(`/practices/${S('pr_lakeside')}`)).status,
+      ).toBe(404);
+      expect(
         (
           await as('nbOps')
-            .patch('/practices/pr_lakeside')
+            .patch(`/practices/${S('pr_lakeside')}`)
             .send({ phone: '(512) 555-0000' })
         ).status,
       ).toBe(404);
-      expect((await as('ops').get('/practices/pr_nb_riverside')).status).toBe(
-        404,
-      );
+      expect(
+        (await as('ops').get(`/practices/${S('pr_nb_riverside')}`)).status,
+      ).toBe(404);
     });
 
     it('a Super Admin sees no company records (D2, U3)', async () => {
       // The platform role holds no order or patient permission, so these are refused outright.
       expect((await as('super').get('/orders?limit=100')).status).toBe(403);
-      expect((await as('super').get('/orders/DG-24117')).status).toBe(403);
-      expect((await as('super').get('/patients/p_reyes')).status).toBe(403);
+      expect((await as('super').get(`/orders/${S('DG-24117')}`)).status).toBe(
+        403,
+      );
+      expect((await as('super').get(`/patients/${S('p_reyes')}`)).status).toBe(
+        403,
+      );
     });
 
     it("orders are made only from the caller's own company records (SA4)", async () => {
       const own = {
-        practiceLocationId: 'pl_nb_riverside',
-        referringProviderId: 'rp_nb_cho',
-        patientId: 'p_nb_quinn',
-        diagoneLocationId: 'dl_nb_tulsa',
-        testIds: ['cal'],
+        practiceLocationId: S('pl_nb_riverside'),
+        referringProviderId: S('rp_nb_cho'),
+        patientId: S('p_nb_quinn'),
+        diagoneLocationId: S('dl_nb_tulsa'),
+        testIds: [S('cal')],
       };
       const draft = await as('nbClinic').post('/orders').send(own);
       expectOk(draft);
-      expect(draft.body.data.practiceId).toBe('pr_nb_riverside');
+      expect(draft.body.data.practiceId).toBe(S('pr_nb_riverside'));
       // The other company's own users see it; this company's do not.
       expect(
         (await as('nbOps').get(`/orders/${draft.body.data.id}`)).status,
@@ -2436,14 +2471,14 @@ describe('Diagone API (e2e)', () => {
         (
           await as('nbClinic')
             .post('/orders')
-            .send({ ...own, patientId: 'p_reyes' })
+            .send({ ...own, patientId: S('p_reyes') })
         ).status,
       ).toBe(400);
       expect(
         (
           await as('nbClinic')
             .post('/orders')
-            .send({ ...own, diagoneLocationId: 'dl_austin_s' })
+            .send({ ...own, diagoneLocationId: S('dl_austin_s') })
         ).status,
       ).toBe(400);
       expect(
@@ -2452,10 +2487,10 @@ describe('Diagone API (e2e)', () => {
             .post('/orders')
             .send({
               ...own,
-              practiceId: 'pr_lakeside',
-              practiceLocationId: 'pl_lakeside_austin',
-              referringProviderId: 'rp_patel',
-              patientId: 'p_reyes',
+              practiceId: S('pr_lakeside'),
+              practiceLocationId: S('pl_lakeside_austin'),
+              referringProviderId: S('rp_patel'),
+              patientId: S('p_reyes'),
             })
         ).status,
       ).toBe(404);
@@ -2464,11 +2499,85 @@ describe('Diagone API (e2e)', () => {
           await as('nbClinic')
             .patch(`/orders/${draft.body.data.id}`)
             .send({
-              diagoneLocationId: 'dl_austin_s',
+              diagoneLocationId: S('dl_austin_s'),
               version: draft.body.data.version,
             })
         ).status,
       ).toBe(400);
+    });
+
+    it('the database refuses bad data and keeps numbers per company (H1, H2, H6, H7, D10)', async () => {
+      const ds = app.get(DataSource);
+      // Each statement runs in its own transaction and is rolled back, so later tests see the seed.
+      const attempt = async (sql: string, params: unknown[] = []) => {
+        const q = ds.createQueryRunner();
+        await q.startTransaction();
+        try {
+          await q.query(sql, params);
+        } finally {
+          await q.rollbackTransaction();
+          await q.release();
+        }
+      };
+      const code = (sql: string, params: unknown[] = []) =>
+        attempt(sql, params).then(
+          () => 'ok',
+          (e: { driverError?: { code?: string } }) => e.driverError?.code,
+        );
+      const order = S('DG-24117');
+      // A status the code does not know (H2).
+      expect(
+        await code(
+          `UPDATE patient_order SET status = 'cancled' WHERE id = $1`,
+          [order],
+        ),
+      ).toBe('23514');
+      // An order cannot point at another company's patient or location (H7), or at nothing (H1).
+      expect(
+        await code(`UPDATE patient_order SET patient_id = $2 WHERE id = $1`, [
+          order,
+          S('p_nb_quinn'),
+        ]),
+      ).toBe('23503');
+      expect(
+        await code(
+          `UPDATE patient_order SET diagone_location_id = $2 WHERE id = $1`,
+          [order, S('dl_nb_tulsa')],
+        ),
+      ).toBe('23503');
+      expect(
+        await code(`UPDATE order_test SET test_id = $1 WHERE order_id = $2`, [
+          S('no_such_test'),
+          order,
+        ]),
+      ).toBe('23503');
+      // Order numbers and MRNs are unique within a company only (H6, D10).
+      expect(
+        await code(
+          `UPDATE patient_order SET order_number = 'DG-24117' WHERE id = $1`,
+          [S('DG-24052')],
+        ),
+      ).toBe('23505');
+      const nbOrder = (
+        await ds.query(
+          `SELECT id FROM patient_order WHERE company_id = $1 LIMIT 1`,
+          [S('co_second')],
+        )
+      )[0].id;
+      expect(
+        await code(
+          `UPDATE patient_order SET order_number = 'DG-24117' WHERE id = $1`,
+          [nbOrder],
+        ),
+      ).toBe('ok');
+      expect(
+        await code(
+          `UPDATE patient SET mrn = (SELECT mrn FROM patient WHERE id = $2) WHERE id = $1`,
+          [S('p_nb_quinn'), S('p_reyes')],
+        ),
+      ).toBe('ok');
+      // An id that is not a UUID names nothing: 404, not a server error.
+      expect((await as('ops').get('/orders/DG-24117')).status).toBe(404);
     });
 
     it('patient search and patient creation stay inside the company (SA4)', async () => {
@@ -2479,7 +2588,7 @@ describe('Diagone API (e2e)', () => {
         (await as('nbOps').get('/patients?limit=100')).body.data.map(
           (p: { id: string }) => p.id,
         ),
-      ).toEqual(['p_nb_quinn']);
+      ).toEqual([S('p_nb_quinn')]);
       const patient = {
         firstName: 'Test',
         lastName: 'Person',
@@ -2499,41 +2608,41 @@ describe('Diagone API (e2e)', () => {
         (
           await as('nbOps')
             .post('/patients')
-            .send({ ...patient, practiceId: 'pr_lakeside' })
+            .send({ ...patient, practiceId: S('pr_lakeside') })
         ).status,
       ).toBe(404);
       expectOk(
         await as('nbOps')
           .post('/patients')
-          .send({ ...patient, practiceId: 'pr_nb_riverside' }),
+          .send({ ...patient, practiceId: S('pr_nb_riverside') }),
       );
     });
 
     it("scheduling counts only the company's own locations and technicians (SA4)", async () => {
       const own = await as('nbOps').get(
-        '/scheduling/availability?locationId=dl_nb_tulsa&testIds=cal&days=3',
+        `/scheduling/availability?locationId=${S('dl_nb_tulsa')}&testIds=${S('cal')}&days=3`,
       );
       expect(own.status).toBe(200);
       expect(
         (
           await as('nbOps').get(
-            '/scheduling/availability?locationId=dl_austin_s&testIds=cal&days=3',
+            `/scheduling/availability?locationId=${S('dl_austin_s')}&testIds=${S('cal')}&days=3`,
           )
         ).status,
       ).toBe(404);
       const sugg = await as('nbClinic').get(
-        '/scheduling/suggestions?practiceLocationId=pl_nb_riverside',
+        `/scheduling/suggestions?practiceLocationId=${S('pl_nb_riverside')}`,
       );
       expect(sugg.status).toBe(200);
       expect(
         (sugg.body.data.items as { location: { id: string } }[]).map(
           (i) => i.location.id,
         ),
-      ).toEqual(['dl_nb_tulsa']);
+      ).toEqual([S('dl_nb_tulsa')]);
       expect(
         (
           await as('nbClinic').get(
-            '/scheduling/suggestions?practiceLocationId=pl_lakeside_austin',
+            `/scheduling/suggestions?practiceLocationId=${S('pl_lakeside_austin')}`,
           )
         ).status,
       ).toBe(404);
@@ -2556,7 +2665,7 @@ describe('Diagone API (e2e)', () => {
           await as('nbOps')
             .post('/slot-configs')
             .send({
-              locationId: 'dl_austin_s',
+              locationId: S('dl_austin_s'),
               occurrence: 'Daily',
               startDate: from,
               endDate: from,
@@ -2568,19 +2677,20 @@ describe('Diagone API (e2e)', () => {
 
     it("another company cannot list technicians for, confirm or move this company's orders (SA4)", async () => {
       expect(
-        (await as('nbOps').get('/orders/DG-24117/eligible-technicians')).status,
+        (await as('nbOps').get(`/orders/${S('DG-24117')}/eligible-technicians`))
+          .status,
       ).toBe(404);
       expect(
         (
           await as('nbOps')
-            .post('/orders/DG-24117/confirm')
-            .send({ technicianId: 't_nb_ada' })
+            .post(`/orders/${S('DG-24117')}/confirm`)
+            .send({ technicianId: S('t_nb_ada') })
         ).status,
       ).toBe(404);
       expect(
         (
           await as('nbOps')
-            .post('/orders/DG-24117/move')
+            .post(`/orders/${S('DG-24117')}/move`)
             .send({ date: '2027-02-01', windowId: 'w1' })
         ).status,
       ).toBe(404);
@@ -2589,52 +2699,57 @@ describe('Diagone API (e2e)', () => {
     it("reference data, practices and providers list only the company's own (SA5)", async () => {
       const ref = (await as('nbOps').get('/reference')).body.data;
       expect(ref.diagoneLocations.map((l: { id: string }) => l.id)).toEqual([
-        'dl_nb_tulsa',
+        S('dl_nb_tulsa'),
       ]);
       expect(
-        ref.technicians.every((t: { id: string }) => t.id.startsWith('t_nb_')),
+        ref.technicians.every((t: { id: string }) =>
+          [S('t_nb_ada'), S('t_nb_ben')].includes(t.id),
+        ),
       ).toBe(true);
       expect(ref.testCatalog.length).toBeGreaterThan(0); // the catalog is shared
       expect(
         (await as('nbOps').get('/practices?limit=100')).body.data.map(
           (p: { id: string }) => p.id,
         ),
-      ).toEqual(['pr_nb_riverside']);
+      ).toEqual([S('pr_nb_riverside')]);
       expect(
         (await as('nbOps').get('/providers?limit=100')).body.data.map(
           (p: { id: string }) => p.id,
         ),
-      ).toEqual(['rp_nb_cho']);
+      ).toEqual([S('rp_nb_cho')]);
       expect(
         (await as('ops').get('/practices?limit=100')).body.data.map(
           (p: { id: string }) => p.id,
         ),
-      ).not.toContain('pr_nb_riverside');
+      ).not.toContain(S('pr_nb_riverside'));
     });
 
     it("another company cannot change this company's technicians or practices (SA5)", async () => {
       expect(
         (
           await as('nbOps')
-            .put('/technicians/t_jordan/skills')
-            .send({ skills: ['cal'] })
+            .put(`/technicians/${S('t_jordan')}/skills`)
+            .send({ skills: [S('cal')] })
         ).status,
       ).toBe(404);
       expect(
         (
           await as('nbOps')
-            .post('/technicians/t_jordan/leave')
+            .post(`/technicians/${S('t_jordan')}/leave`)
             .send({ date: '2027-03-01', reason: 'x' })
         ).status,
       ).toBe(404);
       expect(
-        (await as('nbOps').delete('/technicians/t_jordan/leave/2027-03-01'))
-          .status,
+        (
+          await as('nbOps').delete(
+            `/technicians/${S('t_jordan')}/leave/2027-03-01`,
+          )
+        ).status,
       ).toBe(404);
       expect(
         (
           await as('nbOps')
-            .post('/practices/pr_lakeside/bundles')
+            .post(`/practices/${S('pr_lakeside')}/bundles`)
             .send({
               name: 'Nope',
               whenCpts: ['92517', '92518'],
@@ -2645,14 +2760,13 @@ describe('Diagone API (e2e)', () => {
       ).toBe(404);
       expectOk(
         await as('nbOps')
-          .put('/technicians/t_nb_ben/skills')
-          .send({ skills: ['cal', 'tymp'] }),
+          .put(`/technicians/${S('t_nb_ben')}/skills`)
+          .send({ skills: [S('cal'), S('tymp')] }),
       );
     });
 
     it('only a Super Admin changes the shared catalog (SA5)', async () => {
       const test = {
-        id: 'sa5_probe',
         code: 'SA5',
         name: 'Probe',
         cpt: '92599',
@@ -2670,42 +2784,46 @@ describe('Diagone API (e2e)', () => {
       expect((await as('super').post('/tests').send(test)).status).toBe(201);
     });
 
-    it('users, groups, role matrix and audit stay inside the company (SA5)', async () => {
+    it('users and audit stay inside the company (SA5)', async () => {
       const users = (await as('nbOwner').get('/users?limit=100')).body.data.map(
         (u: { id: string }) => u.id,
       );
       expect(users.length).toBeGreaterThan(0);
-      expect(users.every((id: string) => id.startsWith('us_nb_'))).toBe(true);
+      const own = [
+        'us_nb_owner',
+        'us_nb_ops',
+        'us_nb_clinic',
+        'us_nb_tech',
+      ].map(S);
+      expect(users.every((id: string) => own.includes(id))).toBe(true);
       expect(
         (await as('ops').get('/users?limit=100')).body.data.map(
           (u: { id: string }) => u.id,
         ),
-      ).not.toContain('us_nb_owner');
+      ).not.toContain(S('us_nb_owner'));
       expect(
         (await as('super').get('/users?limit=100')).body.data.map(
           (u: { id: string }) => u.id,
         ),
-      ).toEqual(['us_super']);
-      expect((await as('nbOwner').get('/users/us_luis')).status).toBe(404);
-      expect(
-        (await as('nbOwner').patch('/users/us_luis').send({ firstName: 'X' }))
-          .status,
-      ).toBe(404);
-      expect(
-        (await as('nbOwner').post('/users/us_luis/resend-invitation')).status,
-      ).toBe(404);
-      expect((await as('nbOwner').get('/user-groups')).body.data).toEqual([]);
-      const groupId = (await as('ops').get('/user-groups')).body.data[0].id;
+      ).toEqual([S('us_super')]);
+      expect((await as('nbOwner').get(`/users/${S('us_luis')}`)).status).toBe(
+        404,
+      );
       expect(
         (
           await as('nbOwner')
-            .patch(`/user-groups/${groupId}`)
-            .send({ name: 'Taken' })
+            .patch(`/users/${S('us_luis')}`)
+            .send({ firstName: 'X' })
         ).status,
       ).toBe(404);
       expect(
-        (await as('nbOwner').delete(`/user-groups/${groupId}`)).status,
+        (await as('nbOwner').post(`/users/${S('us_luis')}/resend-invitation`))
+          .status,
       ).toBe(404);
+      // User groups and the role matrix are gone (U4, U5).
+      for (const path of ['/user-groups', '/role-matrix'])
+        expect((await as('nbOwner').get(path)).status).toBe(404);
+      // Another company's location is refused, by the API and by the database's company-aware key.
       expect(
         (
           await as('nbOwner')
@@ -2715,15 +2833,22 @@ describe('Diagone API (e2e)', () => {
               lastName: 'Ro',
               email: 'gi.ro@northwind-balance.example',
               roleKey: 'operations',
-              groupIds: [groupId],
+              locationIds: [S('dl_austin_s')],
             })
         ).status,
       ).toBe(400);
-      expect((await as('nbOwner').get('/role-matrix')).body.data).toEqual({});
+      await expect(
+        app
+          .get(DataSource)
+          .query(
+            `INSERT INTO user_location (user_id, location_id, company_id) VALUES ($1, $2, $3)`,
+            [S('us_nb_ops'), S('dl_austin_s'), S('co_second')],
+          ),
+      ).rejects.toMatchObject({ driverError: { code: '23503' } });
       const audit = (await as('nbOwner').get('/audit?limit=200')).body.data.map(
         (e: { entityId: string }) => e.entityId,
       );
-      expect(audit).not.toContain('DG-24117');
+      expect(audit).not.toContain(S('DG-24117'));
       expect(
         (await as('ops').get('/audit?limit=200')).body.data.length,
       ).toBeGreaterThan(0);
@@ -2781,9 +2906,9 @@ describe('Diagone API (e2e)', () => {
       for (const who of ['ops', 'owner', 'clinic', 'nbOwner']) {
         expect((await as(who).get('/admin/overview')).status).toBe(404);
         expect((await as(who).get('/admin/companies')).status).toBe(404);
-        expect((await as(who).get('/admin/companies/co_default')).status).toBe(
-          404,
-        );
+        expect(
+          (await as(who).get(`/admin/companies/${S('co_default')}`)).status,
+        ).toBe(404);
         expect(
           (
             await as(who)
@@ -2801,18 +2926,21 @@ describe('Diagone API (e2e)', () => {
         expect(
           (
             await as(who)
-              .patch('/admin/companies/co_second')
+              .patch(`/admin/companies/${S('co_second')}`)
               .send({ status: 'suspended', version: 1 })
           ).status,
         ).toBe(404);
         expect(
-          (await as(who).post('/admin/companies/co_second/owner/invitation'))
-            .status,
+          (
+            await as(who).post(
+              `/admin/companies/${S('co_second')}/owner/invitation`,
+            )
+          ).status,
         ).toBe(404);
       }
       expect((await http.get(`${API}/admin/companies`)).status).toBe(401);
       expect(
-        (await as('super').get('/admin/companies/co_missing')).status,
+        (await as('super').get(`/admin/companies/${S('co_missing')}`)).status,
       ).toBe(404);
     });
 
@@ -2856,12 +2984,10 @@ describe('Diagone API (e2e)', () => {
       ).toBe(true);
 
       expectOk(
-        await http
-          .post(`${API}/auth/reset-password`)
-          .send({
-            token: tokenOf(invitation.link),
-            newPassword: 'Harbor-Owner-42',
-          }),
+        await http.post(`${API}/auth/reset-password`).send({
+          token: tokenOf(invitation.link),
+          newPassword: 'Harbor-Owner-42',
+        }),
       );
       const signedIn = await login(
         'avery@harbor-vestibular.example',
@@ -2944,12 +3070,10 @@ describe('Diagone API (e2e)', () => {
       );
       expect(second.status).toBe(200);
       expect(second.headers['cache-control']).toBe('no-store');
-      const old = await http
-        .post(`${API}/auth/reset-password`)
-        .send({
-          token: tokenOf(first.invitation.link),
-          newPassword: 'Summit-Owner-42',
-        });
+      const old = await http.post(`${API}/auth/reset-password`).send({
+        token: tokenOf(first.invitation.link),
+        newPassword: 'Summit-Owner-42',
+      });
       expect(old.body.error.code).toBe('LINK_INVALID');
       const third = (
         await as('super').post(
@@ -2958,7 +3082,7 @@ describe('Diagone API (e2e)', () => {
       ).body.data;
       await app
         .get(DataSource)
-        .getRepository(PasswordResetTokenEntity)
+        .getRepository(AuthTokenEntity)
         .update(
           {
             tokenHash: createHash('sha256')
@@ -2973,12 +3097,10 @@ describe('Diagone API (e2e)', () => {
       ).toBe('expired');
       expect(
         (
-          await http
-            .post(`${API}/auth/reset-password`)
-            .send({
-              token: tokenOf(third.link),
-              newPassword: 'Summit-Owner-42',
-            })
+          await http.post(`${API}/auth/reset-password`).send({
+            token: tokenOf(third.link),
+            newPassword: 'Summit-Owner-42',
+          })
         ).body.error.code,
       ).toBe('LINK_INVALID');
       expect(
@@ -3022,13 +3144,11 @@ describe('Diagone API (e2e)', () => {
           await as('super').get('/admin/companies?status=suspended')
         ).body.data.map((c: { id: string }) => c.id),
       ).toEqual([id]);
-      const back = await as('super')
-        .patch(`/admin/companies/${id}`)
-        .send({
-          status: 'active',
-          name: 'Harbor Vestibular Group',
-          version: suspended.body.data.version,
-        });
+      const back = await as('super').patch(`/admin/companies/${id}`).send({
+        status: 'active',
+        name: 'Harbor Vestibular Group',
+        version: suspended.body.data.version,
+      });
       expect(back.body.data).toMatchObject({
         status: 'active',
         name: 'Harbor Vestibular Group',
@@ -3061,7 +3181,9 @@ describe('Diagone API (e2e)', () => {
       expect(o.ownerInvitationsPending).toBeGreaterThanOrEqual(0);
       expect(o.recentCompanies[0].name).toBe('Summit Balance');
       expect(o.activity.length).toBeGreaterThan(0);
-      expect(JSON.stringify(o)).not.toMatch(/p_reyes|DG-24117|Reyes/);
+      expect(JSON.stringify(o)).not.toMatch(
+        new RegExp(`${S('p_reyes')}|${S('DG-24117')}|DG-24117|Reyes`),
+      );
       const page = await as('super').get('/admin/companies?limit=2&offset=0');
       expect(page.body.data).toHaveLength(2);
       expect(page.body.meta.total).toBe(o.companies.total);
