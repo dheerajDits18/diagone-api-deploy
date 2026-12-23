@@ -1,57 +1,106 @@
-import { Column, CreateDateColumn, Entity, Index, JoinColumn, ManyToOne, OneToMany, PrimaryColumn, UpdateDateColumn, VersionColumn } from 'typeorm';
-import type { GroupPermission, ModulePermission, UserRole } from '../../contracts/domain';
-import type { RoleScope } from '../../contracts/rbac';
+import {
+  Check,
+  Column,
+  CreateDateColumn,
+  Entity,
+  Index,
+  JoinColumn,
+  ManyToOne,
+  OneToMany,
+  PrimaryColumn,
+  Unique,
+  UpdateDateColumn,
+  VersionColumn,
+} from 'typeorm';
+import type {
+  PermissionAppliesTo,
+  RoleKind,
+  RoleScope,
+} from '../../contracts/rbac';
+import { PrimaryUuid, UuidColumn, VALUES, oneOf } from './columns';
+import {
+  DiagoneLocationEntity,
+  PracticeEntity,
+  ReferringProviderEntity,
+  TechnicianEntity,
+} from './practice.entity';
 
 export type CompanyStatus = 'active' | 'suspended';
 
 /**
- * An operator: the company that buys Diagone. Every user (except Super Admins), role, practice,
- * location, technician, provider, patient and order belongs to exactly one company.
+ * An operator: the company that buys Diagone. Every user (except Super Admins), custom role,
+ * practice, location, technician, provider, patient and order belongs to exactly one company.
  */
 @Entity('company')
+@Check('CHK_company_status', oneOf('status', VALUES.companyStatus))
 export class CompanyEntity {
-  @PrimaryColumn({ type: 'varchar', length: 40 }) id!: string;
+  @PrimaryUuid() id!: string;
   @Column({ type: 'varchar', length: 160 }) name!: string;
   /** Lower-cased, trimmed name: keeps names unique regardless of case. */
-  @Index('UQ_company_name_key', { unique: true }) @Column({ type: 'varchar', length: 160 }) nameKey!: string;
-  @Column({ type: 'varchar', length: 12, default: 'active' }) status!: CompanyStatus;
-  @Column({ type: 'varchar', length: 40, nullable: true }) createdBy!: string | null;
+  @Index('UQ_company_name_key', { unique: true })
+  @Column({ type: 'varchar', length: 160 })
+  nameKey!: string;
+  @Column({ type: 'varchar', length: 12, default: 'active' })
+  status!: CompanyStatus;
+  /** The Super Admin who created it. */
+  @UuidColumn({ nullable: true }) createdBy!: string | null;
+  @ManyToOne(() => UserEntity, { onDelete: 'SET NULL' })
+  @JoinColumn({ name: 'created_by' })
+  creator!: UserEntity | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
   @VersionColumn() version!: number;
 }
 
-/** Permission catalog. Built-in keys are enforced by the API; a Super Admin can add custom keys. */
+/**
+ * Permission catalog. Every key is defined in code (`BUILT_IN_PERMISSIONS`) and synced on start;
+ * there are no custom keys. `appliesTo` says which role kinds may hold it.
+ */
 @Entity('permission')
+@Check('CHK_permission_applies_to', oneOf('applies_to', VALUES.appliesTo))
 export class PermissionEntity {
   @PrimaryColumn({ type: 'varchar', length: 80 }) key!: string;
   @Column({ type: 'varchar', length: 60 }) module!: string;
   @Column({ type: 'varchar', length: 120 }) label!: string;
   @Column({ type: 'text', default: '' }) description!: string;
-  @Column({ type: 'boolean', default: false }) builtIn!: boolean;
+  @Column({ type: 'varchar', length: 10, default: 'company' })
+  appliesTo!: PermissionAppliesTo;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
 /**
- * A role belongs to one company. A role with no company is a template (copied into each new
- * company) or the platform Super Admin role. Keys are unique within a company, and among templates.
+ * A role with no company is built in and shared by every company (the Super Admin role is the
+ * platform one). A role with a company is that company's custom role. Keys are unique among the
+ * built-ins, and within a company; a custom role never reuses a built-in key.
  */
 @Entity('role')
-@Index('UQ_role_company_key', ['companyId', 'key'], { unique: true, where: '"company_id" IS NOT NULL' })
-@Index('UQ_role_template_key', ['key'], { unique: true, where: '"company_id" IS NULL' })
+@Index('UQ_role_company_key', ['companyId', 'key'], {
+  unique: true,
+  where: '"company_id" IS NOT NULL',
+})
+@Index('UQ_role_template_key', ['key'], {
+  unique: true,
+  where: '"company_id" IS NULL',
+})
+@Check('CHK_role_scope', oneOf('scope', VALUES.roleScope))
+@Check('CHK_role_kind', oneOf('kind', VALUES.roleKind))
 export class RoleEntity {
-  @PrimaryColumn({ type: 'varchar', length: 40 }) id!: string;
-  @Column({ type: 'varchar', length: 40, nullable: true }) companyId!: string | null;
-  @ManyToOne(() => CompanyEntity, { onDelete: 'RESTRICT' }) @JoinColumn({ name: 'company_id' }) company!: CompanyEntity | null;
+  @PrimaryUuid() id!: string;
+  @UuidColumn({ nullable: true }) companyId!: string | null;
+  @ManyToOne(() => CompanyEntity, { onDelete: 'RESTRICT' })
+  @JoinColumn({ name: 'company_id' })
+  company!: CompanyEntity | null;
   @Column({ type: 'varchar', length: 60 }) key!: string;
   @Column({ type: 'varchar', length: 120 }) label!: string;
   @Column({ type: 'varchar', length: 60 }) shortLabel!: string;
   @Column({ type: 'text', default: '' }) description!: string;
   @Column({ type: 'varchar', length: 60, default: 'dashboard' }) home!: string;
-  @Column({ type: 'varchar', length: 20, default: 'practice' }) scope!: RoleScope;
-  @Column({ type: 'boolean', default: false }) isSuperAdmin!: boolean;
+  @Column({ type: 'varchar', length: 20, default: 'practice' })
+  scope!: RoleScope;
+  @Column({ type: 'varchar', length: 10, default: 'operator' }) kind!: RoleKind;
   @Column({ type: 'boolean', default: false }) builtIn!: boolean;
-  @OneToMany(() => RolePermissionEntity, (rp) => rp.role, { cascade: true }) permissions!: RolePermissionEntity[];
+  @OneToMany(() => RolePermissionEntity, (rp) => rp.role, { cascade: true })
+  permissions!: RolePermissionEntity[];
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
   @VersionColumn() version!: number;
@@ -59,100 +108,152 @@ export class RoleEntity {
 
 @Entity('role_permission')
 export class RolePermissionEntity {
-  @PrimaryColumn({ type: 'varchar', length: 40 }) roleId!: string;
+  @PrimaryColumn({ type: 'uuid' }) roleId!: string;
   @PrimaryColumn({ type: 'varchar', length: 80 }) permissionKey!: string;
-  @ManyToOne(() => RoleEntity, (r) => r.permissions, { onDelete: 'CASCADE' }) @JoinColumn({ name: 'role_id' }) role!: RoleEntity;
-  @ManyToOne(() => PermissionEntity, { onDelete: 'CASCADE' }) @JoinColumn({ name: 'permission_key' }) permission!: PermissionEntity;
+  @ManyToOne(() => RoleEntity, (r) => r.permissions, { onDelete: 'CASCADE' })
+  @JoinColumn({ name: 'role_id' })
+  role!: RoleEntity;
+  @ManyToOne(() => PermissionEntity, { onDelete: 'CASCADE' })
+  @JoinColumn({ name: 'permission_key' })
+  permission!: PermissionEntity;
 }
 
+/**
+ * A sign-in account. Its practice, technician and provider must belong to the user's own company:
+ * the foreign keys include `company_id`, so the database refuses a link into another company.
+ */
 @Entity('app_user')
+@Unique('UQ_app_user_id_company', ['id', 'companyId'])
+@Check('CHK_app_user_status', oneOf('status', VALUES.userStatus))
 export class UserEntity {
-  @PrimaryColumn({ type: 'varchar', length: 40 }) id!: string;
-  @Index({ unique: true }) @Column({ type: 'varchar', length: 254 }) email!: string;
+  @PrimaryUuid() id!: string;
+  @Index({ unique: true })
+  @Column({ type: 'varchar', length: 254 })
+  email!: string;
   /** Null only for Super Admins, who belong to the platform. */
-  @Index('IDX_app_user_company') @Column({ type: 'varchar', length: 40, nullable: true }) companyId!: string | null;
-  @ManyToOne(() => CompanyEntity, { onDelete: 'RESTRICT' }) @JoinColumn({ name: 'company_id' }) company!: CompanyEntity | null;
-  @Column({ type: 'varchar', length: 200, select: false }) passwordHash!: string;
+  @Index('IDX_app_user_company')
+  @UuidColumn({ nullable: true })
+  companyId!: string | null;
+  @ManyToOne(() => CompanyEntity, { onDelete: 'RESTRICT' })
+  @JoinColumn({ name: 'company_id' })
+  company!: CompanyEntity | null;
+  @Column({ type: 'varchar', length: 200, select: false })
+  passwordHash!: string;
   @Column({ type: 'varchar', length: 80 }) firstName!: string;
   @Column({ type: 'varchar', length: 80 }) lastName!: string;
   @Column({ type: 'varchar', length: 40, default: '' }) phone!: string;
   @Column({ type: 'varchar', length: 40, default: '' }) officePhone!: string;
   @Column({ type: 'varchar', length: 10, default: '' }) officeExt!: string;
-  @Index() @Column({ type: 'varchar', length: 40 }) roleId!: string;
-  @ManyToOne(() => RoleEntity) @JoinColumn({ name: 'role_id' }) role!: RoleEntity;
-  /** Diagone staff job role shown on the Users screen (null for practice-side users). */
-  @Column({ type: 'varchar', length: 20, nullable: true }) staffRole!: UserRole | null;
+  @Index() @UuidColumn() roleId!: string;
+  @ManyToOne(() => RoleEntity, { onDelete: 'RESTRICT' })
+  @JoinColumn({ name: 'role_id' })
+  role!: RoleEntity;
   @Column({ type: 'varchar', length: 120, default: '' }) title!: string;
   @Column({ type: 'varchar', length: 40, default: '' }) state!: string;
   @Column({ type: 'varchar', length: 80, default: '' }) city!: string;
-  @Column({ type: 'varchar', length: 10, default: 'active' }) status!: 'active' | 'inactive';
-  @Index() @Column({ type: 'varchar', length: 40, nullable: true }) practiceId!: string | null;
-  @Column({ type: 'varchar', length: 40, nullable: true, unique: true }) referringProviderId!: string | null;
-  @Column({ type: 'varchar', length: 40, nullable: true, unique: true }) technicianId!: string | null;
-  @Column({ type: 'text', array: true, default: '{}' }) locationIds!: string[];
-  @Column({ type: 'varchar', length: 40, nullable: true }) primaryLocationId!: string | null;
+  @Column({ type: 'varchar', length: 10, default: 'active' }) status!:
+    'active' | 'inactive';
+  @Index() @UuidColumn({ nullable: true }) practiceId!: string | null;
+  @ManyToOne(() => PracticeEntity, { onDelete: 'RESTRICT' })
+  @JoinColumn([
+    { name: 'practice_id', referencedColumnName: 'id' },
+    { name: 'company_id', referencedColumnName: 'companyId' },
+  ])
+  practice!: PracticeEntity | null;
+  @Index({ unique: true, where: '"referring_provider_id" IS NOT NULL' })
+  @UuidColumn({ nullable: true })
+  referringProviderId!: string | null;
+  @ManyToOne(() => ReferringProviderEntity, { onDelete: 'RESTRICT' })
+  @JoinColumn([
+    { name: 'referring_provider_id', referencedColumnName: 'id' },
+    { name: 'company_id', referencedColumnName: 'companyId' },
+  ])
+  referringProvider!: ReferringProviderEntity | null;
+  @Index({ unique: true, where: '"technician_id" IS NOT NULL' })
+  @UuidColumn({ nullable: true })
+  technicianId!: string | null;
+  @ManyToOne(() => TechnicianEntity, { onDelete: 'RESTRICT' })
+  @JoinColumn([
+    { name: 'technician_id', referencedColumnName: 'id' },
+    { name: 'company_id', referencedColumnName: 'companyId' },
+  ])
+  technician!: TechnicianEntity | null;
+  /** Diagone locations this user works at (scope `location`); one of them may be primary. */
+  @OneToMany(() => UserLocationEntity, (l) => l.user)
+  locations!: UserLocationEntity[];
   @Column({ type: 'boolean', default: false }) mfaRequired!: boolean;
   @Column({ type: 'int', default: 0 }) failedLoginCount!: number;
   @Column({ type: 'timestamptz', nullable: true }) lockedUntil!: Date | null;
   @Column({ type: 'timestamptz', nullable: true }) lastLoginAt!: Date | null;
-  @Column({ type: 'timestamptz', nullable: true }) passwordChangedAt!: Date | null;
-  @OneToMany(() => UserGroupMemberEntity, (m) => m.user) groups!: UserGroupMemberEntity[];
+  @Column({ type: 'timestamptz', nullable: true })
+  passwordChangedAt!: Date | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
   @VersionColumn() version!: number;
 }
 
+/** A user's Diagone locations. Both foreign keys include `company_id`, so they share one company. */
+@Entity('user_location')
+@Index('UQ_user_location_primary', ['userId'], {
+  unique: true,
+  where: '"is_primary"',
+})
+export class UserLocationEntity {
+  @PrimaryColumn({ type: 'uuid' }) userId!: string;
+  @PrimaryColumn({ type: 'uuid' }) locationId!: string;
+  @Index() @UuidColumn() companyId!: string;
+  @Column({ type: 'boolean', default: false }) isPrimary!: boolean;
+  @ManyToOne(() => UserEntity, (u) => u.locations, { onDelete: 'CASCADE' })
+  @JoinColumn([
+    { name: 'user_id', referencedColumnName: 'id' },
+    { name: 'company_id', referencedColumnName: 'companyId' },
+  ])
+  user!: UserEntity;
+  @ManyToOne(() => DiagoneLocationEntity, { onDelete: 'RESTRICT' })
+  @JoinColumn([
+    { name: 'location_id', referencedColumnName: 'id' },
+    { name: 'company_id', referencedColumnName: 'companyId' },
+  ])
+  location!: DiagoneLocationEntity;
+}
+
 @Entity('refresh_token')
 export class RefreshTokenEntity {
-  @PrimaryColumn({ type: 'varchar', length: 40 }) id!: string;
-  @Index() @Column({ type: 'varchar', length: 40 }) userId!: string;
-  @ManyToOne(() => UserEntity, { onDelete: 'CASCADE' }) @JoinColumn({ name: 'user_id' }) user!: UserEntity;
-  /** Token family: reusing a rotated token revokes the whole family. */
-  @Index() @Column({ type: 'varchar', length: 40 }) familyId!: string;
-  @Index({ unique: true }) @Column({ type: 'varchar', length: 64 }) tokenHash!: string;
+  @PrimaryUuid() id!: string;
+  @Index() @UuidColumn() userId!: string;
+  @ManyToOne(() => UserEntity, { onDelete: 'CASCADE' })
+  @JoinColumn({ name: 'user_id' })
+  user!: UserEntity;
+  /** Token family: reusing a rotated token revokes the whole family. A token log, so no foreign key. */
+  @Index() @UuidColumn() familyId!: string;
+  @Index({ unique: true })
+  @Column({ type: 'varchar', length: 64 })
+  tokenHash!: string;
   @Column({ type: 'timestamptz' }) expiresAt!: Date;
   @Column({ type: 'timestamptz', nullable: true }) revokedAt!: Date | null;
-  @Column({ type: 'varchar', length: 40, nullable: true }) replacedBy!: string | null;
-  @Column({ type: 'varchar', length: 300, nullable: true }) userAgent!: string | null;
+  @UuidColumn({ nullable: true }) replacedBy!: string | null;
+  @Column({ type: 'varchar', length: 300, nullable: true }) userAgent!:
+    string | null;
   @Column({ type: 'varchar', length: 64, nullable: true }) ip!: string | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
-@Entity('password_reset_token')
-export class PasswordResetTokenEntity {
-  @PrimaryColumn({ type: 'varchar', length: 40 }) id!: string;
-  @Index() @Column({ type: 'varchar', length: 40 }) userId!: string;
-  @ManyToOne(() => UserEntity, { onDelete: 'CASCADE' }) @JoinColumn({ name: 'user_id' }) user!: UserEntity;
-  @Index({ unique: true }) @Column({ type: 'varchar', length: 64 }) tokenHash!: string;
+export type AuthTokenPurpose = 'invite' | 'reset';
+
+/** One-time link token: an invitation, or a password reset. Only the hash is stored. */
+@Entity('auth_token')
+@Check('CHK_auth_token_purpose', oneOf('purpose', VALUES.authTokenPurpose))
+export class AuthTokenEntity {
+  @PrimaryUuid() id!: string;
+  @Index() @UuidColumn() userId!: string;
+  @ManyToOne(() => UserEntity, { onDelete: 'CASCADE' })
+  @JoinColumn({ name: 'user_id' })
+  user!: UserEntity;
+  @Column({ type: 'varchar', length: 10 }) purpose!: AuthTokenPurpose;
+  @Index({ unique: true })
+  @Column({ type: 'varchar', length: 64 })
+  tokenHash!: string;
   @Column({ type: 'timestamptz' }) expiresAt!: Date;
   @Column({ type: 'timestamptz', nullable: true }) usedAt!: Date | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
-}
-
-@Entity('user_group')
-export class UserGroupEntity {
-  @PrimaryColumn({ type: 'varchar', length: 40 }) id!: string;
-  @Index('IDX_user_group_company') @Column({ type: 'varchar', length: 40 }) companyId!: string;
-  @Column({ type: 'varchar', length: 120 }) name!: string;
-  /** Region / State / Practice / Location include-exclude rules (exclude wins). */
-  @Column({ type: 'jsonb', default: () => "'[]'" }) permissions!: GroupPermission[];
-  @OneToMany(() => UserGroupMemberEntity, (m) => m.group) members!: UserGroupMemberEntity[];
-  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
-}
-
-@Entity('user_group_member')
-export class UserGroupMemberEntity {
-  @PrimaryColumn({ type: 'varchar', length: 40 }) groupId!: string;
-  @PrimaryColumn({ type: 'varchar', length: 40 }) userId!: string;
-  @ManyToOne(() => UserGroupEntity, (g) => g.members, { onDelete: 'CASCADE' }) @JoinColumn({ name: 'group_id' }) group!: UserGroupEntity;
-  @ManyToOne(() => UserEntity, (u) => u.groups, { onDelete: 'CASCADE' }) @JoinColumn({ name: 'user_id' }) user!: UserEntity;
-}
-
-/** Module CRUD matrix per job role (Users > Roles screen). */
-@Entity('role_matrix')
-export class RoleMatrixEntity {
-  @PrimaryColumn({ type: 'varchar', length: 40 }) companyId!: string;
-  @PrimaryColumn({ type: 'varchar', length: 60 }) roleName!: string;
-  @Column({ type: 'jsonb' }) modules!: ModulePermission[];
-  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }

@@ -7,7 +7,13 @@ import { conflict, notFound } from '../../../common/errors';
 import { todayISO } from '../../../common/utils/dates';
 import { newId } from '../../../common/utils/ids';
 import { AccessPolicyService } from '../../../core/access-policy.service';
-import { AppointmentRecordEntity, OrderEntity, SignatureEntity, TestTypeEntity, type SignaturePurpose } from '../../../database/entities';
+import {
+  AppointmentRecordEntity,
+  OrderEntity,
+  SignatureEntity,
+  TestTypeEntity,
+  type SignaturePurpose,
+} from '../../../database/entities';
 import type { SignatureInputDto } from '../dto/common.dto';
 import { ORDER_RELATIONS } from '../order.mapper';
 
@@ -17,13 +23,25 @@ export class OrderStore {
   constructor(private readonly access: AccessPolicyService) {}
 
   /** Loads an order with all children, enforcing the caller's scope (404 outside it). */
-  async load(m: EntityManager, user: AuthUser | null, id: string, opts: { lock?: boolean } = {}): Promise<OrderEntity> {
+  async load(
+    m: EntityManager,
+    user: AuthUser | null,
+    id: string,
+    opts: { lock?: boolean } = {},
+  ): Promise<OrderEntity> {
     if (opts.lock) {
       // Row lock serialises concurrent writes to the same order.
-      const locked = await m.getRepository(OrderEntity).createQueryBuilder('o').setLock('pessimistic_write').where('o.id = :id', { id }).getOne();
+      const locked = await m
+        .getRepository(OrderEntity)
+        .createQueryBuilder('o')
+        .setLock('pessimistic_write')
+        .where('o.id = :id', { id })
+        .getOne();
       if (!locked) throw notFound('Order');
     }
-    const order = await m.getRepository(OrderEntity).findOne({ where: { id }, relations: ORDER_RELATIONS });
+    const order = await m
+      .getRepository(OrderEntity)
+      .findOne({ where: { id }, relations: ORDER_RELATIONS });
     if (!order) throw notFound('Order');
     if (user) this.access.assertOrder(user, order);
     return order;
@@ -31,20 +49,40 @@ export class OrderStore {
 
   assertVersion(order: OrderEntity, version?: number): void {
     if (version !== undefined && version !== order.version) {
-      throw conflict('VERSION_CONFLICT', 'Someone else changed this order. Reload and try again.', { expected: version, actual: order.version });
+      throw conflict(
+        'VERSION_CONFLICT',
+        'Someone else changed this order. Reload and try again.',
+        { expected: version, actual: order.version },
+      );
     }
   }
 
   /** Bumps the order version and updated_at, even when only child rows changed. */
-  async touch(m: EntityManager, order: OrderEntity, patch: Partial<OrderEntity> = {}): Promise<void> {
-    await m.getRepository(OrderEntity).update(order.id, { ...patch, version: order.version + 1, updatedAt: new Date() } as never);
+  async touch(
+    m: EntityManager,
+    order: OrderEntity,
+    patch: Partial<OrderEntity> = {},
+  ): Promise<void> {
+    await m
+      .getRepository(OrderEntity)
+      .update(order.id, {
+        ...patch,
+        version: order.version + 1,
+        updatedAt: new Date(),
+      } as never);
   }
 
-  async pushHistory(m: EntityManager, order: OrderEntity, status: AppointmentRecord['status'], editor: string, appt?: { date: string; windowId: string }): Promise<void> {
+  async pushHistory(
+    m: EntityManager,
+    order: OrderEntity,
+    status: AppointmentRecord['status'],
+    editor: AuthUser,
+    appt?: { date: string; windowId: string },
+  ): Promise<void> {
     const a = appt ?? order.appointment;
     if (!a) return;
     await m.getRepository(AppointmentRecordEntity).insert({
-      id: newId('ah'),
+      id: newId(),
       orderId: order.id,
       date: a.date,
       windowId: a.windowId,
@@ -53,7 +91,8 @@ export class OrderStore {
       scheduledOn: todayISO(),
       status,
       editedAt: new Date(),
-      editor,
+      editor: editor.name,
+      editorId: editor.id,
     });
   }
 
@@ -73,9 +112,20 @@ export class OrderStore {
     opts: { orderTestId?: string; locked?: boolean } = {},
   ): Promise<SignatureEntity> {
     const signedAt = new Date();
-    const contentHash = 'sha256:' + createHash('sha256').update(JSON.stringify({ orderId, purpose, orderTestId: opts.orderTestId ?? null, content })).digest('hex');
+    const contentHash =
+      'sha256:' +
+      createHash('sha256')
+        .update(
+          JSON.stringify({
+            orderId,
+            purpose,
+            orderTestId: opts.orderTestId ?? null,
+            content,
+          }),
+        )
+        .digest('hex');
     const row: SignatureEntity = m.getRepository(SignatureEntity).create({
-      id: newId('sig'),
+      id: newId(),
       orderId,
       orderTestId: opts.orderTestId ?? null,
       purpose,

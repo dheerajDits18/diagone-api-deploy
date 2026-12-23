@@ -1,4 +1,17 @@
-import { Column, CreateDateColumn, Entity, Index, JoinColumn, ManyToOne, OneToMany, OneToOne, PrimaryColumn, UpdateDateColumn, VersionColumn } from 'typeorm';
+import {
+  Check,
+  Column,
+  CreateDateColumn,
+  Entity,
+  Index,
+  JoinColumn,
+  ManyToOne,
+  OneToMany,
+  OneToOne,
+  Unique,
+  UpdateDateColumn,
+  VersionColumn,
+} from 'typeorm';
 import type {
   AppointmentRecord,
   AppointmentStatus,
@@ -14,100 +27,223 @@ import type {
   QuestionnaireResponse,
   Signature,
 } from '../../contracts/domain';
-import { PracticeEntity } from './practice.entity';
+import { PatientEntity, TestTypeEntity } from './catalog.entity';
+import { DateColumn, PrimaryUuid, UuidColumn, VALUES, oneOf } from './columns';
+import { CompanyEntity, UserEntity } from './identity.entity';
+import { IntakeItemEntity, InvoiceEntity } from './ops.entity';
+import {
+  DiagoneLocationEntity,
+  PracticeEntity,
+  PracticeLocationEntity,
+  ReferringProviderEntity,
+  TechnicianEntity,
+} from './practice.entity';
 
+/**
+ * An order. `id` is the internal key; `orderNumber` (DG-24117) is what people see, and is unique
+ * within a company. The practice, patient, provider and Diagone location must all belong to the
+ * order's company: each foreign key includes `company_id`.
+ */
 @Entity('patient_order')
 @Index(['practiceId', 'status'])
+@Index('IDX_patient_order_company_status', ['companyId', 'status'])
+@Unique('UQ_patient_order_company_number', ['companyId', 'orderNumber'])
+@Check('CHK_patient_order_status', oneOf('status', VALUES.orderStatus))
+@Check('CHK_patient_order_source', oneOf('source', VALUES.orderSource))
+@Check(
+  'CHK_patient_order_payment_type',
+  oneOf('insurance_payment_type', VALUES.paymentType),
+)
 export class OrderEntity {
+  @PrimaryUuid() id!: string;
   /** Human order number, e.g. DG-24117. */
-  @PrimaryColumn({ type: 'varchar', length: 20 }) id!: string;
-  @Index('IDX_patient_order_company') @Column({ type: 'varchar', length: 40 }) companyId!: string;
+  @Column({ type: 'varchar', length: 20 }) orderNumber!: string;
+  @Index('IDX_patient_order_company') @UuidColumn() companyId!: string;
+  @ManyToOne(() => CompanyEntity, { onDelete: 'RESTRICT' })
+  @JoinColumn({ name: 'company_id' })
+  company!: CompanyEntity;
   @Column({ type: 'varchar', length: 10 }) source!: OrderSource;
-  @Index() @Column({ type: 'varchar', length: 24, default: 'draft' }) status!: OrderStatus;
-  @Column({ type: 'varchar', length: 40 }) practiceId!: string;
-  @Column({ type: 'varchar', length: 40 }) practiceLocationId!: string;
-  @Column({ type: 'varchar', length: 40 }) referringProviderId!: string;
-  @Index() @Column({ type: 'varchar', length: 40 }) patientId!: string;
+  @Index()
+  @Column({ type: 'varchar', length: 24, default: 'draft' })
+  status!: OrderStatus;
+  @UuidColumn() practiceId!: string;
+  @ManyToOne(() => PracticeEntity, { onDelete: 'RESTRICT' })
+  @JoinColumn([
+    { name: 'practice_id', referencedColumnName: 'id' },
+    { name: 'company_id', referencedColumnName: 'companyId' },
+  ])
+  practice!: PracticeEntity;
+  @Index() @UuidColumn() practiceLocationId!: string;
+  @ManyToOne(() => PracticeLocationEntity, { onDelete: 'RESTRICT' })
+  @JoinColumn({ name: 'practice_location_id' })
+  practiceLocation!: PracticeLocationEntity;
+  @Index() @UuidColumn() referringProviderId!: string;
+  @ManyToOne(() => ReferringProviderEntity, { onDelete: 'RESTRICT' })
+  @JoinColumn([
+    { name: 'referring_provider_id', referencedColumnName: 'id' },
+    { name: 'company_id', referencedColumnName: 'companyId' },
+  ])
+  referringProvider!: ReferringProviderEntity;
+  @Index() @UuidColumn() patientId!: string;
+  @ManyToOne(() => PatientEntity, { onDelete: 'RESTRICT' })
+  @JoinColumn([
+    { name: 'patient_id', referencedColumnName: 'id' },
+    { name: 'company_id', referencedColumnName: 'companyId' },
+  ])
+  patient!: PatientEntity;
+  /** Name of the person who placed the order, kept as it was then. */
   @Column({ type: 'varchar', length: 120 }) createdBy!: string;
-  @Column({ type: 'varchar', length: 40, nullable: true }) createdById!: string | null;
+  @UuidColumn({ nullable: true }) createdById!: string | null;
+  @ManyToOne(() => UserEntity, { onDelete: 'SET NULL' })
+  @JoinColumn({ name: 'created_by_id' })
+  creator!: UserEntity | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @Column({ type: 'timestamptz', nullable: true }) submittedAt!: Date | null;
-  @Index() @Column({ type: 'varchar', length: 40 }) diagoneLocationId!: string;
-  @Column({ type: 'jsonb', default: () => "'[]'" }) diagnosisCodes!: Icd10Code[];
+  @Index() @UuidColumn() diagoneLocationId!: string;
+  @ManyToOne(() => DiagoneLocationEntity, { onDelete: 'RESTRICT' })
+  @JoinColumn([
+    { name: 'diagone_location_id', referencedColumnName: 'id' },
+    { name: 'company_id', referencedColumnName: 'companyId' },
+  ])
+  diagoneLocation!: DiagoneLocationEntity;
+  @Column({ type: 'jsonb', default: () => "'[]'" })
+  diagnosisCodes!: Icd10Code[];
   @Column({ type: 'text', default: '' }) clinicalNote!: string;
   @Column({ type: 'text', default: '' }) technicianNote!: string;
-  @Column({ type: 'varchar', length: 10, default: 'insurance' }) insurancePaymentType!: 'insurance' | 'self_pay';
+  @Column({ type: 'varchar', length: 10, default: 'insurance' })
+  insurancePaymentType!: 'insurance' | 'self_pay';
   @Column({ type: 'boolean', default: false }) patientCallConfirmed!: boolean;
-  @Column({ type: 'varchar', length: 40, nullable: true }) intakeItemId!: string | null;
-  @Column({ type: 'varchar', length: 160, nullable: true }) insuranceProvider!: string | null;
-  @Column({ type: 'varchar', length: 40, nullable: true }) testCode!: string | null;
+  @UuidColumn({ nullable: true }) intakeItemId!: string | null;
+  @ManyToOne(() => IntakeItemEntity, { onDelete: 'SET NULL' })
+  @JoinColumn({ name: 'intake_item_id' })
+  intakeItem!: IntakeItemEntity | null;
+  @Column({ type: 'varchar', length: 160, nullable: true }) insuranceProvider!:
+    string | null;
+  @Column({ type: 'varchar', length: 40, nullable: true }) testCode!:
+    string | null;
   /** Medical history answers saved while the session is in progress. */
-  @Column({ type: 'jsonb', nullable: true }) medicalHistoryDraft!: QuestionnaireResponse | null;
-  @Column({ type: 'timestamptz', nullable: true }) resultsSubmittedAt!: Date | null;
-  @Column({ type: 'varchar', length: 120, nullable: true }) resultsSubmittedBy!: string | null;
-  @Column({ type: 'jsonb', nullable: true }) resultsMedicalHistory!: QuestionnaireResponse | null;
-  @Column({ type: 'varchar', length: 10, nullable: true }) reportDueDate!: string | null;
-  @Column({ type: 'varchar', length: 40, nullable: true }) invoiceId!: string | null;
+  @Column({ type: 'jsonb', nullable: true })
+  medicalHistoryDraft!: QuestionnaireResponse | null;
+  @Column({ type: 'timestamptz', nullable: true })
+  resultsSubmittedAt!: Date | null;
+  @Column({ type: 'varchar', length: 120, nullable: true })
+  resultsSubmittedBy!: string | null;
+  @UuidColumn({ nullable: true }) resultsSubmittedById!: string | null;
+  @ManyToOne(() => UserEntity, { onDelete: 'SET NULL' })
+  @JoinColumn({ name: 'results_submitted_by_id' })
+  resultsSubmitter!: UserEntity | null;
+  @Column({ type: 'jsonb', nullable: true })
+  resultsMedicalHistory!: QuestionnaireResponse | null;
+  @DateColumn({ nullable: true }) reportDueDate!: string | null;
+  @UuidColumn({ nullable: true }) invoiceId!: string | null;
+  @ManyToOne(() => InvoiceEntity, { onDelete: 'SET NULL' })
+  @JoinColumn({ name: 'invoice_id' })
+  invoice!: InvoiceEntity | null;
   @Column({ type: 'text', nullable: true }) cancelReason!: string | null;
   @Column({ type: 'text', nullable: true }) missingInfo!: string | null;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
   @VersionColumn() version!: number;
 
-  @ManyToOne(() => PracticeEntity) @JoinColumn({ name: 'practice_id' }) practice!: PracticeEntity;
-  @OneToMany(() => OrderTestEntity, (t) => t.order, { cascade: true }) tests!: OrderTestEntity[];
-  @OneToOne(() => AppointmentEntity, (a) => a.order, { cascade: true }) appointment!: AppointmentEntity | null;
-  @OneToOne(() => BookingHoldEntity, (h) => h.order, { cascade: true }) hold!: BookingHoldEntity | null;
-  @OneToMany(() => AppointmentRecordEntity, (r) => r.order, { cascade: true }) appointmentHistory!: AppointmentRecordEntity[];
-  @OneToMany(() => OrderNoteEntity, (n) => n.order, { cascade: true }) notes!: OrderNoteEntity[];
-  @OneToMany(() => DocumentEntity, (d) => d.order, { cascade: true }) documents!: DocumentEntity[];
-  @OneToMany(() => SignatureEntity, (s) => s.order, { cascade: true }) signatures!: SignatureEntity[];
-  @OneToOne(() => ReportEntity, (r) => r.order, { cascade: true }) report!: ReportEntity | null;
+  @OneToMany(() => OrderTestEntity, (t) => t.order, { cascade: true })
+  tests!: OrderTestEntity[];
+  @OneToOne(() => AppointmentEntity, (a) => a.order, { cascade: true })
+  appointment!: AppointmentEntity | null;
+  @OneToOne(() => BookingHoldEntity, (h) => h.order, { cascade: true })
+  hold!: BookingHoldEntity | null;
+  @OneToMany(() => AppointmentRecordEntity, (r) => r.order, { cascade: true })
+  appointmentHistory!: AppointmentRecordEntity[];
+  @OneToMany(() => OrderNoteEntity, (n) => n.order, { cascade: true })
+  notes!: OrderNoteEntity[];
+  @OneToMany(() => DocumentEntity, (d) => d.order, { cascade: true })
+  documents!: DocumentEntity[];
+  @OneToMany(() => SignatureEntity, (s) => s.order, { cascade: true })
+  signatures!: SignatureEntity[];
+  @OneToOne(() => ReportEntity, (r) => r.order, { cascade: true })
+  report!: ReportEntity | null;
 }
 
 @Entity('order_test')
+@Check('CHK_order_test_status', oneOf('status', VALUES.orderTestStatus))
+@Check(
+  'CHK_order_test_insurance_result',
+  oneOf('insurance_result', VALUES.insuranceResult),
+)
 export class OrderTestEntity {
-  @PrimaryColumn({ type: 'varchar', length: 40 }) id!: string;
-  @Index() @Column({ type: 'varchar', length: 20 }) orderId!: string;
-  @ManyToOne(() => OrderEntity, (o) => o.tests, { onDelete: 'CASCADE' }) @JoinColumn({ name: 'order_id' }) order!: OrderEntity;
-  @Column({ type: 'varchar', length: 40 }) testId!: string;
+  @PrimaryUuid() id!: string;
+  @Index() @UuidColumn() orderId!: string;
+  @ManyToOne(() => OrderEntity, (o) => o.tests, { onDelete: 'CASCADE' })
+  @JoinColumn({ name: 'order_id' })
+  order!: OrderEntity;
+  @Index() @UuidColumn() testId!: string;
+  @ManyToOne(() => TestTypeEntity, { onDelete: 'RESTRICT' })
+  @JoinColumn({ name: 'test_id' })
+  test!: TestTypeEntity;
   @Column({ type: 'int', default: 0 }) position!: number;
-  @Column({ type: 'varchar', length: 10, default: 'pending' }) status!: OrderTestStatus;
+  @Column({ type: 'varchar', length: 10, default: 'pending' })
+  status!: OrderTestStatus;
   @Column({ type: 'text', default: '' }) notes!: string;
   @Column({ type: 'boolean', default: false }) priorAuthRequired!: boolean;
   @Column({ type: 'text', default: 'Not required' }) priorAuthNote!: string;
-  @Column({ type: 'varchar', length: 10, default: 'checking' }) insuranceResult!: InsuranceResult;
+  @Column({ type: 'varchar', length: 10, default: 'checking' })
+  insuranceResult!: InsuranceResult;
   @Column({ type: 'int', default: 0 }) amountOwed!: number;
-  @Column({ type: 'varchar', length: 120, nullable: true }) verifiedBy!: string | null;
+  @Column({ type: 'varchar', length: 120, nullable: true }) verifiedBy!:
+    string | null;
+  @UuidColumn({ nullable: true }) verifiedById!: string | null;
+  @ManyToOne(() => UserEntity, { onDelete: 'SET NULL' })
+  @JoinColumn({ name: 'verified_by_id' })
+  verifier!: UserEntity | null;
   @Column({ type: 'timestamptz', nullable: true }) verifiedAt!: Date | null;
-  @Column({ type: 'varchar', length: 200, nullable: true }) declineReason!: string | null;
+  @Column({ type: 'varchar', length: 200, nullable: true }) declineReason!:
+    string | null;
   @Column({ type: 'text', nullable: true }) declineExplanation!: string | null;
   @Column({ type: 'timestamptz', nullable: true }) resolvedAt!: Date | null;
-  @OneToMany(() => ResultFileEntity, (f) => f.orderTest, { cascade: true }) resultFiles!: ResultFileEntity[];
+  @OneToMany(() => ResultFileEntity, (f) => f.orderTest, { cascade: true })
+  resultFiles!: ResultFileEntity[];
 }
 
-/** The order's current appointment; earlier bookings are kept in appointment_history. */
+/**
+ * The order's current appointment; earlier bookings are kept in appointment_history.
+ * `UQ_appointment_technician_slot`: one technician has one patient per session.
+ */
 @Entity('appointment')
 @Index(['date', 'windowId'])
 @Index(['technicianId', 'date'])
+@Index('UQ_appointment_technician_slot', ['technicianId', 'date', 'windowId'], {
+  unique: true,
+  where: `"technician_id" IS NOT NULL AND "status" IN ('scheduled', 'in_progress', 'completed')`,
+})
+@Check('CHK_appointment_status', oneOf('status', VALUES.appointmentStatus))
 export class AppointmentEntity {
-  @PrimaryColumn({ type: 'varchar', length: 40 }) id!: string;
-  @Index({ unique: true }) @Column({ type: 'varchar', length: 20 }) orderId!: string;
-  @OneToOne(() => OrderEntity, (o) => o.appointment, { onDelete: 'CASCADE' }) @JoinColumn({ name: 'order_id' }) order!: OrderEntity;
-  @Column({ type: 'varchar', length: 10 }) date!: string;
+  @PrimaryUuid() id!: string;
+  @UuidColumn() orderId!: string;
+  @OneToOne(() => OrderEntity, (o) => o.appointment, { onDelete: 'CASCADE' })
+  @JoinColumn({ name: 'order_id' })
+  order!: OrderEntity;
+  @DateColumn() date!: string;
   @Column({ type: 'varchar', length: 4 }) windowId!: string;
-  @Column({ type: 'varchar', length: 40, nullable: true }) technicianId!: string | null;
-  @Column({ type: 'varchar', length: 12, default: 'requested' }) status!: AppointmentStatus;
+  @UuidColumn({ nullable: true }) technicianId!: string | null;
+  @ManyToOne(() => TechnicianEntity, { onDelete: 'RESTRICT' })
+  @JoinColumn({ name: 'technician_id' })
+  technician!: TechnicianEntity | null;
+  @Column({ type: 'varchar', length: 12, default: 'requested' })
+  status!: AppointmentStatus;
   @Column({ type: 'timestamptz', nullable: true }) startedAt!: Date | null;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+  @VersionColumn() version!: number;
 }
 
 @Entity('booking_hold')
 @Index(['status', 'releaseAt'])
+@Check('CHK_booking_hold_status', oneOf('status', VALUES.holdStatus))
 export class BookingHoldEntity {
-  @PrimaryColumn({ type: 'varchar', length: 40 }) id!: string;
-  @Index({ unique: true }) @Column({ type: 'varchar', length: 20 }) orderId!: string;
-  @OneToOne(() => OrderEntity, (o) => o.hold, { onDelete: 'CASCADE' }) @JoinColumn({ name: 'order_id' }) order!: OrderEntity;
-  @Column({ type: 'varchar', length: 10, default: 'active' }) status!: HoldStatus;
+  @PrimaryUuid() id!: string;
+  @UuidColumn() orderId!: string;
+  @OneToOne(() => OrderEntity, (o) => o.hold, { onDelete: 'CASCADE' })
+  @JoinColumn({ name: 'order_id' })
+  order!: OrderEntity;
+  @Column({ type: 'varchar', length: 10, default: 'active' })
+  status!: HoldStatus;
   @Column({ type: 'timestamptz' }) placedAt!: Date;
   @Column({ type: 'timestamptz' }) verifyBy!: Date;
   @Column({ type: 'timestamptz' }) decisionDeadline!: Date;
@@ -115,85 +251,152 @@ export class BookingHoldEntity {
 }
 
 @Entity('appointment_history')
+@Check(
+  'CHK_appointment_history_status',
+  oneOf('status', VALUES.appointmentRecordStatus),
+)
 export class AppointmentRecordEntity {
-  @PrimaryColumn({ type: 'varchar', length: 40 }) id!: string;
-  @Index() @Column({ type: 'varchar', length: 20 }) orderId!: string;
-  @ManyToOne(() => OrderEntity, (o) => o.appointmentHistory, { onDelete: 'CASCADE' }) @JoinColumn({ name: 'order_id' }) order!: OrderEntity;
-  @Column({ type: 'varchar', length: 10 }) date!: string;
+  @PrimaryUuid() id!: string;
+  @Index() @UuidColumn() orderId!: string;
+  @ManyToOne(() => OrderEntity, (o) => o.appointmentHistory, {
+    onDelete: 'CASCADE',
+  })
+  @JoinColumn({ name: 'order_id' })
+  order!: OrderEntity;
+  @DateColumn() date!: string;
   @Column({ type: 'varchar', length: 4 }) windowId!: string;
-  @Column({ type: 'varchar', length: 40 }) locationId!: string;
+  @UuidColumn() locationId!: string;
+  @ManyToOne(() => DiagoneLocationEntity, { onDelete: 'RESTRICT' })
+  @JoinColumn({ name: 'location_id' })
+  location!: DiagoneLocationEntity;
   @Column({ type: 'int' }) assignedTests!: number;
-  @Column({ type: 'varchar', length: 10 }) scheduledOn!: string;
-  @Column({ type: 'varchar', length: 12 }) status!: AppointmentRecord['status'];
+  @DateColumn() scheduledOn!: string;
+  @Column({ type: 'varchar', length: 12 })
+  status!: AppointmentRecord['status'];
   @Column({ type: 'timestamptz' }) editedAt!: Date;
+  /** Name of the editor, kept as it was then. */
   @Column({ type: 'varchar', length: 120 }) editor!: string;
+  @UuidColumn({ nullable: true }) editorId!: string | null;
+  @ManyToOne(() => UserEntity, { onDelete: 'SET NULL' })
+  @JoinColumn({ name: 'editor_id' })
+  editorUser!: UserEntity | null;
 }
 
 @Entity('order_note')
+@Check('CHK_order_note_kind', oneOf('kind', VALUES.noteKind))
 export class OrderNoteEntity {
-  @PrimaryColumn({ type: 'varchar', length: 40 }) id!: string;
-  @Index() @Column({ type: 'varchar', length: 20 }) orderId!: string;
-  @ManyToOne(() => OrderEntity, (o) => o.notes, { onDelete: 'CASCADE' }) @JoinColumn({ name: 'order_id' }) order!: OrderEntity;
+  @PrimaryUuid() id!: string;
+  @Index() @UuidColumn() orderId!: string;
+  @ManyToOne(() => OrderEntity, (o) => o.notes, { onDelete: 'CASCADE' })
+  @JoinColumn({ name: 'order_id' })
+  order!: OrderEntity;
   @Column({ type: 'varchar', length: 12 }) kind!: 'operation' | 'technician';
   @Column({ type: 'varchar', length: 120 }) author!: string;
-  @Column({ type: 'varchar', length: 40, nullable: true }) authorId!: string | null;
+  @UuidColumn({ nullable: true }) authorId!: string | null;
+  @ManyToOne(() => UserEntity, { onDelete: 'SET NULL' })
+  @JoinColumn({ name: 'author_id' })
+  authorUser!: UserEntity | null;
   @Column({ type: 'text' }) text!: string;
   @Column({ type: 'timestamptz' }) at!: Date;
 }
 
 /** Order and practice documents. File bytes live in object storage (storageKey). */
 @Entity('order_document')
+@Check('CHK_order_document_kind', oneOf('kind', VALUES.documentKind))
 export class DocumentEntity {
-  @PrimaryColumn({ type: 'varchar', length: 40 }) id!: string;
-  @Index() @Column({ type: 'varchar', length: 20, nullable: true }) orderId!: string | null;
-  @ManyToOne(() => OrderEntity, (o) => o.documents, { onDelete: 'CASCADE', nullable: true }) @JoinColumn({ name: 'order_id' }) order!: OrderEntity | null;
-  @Index() @Column({ type: 'varchar', length: 40, nullable: true }) practiceId!: string | null;
-  @ManyToOne(() => PracticeEntity, (p) => p.documents, { onDelete: 'CASCADE', nullable: true }) @JoinColumn({ name: 'practice_id' }) practice!: PracticeEntity | null;
+  @PrimaryUuid() id!: string;
+  @Index() @UuidColumn({ nullable: true }) orderId!: string | null;
+  @ManyToOne(() => OrderEntity, (o) => o.documents, {
+    onDelete: 'CASCADE',
+    nullable: true,
+  })
+  @JoinColumn({ name: 'order_id' })
+  order!: OrderEntity | null;
+  @Index() @UuidColumn({ nullable: true }) practiceId!: string | null;
+  @ManyToOne(() => PracticeEntity, (p) => p.documents, {
+    onDelete: 'CASCADE',
+    nullable: true,
+  })
+  @JoinColumn({ name: 'practice_id' })
+  practice!: PracticeEntity | null;
   @Column({ type: 'varchar', length: 24 }) kind!: DocumentKind;
   @Column({ type: 'varchar', length: 255 }) fileName!: string;
   @Column({ type: 'int' }) sizeKb!: number;
-  @Column({ type: 'varchar', length: 300, nullable: true }) storageKey!: string | null;
-  @Column({ type: 'varchar', length: 64, nullable: true }) sha256!: string | null;
+  @Column({ type: 'varchar', length: 300, nullable: true }) storageKey!:
+    string | null;
+  @Column({ type: 'varchar', length: 64, nullable: true }) sha256!:
+    string | null;
   @Column({ type: 'timestamptz' }) uploadedAt!: Date;
   @Column({ type: 'varchar', length: 120 }) uploadedBy!: string;
+  @UuidColumn({ nullable: true }) uploadedById!: string | null;
+  @ManyToOne(() => UserEntity, { onDelete: 'SET NULL' })
+  @JoinColumn({ name: 'uploaded_by_id' })
+  uploader!: UserEntity | null;
   @Column({ type: 'boolean', default: false }) locked!: boolean;
   @Column({ type: 'int', nullable: true }) version!: number | null;
 }
 
 @Entity('result_file')
 export class ResultFileEntity {
-  @PrimaryColumn({ type: 'varchar', length: 40 }) id!: string;
-  @Index() @Column({ type: 'varchar', length: 40 }) orderTestId!: string;
-  @ManyToOne(() => OrderTestEntity, (t) => t.resultFiles, { onDelete: 'CASCADE' }) @JoinColumn({ name: 'order_test_id' }) orderTest!: OrderTestEntity;
+  @PrimaryUuid() id!: string;
+  @Index() @UuidColumn() orderTestId!: string;
+  @ManyToOne(() => OrderTestEntity, (t) => t.resultFiles, {
+    onDelete: 'CASCADE',
+  })
+  @JoinColumn({ name: 'order_test_id' })
+  orderTest!: OrderTestEntity;
   @Column({ type: 'varchar', length: 255 }) fileName!: string;
   @Column({ type: 'int' }) sizeKb!: number;
-  @Column({ type: 'varchar', length: 80, default: 'application/pdf' }) contentType!: string;
-  @Column({ type: 'varchar', length: 300, nullable: true }) storageKey!: string | null;
-  @Column({ type: 'varchar', length: 64, nullable: true }) sha256!: string | null;
+  @Column({ type: 'varchar', length: 80, default: 'application/pdf' })
+  contentType!: string;
+  @Column({ type: 'varchar', length: 300, nullable: true }) storageKey!:
+    string | null;
+  @Column({ type: 'varchar', length: 64, nullable: true }) sha256!:
+    string | null;
   @Column({ type: 'timestamptz' }) uploadedAt!: Date;
   @Column({ type: 'varchar', length: 120 }) uploadedBy!: string;
+  @UuidColumn({ nullable: true }) uploadedById!: string | null;
+  @ManyToOne(() => UserEntity, { onDelete: 'SET NULL' })
+  @JoinColumn({ name: 'uploaded_by_id' })
+  uploader!: UserEntity | null;
 }
 
-export type SignaturePurpose = 'medical_history' | 'testing_information' | 'declination' | 'final_report';
+export type SignaturePurpose =
+  'medical_history' | 'testing_information' | 'declination' | 'final_report';
 
-/** E-signature record: signer, role, image, time, device and content hash. Locked rows are immutable. */
+/**
+ * E-signature record: signer, role, image, time, device and content hash. Locked rows are immutable.
+ * `signerName` is kept as legal evidence; `capturedById` is the signed-in account.
+ */
 @Entity('signature')
 @Index(['orderId', 'purpose'])
+@Check('CHK_signature_purpose', oneOf('purpose', VALUES.signaturePurpose))
+@Check('CHK_signature_signer_role', oneOf('signer_role', VALUES.signerRole))
 export class SignatureEntity {
-  @PrimaryColumn({ type: 'varchar', length: 40 }) id!: string;
-  @Column({ type: 'varchar', length: 20 }) orderId!: string;
-  @ManyToOne(() => OrderEntity, (o) => o.signatures, { onDelete: 'CASCADE' }) @JoinColumn({ name: 'order_id' }) order!: OrderEntity;
-  @Column({ type: 'varchar', length: 40, nullable: true }) orderTestId!: string | null;
+  @PrimaryUuid() id!: string;
+  @UuidColumn() orderId!: string;
+  @ManyToOne(() => OrderEntity, (o) => o.signatures, { onDelete: 'CASCADE' })
+  @JoinColumn({ name: 'order_id' })
+  order!: OrderEntity;
+  @Index() @UuidColumn({ nullable: true }) orderTestId!: string | null;
+  @ManyToOne(() => OrderTestEntity, { onDelete: 'CASCADE' })
+  @JoinColumn({ name: 'order_test_id' })
+  orderTest!: OrderTestEntity | null;
   @Column({ type: 'varchar', length: 24 }) purpose!: SignaturePurpose;
   @Column({ type: 'varchar', length: 120 }) signerName!: string;
-  @Column({ type: 'varchar', length: 12 }) signerRole!: Signature['signerRole'];
+  @Column({ type: 'varchar', length: 12 })
+  signerRole!: Signature['signerRole'];
   /** PNG data URL, or null for click-to-attest signatures. */
   @Column({ type: 'text', nullable: true }) image!: string | null;
   @Column({ type: 'timestamptz' }) signedAt!: Date;
   @Column({ type: 'varchar', length: 160 }) device!: string;
   @Column({ type: 'varchar', length: 100 }) contentHash!: string;
-  @Column({ type: 'varchar', length: 40, nullable: true }) capturedById!: string | null;
-  @Column({ type: 'varchar', length: 64, nullable: true }) ipAddress!: string | null;
+  @UuidColumn({ nullable: true }) capturedById!: string | null;
+  @ManyToOne(() => UserEntity, { onDelete: 'SET NULL' })
+  @JoinColumn({ name: 'captured_by_id' })
+  capturedBy!: UserEntity | null;
+  @Column({ type: 'varchar', length: 64, nullable: true }) ipAddress!:
+    string | null;
   /** Draft (pad) signatures are replaceable until results are submitted, then locked. */
   @Column({ type: 'boolean', default: false }) locked!: boolean;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
@@ -221,29 +424,45 @@ export interface DiagnosisForm {
 /** Doctor's diagnosis report (current version) for an order. */
 @Entity('report')
 export class ReportEntity {
-  @PrimaryColumn({ type: 'varchar', length: 40 }) id!: string;
-  @Index({ unique: true }) @Column({ type: 'varchar', length: 20 }) orderId!: string;
-  @OneToOne(() => OrderEntity, (o) => o.report, { onDelete: 'CASCADE' }) @JoinColumn({ name: 'order_id' }) order!: OrderEntity;
+  @PrimaryUuid() id!: string;
+  @UuidColumn() orderId!: string;
+  @OneToOne(() => OrderEntity, (o) => o.report, { onDelete: 'CASCADE' })
+  @JoinColumn({ name: 'order_id' })
+  order!: OrderEntity;
   @Column({ type: 'int', default: 1 }) reportVersion!: number;
   @Column({ type: 'jsonb' }) form!: DiagnosisForm;
   @Column({ type: 'boolean', default: false }) attested!: boolean;
   @Column({ type: 'timestamptz', nullable: true }) savedAt!: Date | null;
   @Column({ type: 'timestamptz', nullable: true }) finalizedAt!: Date | null;
-  @Column({ type: 'varchar', length: 120, nullable: true }) finalizedBy!: string | null;
-  @Column({ type: 'varchar', length: 40, nullable: true }) signatureId!: string | null;
-  @OneToMany(() => ReportDeliveryEntity, (d) => d.report, { cascade: true }) deliveries!: ReportDeliveryEntity[];
+  @Column({ type: 'varchar', length: 120, nullable: true }) finalizedBy!:
+    string | null;
+  @UuidColumn({ nullable: true }) finalizedById!: string | null;
+  @ManyToOne(() => UserEntity, { onDelete: 'SET NULL' })
+  @JoinColumn({ name: 'finalized_by_id' })
+  finalizer!: UserEntity | null;
+  @UuidColumn({ nullable: true }) signatureId!: string | null;
+  @ManyToOne(() => SignatureEntity, { onDelete: 'SET NULL' })
+  @JoinColumn({ name: 'signature_id' })
+  signature!: SignatureEntity | null;
+  @OneToMany(() => ReportDeliveryEntity, (d) => d.report, { cascade: true })
+  deliveries!: ReportDeliveryEntity[];
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
   @VersionColumn() version!: number;
 }
 
 @Entity('delivery_attempt')
+@Check('CHK_delivery_attempt_channel', oneOf('channel', VALUES.deliveryChannel))
+@Check('CHK_delivery_attempt_status', oneOf('status', VALUES.deliveryStatus))
 export class ReportDeliveryEntity {
-  @PrimaryColumn({ type: 'varchar', length: 40 }) id!: string;
-  @Index() @Column({ type: 'varchar', length: 40 }) reportId!: string;
-  @ManyToOne(() => ReportEntity, (r) => r.deliveries, { onDelete: 'CASCADE' }) @JoinColumn({ name: 'report_id' }) report!: ReportEntity;
+  @PrimaryUuid() id!: string;
+  @Index() @UuidColumn() reportId!: string;
+  @ManyToOne(() => ReportEntity, (r) => r.deliveries, { onDelete: 'CASCADE' })
+  @JoinColumn({ name: 'report_id' })
+  report!: ReportEntity;
   @Column({ type: 'varchar', length: 6 }) channel!: DeliveryChannel;
   @Column({ type: 'varchar', length: 254 }) destination!: string;
-  @Column({ type: 'varchar', length: 10, default: 'queued' }) status!: DeliveryStatus;
+  @Column({ type: 'varchar', length: 10, default: 'queued' })
+  status!: DeliveryStatus;
   @Column({ type: 'int', default: 1 }) attemptNo!: number;
   @Column({ type: 'timestamptz' }) attemptedAt!: Date;
   @Column({ type: 'text', nullable: true }) error!: string | null;

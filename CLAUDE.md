@@ -16,4 +16,5 @@ If these disagree with older design documents, these win. If a line is marked `[
 
 - Plan first when a change touches order status, sign-in, permissions, the database schema or signatures.
 - Never run `seed:reset`, a migration or `test:e2e` until you have checked which database the environment points to. See "Database safety" in AGENTS.md.
+- Run `npx prettier --write <files you changed>` before you finish (config: `.prettierrc.json`). Do not run `npm run format` on the whole repo unless asked.
 - Finish with `npm run typecheck`, `npm test` and the e2e tests for the flow you changed. Report any that you could not run.

@@ -12,13 +12,13 @@ export interface AuthUser {
   roleKey: string;
   roleLabel: string;
   scope: RoleScope;
+  /** A platform user (role kind "platform"): no company, only platform routes. */
   isSuperAdmin: boolean;
   permissions: Set<Permission>;
   practiceId: string | null;
   technicianId: string | null;
   referringProviderId: string | null;
   locationIds: string[];
-  groupIds: string[];
   /** Refresh-token family of the signed-in session (the access token's `sid`). Absent for impersonation tokens. */
   sessionId?: string;
   /** Access tokens issued before this time are refused. */
@@ -39,10 +39,13 @@ export function companyOf(user: Pick<AuthUser, 'companyId'>): string {
 }
 
 /** Platform actions (the shared catalog, companies, role templates): Super Admins only; others get 404. */
-export function assertPlatformAdmin(user: Pick<AuthUser, 'isSuperAdmin'>): void {
+export function assertPlatformAdmin(
+  user: Pick<AuthUser, 'isSuperAdmin'>,
+): void {
   if (!user.isSuperAdmin) throw notFound();
 }
 
+/** Every role, the Super Admin's included, holds exactly the permissions granted to it. */
 export function hasPermission(user: AuthUser, permission: Permission): boolean {
-  return user.isSuperAdmin || user.permissions.has(permission);
+  return user.permissions.has(permission);
 }
