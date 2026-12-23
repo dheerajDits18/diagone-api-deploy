@@ -1596,6 +1596,117 @@ describe('Diagone API (e2e)', () => {
       ).toEqual([]);
     });
 
+    it('calendar rows carry the order number, patient, practice and test count the schedule shows', async () => {
+      const rows = (
+        await as('clinic').get(
+          '/scheduling/calendar?from=2020-01-01&to=2030-12-31',
+        )
+      ).body.data as {
+        orderId: string;
+        orderNumber: string;
+        patientId: string;
+        patientName: string;
+        practiceId: string;
+        practiceName: string;
+        patientCallConfirmed: boolean;
+        testCount: number;
+      }[];
+      expect(rows.length).toBeGreaterThan(0);
+      for (const r of rows) {
+        const o = (await as('clinic').get(`/orders/${r.orderId}`)).body.data;
+        const p = (await as('clinic').get(`/patients/${r.patientId}`)).body
+          .data;
+        expect(r.orderNumber).toBe(o.orderNumber);
+        expect(r.patientName).toBe(`${p.firstName} ${p.lastName}`);
+        expect(r.practiceId).toBe(S('pr_lakeside'));
+        expect(r.practiceName).toEqual(expect.any(String));
+        expect(r.patientCallConfirmed).toBe(o.patientCallConfirmed);
+        expect(r.testCount).toBe(o.tests.length);
+      }
+    });
+
+    it('capacity counts working technicians, sessions and holds per window', async () => {
+      type Win = {
+        windowId: string;
+        capacity: number;
+        booked: number;
+        free: number;
+      };
+      type Day = {
+        date: string;
+        locations: { locationId: string; windows: Win[] }[];
+      };
+      const cap = async (from: string, to: string, loc = '') =>
+        as('ops').get(
+          `/scheduling/capacity?from=${from}&to=${to}${loc && `&locationId=${loc}`}`,
+        );
+      const dec = await cap('2026-12-01', '2026-12-31');
+      expect(dec.status).toBe(200);
+      const days = dec.body.data as Day[];
+      expect(days.length).toBeGreaterThan(15);
+      expect(days.map((d) => d.date)).not.toContain('2026-12-25'); // a holiday
+      for (const d of days) {
+        expect([1, 2, 3, 4, 5]).toContain(
+          new Date(`${d.date}T12:00:00Z`).getUTCDay(),
+        );
+        for (const l of d.locations) {
+          expect(l.windows.map((w) => w.windowId)).toEqual([
+            'w1',
+            'w2',
+            'w3',
+            'w4',
+            'w5',
+          ]);
+          for (const w of l.windows) {
+            expect(w.booked + w.free).toBe(w.capacity);
+            expect(w.free).toBeGreaterThanOrEqual(0);
+          }
+        }
+      }
+      expect(
+        days.some((d) =>
+          d.locations.some((l) => l.windows.some((w) => w.booked > 0)),
+        ),
+      ).toBe(true);
+
+      // A day of leave takes one technician out of every window at their location, and back.
+      const jordan = (
+        (await as('ops').get('/reference')).body.data.technicians as {
+          id: string;
+          locationId: string;
+        }[]
+      ).find((t) => t.id === S('t_jordan'))!;
+      const ahead = (n: number) =>
+        new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+      const date = (
+        (await cap(ahead(40), ahead(50), jordan.locationId)).body.data as Day[]
+      )[0].date; // a business day the API itself counts
+      const windows = async () =>
+        ((await cap(date, date, jordan.locationId)).body.data as Day[])[0]
+          .locations[0].windows;
+      const before = await windows();
+      expectOk(
+        await as('ops')
+          .post(`/technicians/${jordan.id}/leave`)
+          .send({ date, reason: 'Capacity test' }),
+      );
+      expect((await windows()).map((w) => w.capacity)).toEqual(
+        before.map((w) => w.capacity - 1),
+      );
+      expectOk(
+        await as('ops').delete(`/technicians/${jordan.id}/leave/${date}`),
+      );
+      expect(await windows()).toEqual(before);
+
+      // Refused: no booking permission, a range over 62 days, an end before the start.
+      expect(
+        (await as('clinic').get(`/scheduling/capacity?from=${date}&to=${date}`))
+          .status,
+      ).toBe(403);
+      expect((await cap('2026-01-01', '2026-03-04')).status).toBe(400);
+      expect((await cap('2026-12-10', '2026-12-09')).status).toBe(400);
+    });
+
     it('masks contact details for roles without phi:view_contact', async () => {
       const r = await as('doctor').get(`/patients/${S('p_reyes')}`);
       expect(r.status).toBe(200);
@@ -2706,6 +2817,19 @@ describe('Diagone API (e2e)', () => {
         (await as('ops').get(`/scheduling/calendar?from=${from}&to=${to}`)).body
           .data.length,
       ).toBeGreaterThan(0);
+      expect(
+        (
+          await as('nbOps').get(
+            `/scheduling/capacity?from=${from}&to=${from}&locationId=${S('dl_austin_s')}`,
+          )
+        ).status,
+      ).toBe(404);
+      const nbCap = (
+        await as('nbOps').get(`/scheduling/capacity?from=${from}&to=${to}`)
+      ).body.data as { locations: { locationId: string }[] }[];
+      expect(
+        new Set(nbCap.flatMap((d) => d.locations.map((l) => l.locationId))),
+      ).toEqual(new Set([S('dl_nb_tulsa')]));
       expect((await as('nbOps').get('/slot-configs')).body.data).toEqual([]);
       expect(
         (

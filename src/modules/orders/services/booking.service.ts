@@ -5,7 +5,7 @@ import {
   AccessPolicyService,
   companyKey,
 } from '../../../core/access-policy.service';
-import type { SlotConfig } from '../../../contracts/domain';
+import type { CalendarSession, SlotConfig } from '../../../contracts/domain';
 import type { AuthUser } from '../../../common/auth-user';
 import { badRequest, conflict, notFound } from '../../../common/errors';
 import { newId } from '../../../common/utils/ids';
@@ -17,6 +17,9 @@ import {
   BookingHoldEntity,
   DiagoneLocationEntity,
   OrderEntity,
+  OrderTestEntity,
+  PatientEntity,
+  PracticeEntity,
   SlotConfigEntity,
   TechnicianEntity,
 } from '../../../database/entities';
@@ -272,22 +275,39 @@ export class BookingService {
     from: string,
     to: string,
     technicianId?: string,
-  ) {
+  ): Promise<CalendarSession[]> {
+    // Names are never masked (only contact details and identifiers are), and every row is
+    // already in the caller's scope, so this shows nothing GET /orders and /patients do not.
     const qb = this.ds
       .getRepository(AppointmentEntity)
       .createQueryBuilder('a')
       .innerJoin(OrderEntity, 'o', 'o.id = a.orderId')
+      .innerJoin(PatientEntity, 'p', 'p.id = o.patientId')
+      .innerJoin(PracticeEntity, 'pr', 'pr.id = o.practiceId')
       .select([
         'a.id AS id',
         'a.order_id AS "orderId"',
+        'o.order_number AS "orderNumber"',
         'a.date AS date',
         'a.window_id AS "windowId"',
         'a.technician_id AS "technicianId"',
         'a.status AS status',
         'o.diagone_location_id AS "locationId"',
         'o.patient_id AS "patientId"',
+        `p.first_name || ' ' || p.last_name AS "patientName"`,
+        'o.practice_id AS "practiceId"',
+        'pr.name AS "practiceName"',
         'o.status AS "orderStatus"',
+        'o.patient_call_confirmed AS "patientCallConfirmed"',
       ])
+      .addSelect(
+        (sq) =>
+          sq
+            .select('COUNT(*)::int')
+            .from(OrderTestEntity, 'ot')
+            .where('ot.order_id = o.id'),
+        'testCount',
+      )
       .where('a.date BETWEEN :from AND :to', { from, to })
       .andWhere("o.status NOT IN ('draft', 'cancelled')");
     this.access.scopeOrders(qb, user, 'o', 'a');
@@ -295,7 +315,11 @@ export class BookingService {
       qb.andWhere('o.diagone_location_id = :locationId', { locationId });
     if (technicianId)
       qb.andWhere('a.technician_id = :technicianId', { technicianId });
-    return qb.orderBy('a.date').addOrderBy('a.window_id').getRawMany();
+    return qb
+      .orderBy('a.date')
+      .addOrderBy('a.window_id')
+      .addOrderBy('o.order_number')
+      .getRawMany<CalendarSession>();
   }
 
   async listSlotConfigs(
