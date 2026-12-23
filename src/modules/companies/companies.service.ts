@@ -11,6 +11,8 @@ import { Paged } from '../../common/interceptors/response.interceptor';
 import { newId } from '../../common/utils/ids';
 import type { Env } from '../../config/env';
 import { AuditService } from '../../core/audit.service';
+import { EmailService } from '../../core/email.service';
+import { invitationEmail } from '../../core/email-templates';
 import { AuditEventEntity, CompanyEntity, PasswordResetTokenEntity, RoleEntity, UserEntity } from '../../database/entities';
 import { AuthService } from '../auth/auth.service';
 import { issueInvitation } from '../auth/invitation';
@@ -87,6 +89,7 @@ export class CompaniesService {
     @InjectDataSource() private readonly ds: DataSource,
     private readonly audit: AuditService,
     private readonly config: ConfigService<Env, true>,
+    private readonly email: EmailService,
   ) {}
 
   async list(q: ListCompaniesQueryDto): Promise<Paged<Company>> {
@@ -149,7 +152,8 @@ export class CompaniesService {
         return link;
       }),
     );
-    return { company: await this.get(companyId), invitation: { delivered: false, expiresAt: issued.expiresAt.toISOString(), link: issued.link } };
+    const company = await this.get(companyId);
+    return { company, invitation: await this.emailOwner(actor, company, issued) };
   }
 
   /** Renames, suspends or reactivates. Suspending ends every session of the company's users. */
@@ -197,7 +201,19 @@ export class CompaniesService {
       await this.audit.log(actor, { category: 'admin', action: 'Owner invited', detail: `Set-password link created for owner ${ownerId} of company ${id}.`, entityId: id }, m);
       return link;
     });
-    return { delivered: false, expiresAt: issued.expiresAt.toISOString(), link: issued.link };
+    return this.emailOwner(actor, company, issued);
+  }
+
+  /**
+   * Emails the owner their set-password link, after the transaction so a slow provider holds no locks.
+   * The link is returned either way: the Super Admin sees it once, as a backup, and `delivered` says
+   * whether the email went out.
+   */
+  private async emailOwner(actor: AuthUser, company: Company, issued: { link: string; expiresAt: Date }): Promise<InvitationResult> {
+    const owner = company.owner;
+    const delivered = owner ? await this.email.send(invitationEmail({ to: owner.email, firstName: owner.firstName, company: company.name, link: issued.link, expiresAt: issued.expiresAt })) : false;
+    if (delivered && owner) await this.audit.log(actor, { category: 'admin', action: 'Owner invitation emailed', detail: `Set-password link emailed to owner ${owner.id} of company ${company.id}.`, entityId: company.id });
+    return { delivered, expiresAt: issued.expiresAt.toISOString(), link: issued.link };
   }
 
   /** Dashboard figures. Counts and platform events only: no patient or order data (D2). */

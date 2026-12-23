@@ -105,6 +105,7 @@ The full, typed contract is in Swagger.
 - **Data scope**: practice users only reach their practice's records, technicians only their assigned sessions; out-of-scope ids return `404` rather than `403`.
 - **PHI masking**: phone, email and address are masked without `phi:view_contact`; date of birth, MRN and member id are masked without `phi:reveal`.
 - **Audit**: reads of orders, patients and documents are logged as `phi_access`; every write is logged. The `audit_event` table is append-only (a database trigger blocks UPDATE and DELETE).
+- **Account emails**: set-password invitations and password resets go through Brevo's HTTP API when `BREVO_API_KEY` and `MAIL_FROM` (a sender verified in Brevo) are set; see `.env.example`. They hold a name and a link, never patient data. Without them nothing is sent, replies say so, and outside production the link is logged. Replies say an email was sent only when Brevo accepted it.
 - **Uploads**: 50 MB cap, file type checked by magic bytes, stored through `StorageService`. With the five `S3_*` variables set (see `.env.example`) files go to the S3-compatible bucket; without them they go to Postgres (table `stored_file`). Both survive restarts and redeploys. Files are only served by the API after its access check, never by a bucket address.
 - Passwords are bcrypt-hashed; refresh tokens are stored only as SHA-256 hashes.
 

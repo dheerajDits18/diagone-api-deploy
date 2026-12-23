@@ -2,7 +2,9 @@ import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Put, Query
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { ModulePermission } from '../../contracts/domain';
 import type { AuthUser } from '../../common/auth-user';
-import { CurrentUser, RequirePermissions, ResponseMessage } from '../../common/decorators';
+import { CurrentUser, RequirePermissions } from '../../common/decorators';
+import { WithMessage } from '../../common/interceptors/response.interceptor';
+import { invitationMessage } from '../../core/email-messages';
 import { CreateUserDto, GroupDto, GroupPermissionDto, ListUsersQueryDto, RoleMatrixDto, UserFieldsDto } from './users.dto';
 import { UsersService } from './users.service';
 
@@ -24,10 +26,10 @@ export class UsersController {
   }
 
   @Post('users')
-  @ApiOperation({ summary: 'Create a user with a portal role and a 72 h set-password link. No invitation email is sent yet.' })
-  @ResponseMessage('User created. No invitation email was sent: email is not set up yet.')
-  create(@CurrentUser() user: AuthUser, @Body() dto: CreateUserDto) {
-    return this.users.create(user, dto);
+  @ApiOperation({ summary: 'Create a user with a portal role and a 72 h set-password link, emailed when email is set up. The message says whether it was.' })
+  async create(@CurrentUser() user: AuthUser, @Body() dto: CreateUserDto) {
+    const { user: created, invitation } = await this.users.create(user, dto);
+    return new WithMessage(created, invitationMessage('User created', invitation, 'email is not set up yet, or sending failed.'));
   }
 
   @Patch('users/:id')
@@ -38,10 +40,10 @@ export class UsersController {
 
   @Post('users/:id/resend-invitation')
   @HttpCode(200)
-  @ApiOperation({ summary: 'Create a new 72 h set-password link. No email is sent yet: the reply says delivered=false.' })
-  @ResponseMessage('Invitation link created. No email was sent: email is not set up yet.')
-  resend(@CurrentUser() user: AuthUser, @Param('id') id: string) {
-    return this.users.sendInvitation(user, id);
+  @ApiOperation({ summary: 'Create a new 72 h set-password link and email it when email is set up. `delivered` says whether it was emailed.' })
+  async resend(@CurrentUser() user: AuthUser, @Param('id') id: string) {
+    const invitation = await this.users.sendInvitation(user, id);
+    return new WithMessage(invitation, invitationMessage('Invitation link created', invitation, 'email is not set up yet, or sending failed.'));
   }
 
   @Get('user-groups')
