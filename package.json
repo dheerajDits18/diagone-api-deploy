@@ -17,7 +17,9 @@
     "seed:reset": "ts-node src/database/seed.cli.ts --reset",
     "invite": "ts-node src/database/invite.cli.ts",
     "test": "vitest run",
-    "test:e2e": "vitest run --config vitest.config.e2e.ts"
+    "test:e2e": "vitest run --config vitest.config.e2e.ts",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1195.0",
@@ -57,6 +59,7 @@
     "@types/pdfkit": "^0.17.7",
     "@types/pg": "^8.23.1",
     "@types/supertest": "^7.2.1",
+    "prettier": "3.10.3",
     "source-map-support": "^0.5.21",
     "supertest": "^7.3.2",
     "ts-loader": "^9.6.2",

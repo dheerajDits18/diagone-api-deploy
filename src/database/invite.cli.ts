@@ -23,12 +23,25 @@ async function main(): Promise<void> {
   if (!email) throw new Error('Usage: npm run invite -- <email>');
   const appUrl = process.env.APP_URL ?? 'http://localhost:3000';
   await dataSource.initialize();
-  const user = await dataSource.getRepository(UserEntity).createQueryBuilder('u').where('lower(u.email) = lower(:email)', { email }).getOne();
+  const user = await dataSource
+    .getRepository(UserEntity)
+    .createQueryBuilder('u')
+    .where('lower(u.email) = lower(:email)', { email })
+    .getOne();
   if (!user) throw new Error('No account has that email.');
-  if (user.status !== 'active') throw new Error(`Account ${user.id} is not active.`);
-  const { link, expiresAt } = await issueInvitation(dataSource.getRepository(PasswordResetTokenEntity), user.id, appUrl);
-  appendFileSync(OUT, `${user.email}\t${expiresAt.toISOString()}\t${link}\n`, { mode: 0o600 });
-  console.log(`Invitation for user ${user.id} created, expires ${expiresAt.toISOString()}, app ${new URL(appUrl).origin}. Link saved to ${OUT}.`);
+  if (user.status !== 'active')
+    throw new Error(`Account ${user.id} is not active.`);
+  const { link, expiresAt } = await issueInvitation(
+    dataSource.getRepository(PasswordResetTokenEntity),
+    user.id,
+    appUrl,
+  );
+  appendFileSync(OUT, `${user.email}\t${expiresAt.toISOString()}\t${link}\n`, {
+    mode: 0o600,
+  });
+  console.log(
+    `Invitation for user ${user.id} created, expires ${expiresAt.toISOString()}, app ${new URL(appUrl).origin}. Link saved to ${OUT}.`,
+  );
 }
 
 main()

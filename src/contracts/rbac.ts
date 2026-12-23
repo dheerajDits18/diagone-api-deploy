@@ -1,50 +1,88 @@
 /**
  * Role-based access control contract, shared with the Diagone web app.
  *
- * Roles and permissions live in the database. The five built-in roles below are
- * seeded and cannot be deleted; a Super Admin can create more roles, and more
- * permission keys, at runtime. That is why RoleKey and Permission are plain
- * strings: the known keys are listed for type-safe checks in code.
+ * Roles and permissions live in the database. Six built-in roles are shared by every company:
+ * a Super Admin edits them, and a change reaches every company at once. A company adds its own
+ * custom roles (often a clone of a built-in) and edits only those. RoleKey and Permission are
+ * plain strings because custom roles exist; the known keys are listed for type-safe checks.
  *
- *   Super Admin                      -> superadmin  (every permission, including ones added later)
- *   Clinic Admin + Front-Desk Staff  -> clinic      (practice admin and front desk)
- *   Doctor                           -> doctor      (referring doctor)
- *   Equipment / Test Provider        -> technician  (Diagone technician)
- *   (provider back office)           -> operations  (Diagone operations and admin)
- *   Company owner                    -> company_owner (runs one company: users, roles, practices, orders)
+ *   superadmin     platform   Diagone staff: companies, the shared catalog, built-in roles
+ *   company_owner  operator   runs one company: users, roles, practices, every order
+ *   operations     operator   operator back office
+ *   technician     operator   runs assigned sessions
+ *   clinic         practice   clinic admin and front desk
+ *   doctor         practice   referring doctor
  *
- * Super Admin is a platform role with no company. Every other role belongs to one company; a role
- * with no company and no Super Admin flag is a template, copied into each new company.
+ * A role's kind says who holds it. A platform user has no company and only platform
+ * permissions; everyone else belongs to one company and holds only company permissions.
  */
-export type BuiltInRoleKey = "superadmin" | "clinic" | "doctor" | "technician" | "operations" | "company_owner";
+export type BuiltInRoleKey =
+  | 'superadmin'
+  | 'clinic'
+  | 'doctor'
+  | 'technician'
+  | 'operations'
+  | 'company_owner';
 export type RoleKey = string;
 
+/** Who holds a role: Diagone platform staff, the operator's staff, or a practice's staff. */
+export type RoleKind = 'platform' | 'operator' | 'practice';
+export const ROLE_KINDS: RoleKind[] = ['platform', 'operator', 'practice'];
+
 export const BUILT_IN_PERMISSIONS = [
-  "order:create",
-  "order:view_own_practice",
-  "order:view_all",
-  "order:view_assigned",
-  "order:cancel",
-  "booking:confirm",
-  "booking:direct_book",
-  "insurance:view",
-  "insurance:verify",
-  "intake:manage",
-  "schedule:view",
-  "testing:perform",
-  "results:view",
-  "report:diagnose",
-  "report:view_final",
-  "report:resend",
-  "billing:manage",
-  "audit:view",
-  "phi:reveal",
-  "phi:view_contact",
-  "practice:manage",
-  "practice:admin",
-  "user:manage",
-  "role:manage",
+  'order:create',
+  'order:view_own_practice',
+  'order:view_all',
+  'order:view_assigned',
+  'order:cancel',
+  'booking:confirm',
+  'booking:direct_book',
+  'insurance:view',
+  'insurance:verify',
+  'intake:manage',
+  'schedule:view',
+  'testing:perform',
+  'results:view',
+  'report:diagnose',
+  'report:view_final',
+  'report:resend',
+  'billing:manage',
+  'audit:view',
+  'phi:reveal',
+  'phi:view_contact',
+  'practice:manage',
+  'practice:admin',
+  'user:manage',
+  'role:manage',
+  'company:manage',
+  'catalog:manage',
+  'user:impersonate',
 ] as const;
+
+/** Which roles may hold a permission: platform roles, company roles, or both. */
+export type PermissionAppliesTo = 'platform' | 'company' | 'both';
+
+/** Built-in permissions that are not company-only. Every other built-in key applies to company roles. */
+export const PERMISSION_APPLIES_TO: Partial<
+  Record<KnownPermission, PermissionAppliesTo>
+> = {
+  'company:manage': 'platform',
+  'catalog:manage': 'platform',
+  'user:impersonate': 'platform',
+  'user:manage': 'both',
+  'role:manage': 'both',
+  'audit:view': 'both',
+};
+
+/** Whether a role of this kind may hold a permission that applies to `appliesTo`. */
+export function kindMayHold(
+  kind: RoleKind,
+  appliesTo: PermissionAppliesTo,
+): boolean {
+  return (
+    appliesTo === 'both' || (kind === 'platform') === (appliesTo === 'platform')
+  );
+}
 
 export type KnownPermission = (typeof BUILT_IN_PERMISSIONS)[number];
 /** A permission key. Built-in keys are KnownPermission; custom keys are created by a Super Admin. */
@@ -55,9 +93,9 @@ export type Permission = KnownPermission | (string & {});
  *   practice: the user's own practice (clinic staff, referring doctors)
  *   assigned: orders booked with the user's technician profile
  *   location: orders at the user's Diagone locations
- *   all:      everything (operations, Super Admin)
+ *   all:      everything in the company (operations, owner); a platform user sees no company records
  */
-export type RoleScope = "practice" | "assigned" | "location" | "all";
+export type RoleScope = 'practice' | 'assigned' | 'location' | 'all';
 
 export interface PermissionDefinition {
   key: Permission;
@@ -66,6 +104,8 @@ export interface PermissionDefinition {
   description: string;
   /** Built-in permissions are enforced by the API and cannot be deleted. */
   builtIn: boolean;
+  /** Which roles may hold it. */
+  appliesTo: PermissionAppliesTo;
 }
 
 export interface RoleDefinition {
@@ -85,9 +125,12 @@ export interface RoleDefinition {
   permissions: Permission[];
   home: string;
   scope: RoleScope;
-  /** Holds every permission, including permissions created later. Cannot be edited or deleted. */
+  kind: RoleKind;
+  /** The platform Super Admin role (kind "platform"). It cannot be edited or deleted. */
   isSuperAdmin: boolean;
-  /** Seeded role: can be edited (except Super Admin) but not deleted. */
+  /** Shared by every company (no company of its own). Only a Super Admin edits it; a company clones it instead. */
+  shared: boolean;
+  /** Seeded role: nobody deletes it. */
   builtIn: boolean;
 }
 

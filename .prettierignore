@@ -1,0 +1,5 @@
+dist/
+coverage/
+storage/
+storage-test/
+package-lock.json

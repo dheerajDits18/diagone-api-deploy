@@ -1,22 +1,44 @@
-import { Body, Controller, Get, Header, HttpCode, Param, Patch, Post, Query } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Header,
+  HttpCode,
+  Param,
+  Patch,
+  Post,
+  Query,
+} from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { AuthUser } from '../../common/auth-user';
-import { CurrentUser, PlatformAdmin } from '../../common/decorators';
+import {
+  CurrentUser,
+  PlatformAdmin,
+  RequirePermissions,
+} from '../../common/decorators';
 import { WithMessage } from '../../common/interceptors/response.interceptor';
 import { invitationMessage } from '../../core/email-messages';
-import { CreateCompanyDto, ListCompaniesQueryDto, UpdateCompanyDto } from './companies.dto';
+import {
+  CreateCompanyDto,
+  ListCompaniesQueryDto,
+  UpdateCompanyDto,
+} from './companies.dto';
 import { CompaniesService } from './companies.service';
 
 /** Super Admin only. Everyone else gets 404 (SA6). */
 @ApiTags('Super admin')
 @ApiBearerAuth()
 @PlatformAdmin()
+@RequirePermissions('company:manage')
 @Controller('admin')
 export class CompaniesController {
   constructor(private readonly companies: CompaniesService) {}
 
   @Get('overview')
-  @ApiOperation({ summary: 'Dashboard figures: companies by status, pending owner invitations, latest platform events. No patient data.' })
+  @ApiOperation({
+    summary:
+      'Dashboard figures: companies by status, pending owner invitations, latest platform events. No patient data.',
+  })
   overview() {
     return this.companies.overview();
   }
@@ -28,10 +50,20 @@ export class CompaniesController {
 
   @Post('companies')
   @Header('Cache-Control', 'no-store')
-  @ApiOperation({ summary: 'Create a company, its roles and its owner. Emails the owner a 72 h set-password link when email is set up, and returns the link once either way.' })
+  @ApiOperation({
+    summary:
+      'Create a company, its roles and its owner. Emails the owner a 72 h set-password link when email is set up, and returns the link once either way.',
+  })
   async create(@CurrentUser() user: AuthUser, @Body() dto: CreateCompanyDto) {
     const result = await this.companies.create(user, dto);
-    return new WithMessage(result, invitationMessage('Company created', result.invitation, 'pass the link to the owner yourself.'));
+    return new WithMessage(
+      result,
+      invitationMessage(
+        'Company created',
+        result.invitation,
+        'pass the link to the owner yourself.',
+      ),
+    );
   }
 
   @Get('companies/:id')
@@ -40,17 +72,34 @@ export class CompaniesController {
   }
 
   @Patch('companies/:id')
-  @ApiOperation({ summary: 'Rename, suspend or reactivate. Suspending ends every session of the company’s users.' })
-  update(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: UpdateCompanyDto) {
+  @ApiOperation({
+    summary:
+      'Rename, suspend or reactivate. Suspending ends every session of the company’s users.',
+  })
+  update(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Body() dto: UpdateCompanyDto,
+  ) {
     return this.companies.update(user, id, dto);
   }
 
   @Post('companies/:id/owner/invitation')
   @HttpCode(200)
   @Header('Cache-Control', 'no-store')
-  @ApiOperation({ summary: 'A new 72 h set-password link for an owner who has not set a password. Earlier links stop working. Emailed when email is set up; returned once either way.' })
+  @ApiOperation({
+    summary:
+      'A new 72 h set-password link for an owner who has not set a password. Earlier links stop working. Emailed when email is set up; returned once either way.',
+  })
   async inviteOwner(@CurrentUser() user: AuthUser, @Param('id') id: string) {
     const invitation = await this.companies.inviteOwner(user, id);
-    return new WithMessage(invitation, invitationMessage('Invitation link created', invitation, 'pass the link to the owner yourself.'));
+    return new WithMessage(
+      invitation,
+      invitationMessage(
+        'Invitation link created',
+        invitation,
+        'pass the link to the owner yourself.',
+      ),
+    );
   }
 }

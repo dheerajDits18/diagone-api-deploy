@@ -26,13 +26,14 @@ Where documents disagree, the Dated Plan wins. Where a document and the code dis
 
 **How a request travels:** browser, then this app's own server route on Vercel, then the API. Tokens stay in HttpOnly cookies on the server side. The browser never calls the API directly.
 
-**Many operators, one system (SA1 to SA12).** Each operator is a `company` row. These tables carry `company_id`: `app_user` (null for super admins), `role` (null for templates and the Super Admin role), `user_group`, `role_matrix`, `diagone_location`, `practice`, `provider`, `technician`, `patient`, `patient_order` and `audit_event` (null for platform events). A child row (an order's tests, a practice's locations) has no `company_id`: it is reached only through its parent, which is checked. Shared by every company: tests, ICD-10 codes, question sets, permission keys, settings and counters.
+**Many operators, one system (SA1 to SA12).** Each operator is a `company` row. These tables carry `company_id`: `app_user` (null for super admins), `role` (null for the shared built-in roles, the Super Admin role among them), `user_group`, `role_matrix`, `diagone_location`, `practice`, `provider`, `technician`, `patient`, `patient_order` and `audit_event` (null for platform events). A child row (an order's tests, a practice's locations) has no `company_id`: it is reached only through its parent, which is checked. Shared by every company: tests, ICD-10 codes, question sets, permission keys, settings and counters.
 
 - **Reads:** `companyKey(user)` filters every list; `sameCompany` and the access policy turn another company's record into 404.
 - **Writes:** `companyOf(user)` sets `company_id`, and answers 404 for a caller with no company.
 - **Super admin:** no company, so company data is empty or 404 for them (D2). `/admin/*` routes answer 404 to everyone else (`@PlatformAdmin`).
 - **Suspended company:** sign-in answers `COMPANY_SUSPENDED` (403) after a correct password; existing access and refresh tokens stop working.
-- **Roles:** each company holds a copy of the templates, made when it is created (D5). Built-in roles now include `company_owner`: operations permissions plus `user:manage`, `role:manage` and `practice:admin`.
+- **Roles (SA10, changed 23 Dec):** six built-in roles have no company and are shared by every company: `superadmin`, `company_owner`, `operations`, `technician`, `clinic`, `doctor`. A company sees the five non-platform ones plus its own custom roles. Only a super admin edits a built-in role, for every company at once; a company clones one (`POST /roles/{key}/clone`) and edits the copy. A custom role never reuses a built-in key.
+- **Role kinds:** `role.kind` is `platform`, `operator` or `practice`. `permission.applies_to` is `platform`, `company` or `both`. The Super Admin role holds `company:manage`, `catalog:manage`, `user:impersonate`, `user:manage`, `role:manage` and `audit:view`, and nothing else; there is no "every permission" bypass. Two triggers enforce the rules: `app_user_role_check` (a platform role has no company, any other role has one, and a custom role belongs to the user's company) and `role_permission_kind_check` (a permission only goes to the kinds it applies to).
 - **Closed modules (D4):** intake, billing, messages, tasks, notifications, the old dashboard and training are not registered and answer 404.
 
 ## 2. Order status
@@ -83,8 +84,9 @@ Read from the API code and the hosted documentation (`/api/docs`) on 22 Dec. I d
 | `GET /admin/companies`, `POST /admin/companies` | List (search, `status`, `invitation`); create a company with its roles and owner. The reply holds the owner's set-password link once, sent with `Cache-Control: no-store`. |
 | `GET /admin/companies/{id}`, `PATCH /admin/companies/{id}` | Detail; rename, suspend or reactivate (`version` required). Suspending ends every session. |
 | `POST /admin/companies/{id}/owner/invitation` | A new link for an owner who has not set a password. Earlier links stop working. |
-| `/admin/companies/{id}/roles[/{key}[/permissions]]` | One company's roles, same rules as `/roles` |
-| `/roles` as a super admin | The role templates |
+| `/admin/companies/{id}/roles[/{key}[/permissions\|/clone]]` | One company's roles (the built-ins plus its own), same rules as `/roles` |
+| `/roles` as a super admin | The built-in roles; edits reach every company |
+| `POST /roles/{key}/clone` | Copy a role into a custom role of the caller's company (`role:manage`) |
 | `POST`, `PATCH`, `DELETE /permissions` | Super admin only (D3) |
 
 The signed PDF needs no route of its own. Stored as an order document, it downloads through the documents route once B2 is fixed.
@@ -219,7 +221,7 @@ Sources: [LCD L34537](https://www.cms.gov/medicare-coverage-database/details/lcd
 | C9 | **Hosting.** SAD and LLD: AWS with queues, Cognito and SES. Actual: Vercel and Render. | Actual hosting, synthetic data only |
 | C10 | **Superbill timing.** Costing document: phase 2. Dated Plan (22 Dec): after 22 Jan. | After 22 Jan |
 | C11 | **Order numbers.** LLD: `TOP-2026-000123`, which looks like Topple's name. Mockup: `DG-24117`. | `DG-` and a number, starting at 24200, set by the API. Longer term, a prefix per operator `[GUESS]` |
-| D2 to D9 | **Super admin decisions (22 Dec).** D2: the super admin never sees a company's patients or orders. D3: tests, codes, question sets and permission keys are one platform catalog; only a super admin adds keys. D4: intake, billing, messages, tasks and training are closed. D5: templates are copied at creation; later template edits do not reach existing companies. D6: owners manage their users and roles through the API; their screens come later. D7: the owner link is shown once to the super admin; email comes later. D8: suspending ends every session. D9: no company is deleted in this phase. | As stated |
+| D2 to D9 | **Super admin decisions (22 Dec).** D2: the super admin never sees a company's patients or orders. D3: tests, codes, question sets and permission keys are one platform catalog; only a super admin adds keys. D4: intake, billing, messages, tasks and training are closed. D5: replaced on 23 Dec by SA10 as changed (U1, U2): built-in roles are shared, and companies clone them. D6: owners manage their users and roles through the API; their screens come later. D7: the owner link is shown once to the super admin; email comes later. D8: suspending ends every session. D9: no company is deleted in this phase. | As stated |
 | C12 | **Pilot terms.** Dinesh's 22 Dec review: 60 days free. Corrected Gate 1 brief: paid from day one. | Not a build question. Settle at Gate 1. |
 
 ### Where the code differs from the documents

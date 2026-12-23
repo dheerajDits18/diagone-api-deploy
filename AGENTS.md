@@ -12,6 +12,7 @@ NestJS 12, strict TypeScript, Node 22.12 or later, PostgreSQL 16, TypeORM 1.x. (
 | Run | `npm run start:dev` (port 4000, docs at `/api/docs`, health at `/health`) |
 | Build, run built app | `npm run build`, `npm run start:prod` |
 | Type check | `npm run typecheck` |
+| Format changed files | `npx prettier --write <files>` (`npm run format` does the whole repo; ask first) |
 | Unit tests | `npm test` |
 | One unit test file | `npx vitest run src/modules/orders/order-state.spec.ts` |
 | End-to-end tests | `npm run test:e2e` (needs PostgreSQL) |
