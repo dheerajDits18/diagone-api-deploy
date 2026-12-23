@@ -3,9 +3,10 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, In, type EntityManager } from 'typeorm';
 import type { AuthUser } from '../../../common/auth-user';
 import { companyKey } from '../../../core/access-policy.service';
-import type { DiagoneLocation } from '../../../contracts/domain';
+import type { CapacityDay, DiagoneLocation } from '../../../contracts/domain';
 import {
   addBusinessDays,
+  addDays,
   isBusinessDay,
   todayISO,
 } from '../../../common/utils/dates';
@@ -14,7 +15,8 @@ import {
   TIME_WINDOWS,
   distanceMiles,
 } from '../../../common/utils/scheduling';
-import { notFound } from '../../../common/errors';
+import { badRequest, notFound } from '../../../common/errors';
+import { NO_ID } from '../../../common/utils/ids';
 import {
   AppointmentEntity,
   BookingHoldEntity,
@@ -41,6 +43,9 @@ export interface DayAvailability {
   tooSoon: boolean;
   windows: WindowAvailability[];
 }
+
+/** Longest range `capacity` answers in one call: a month view with its edge weeks. */
+export const CAPACITY_MAX_DAYS = 62;
 
 export function locationDto(l: DiagoneLocationEntity): DiagoneLocation {
   return {
@@ -90,15 +95,13 @@ export class AvailabilityService {
       .find({ where: { locationId } });
     const inactive = new Set(
       (
-        await m
-          .getRepository(UserEntity)
-          .find({
-            where: {
-              technicianId: In(techs.map((t) => t.id)),
-              status: 'inactive',
-            },
-            select: { technicianId: true },
-          })
+        await m.getRepository(UserEntity).find({
+          where: {
+            technicianId: In(techs.map((t) => t.id)),
+            status: 'inactive',
+          },
+          select: { technicianId: true },
+        })
       ).map((u) => u.technicianId),
     );
     const leave = date
@@ -258,14 +261,108 @@ export class AvailabilityService {
     return out;
   }
 
+  /**
+   * Sessions per business day, location and window for the operations schedule: every active
+   * technician who is not on leave, whatever their skills. `booked` counts assigned sessions plus
+   * holds without a technician, as `windowCapacity` does when booking.
+   */
+  async capacity(
+    user: AuthUser,
+    from: string,
+    to: string,
+    locationId?: string,
+  ): Promise<CapacityDay[]> {
+    if (to < from)
+      throw badRequest(
+        'VALIDATION_FAILED',
+        'The end date must not be before the start date.',
+      );
+    if (addDays(from, CAPACITY_MAX_DAYS - 1) < to)
+      throw badRequest(
+        'VALIDATION_FAILED',
+        `Ask for at most ${CAPACITY_MAX_DAYS} days at a time.`,
+      );
+    const m = this.ds.manager;
+    const company = companyKey(user);
+    const locations = await m.getRepository(DiagoneLocationEntity).find({
+      where: locationId
+        ? { id: locationId, companyId: company }
+        : { companyId: company, isActive: true },
+      order: { name: 'ASC' },
+    });
+    if (locationId && !locations.length) throw notFound('Diagone location');
+    const dates: string[] = [];
+    for (let d = from; d <= to; d = addDays(d, 1))
+      if (isBusinessDay(d)) dates.push(d);
+    if (!dates.length || !locations.length)
+      return dates.map((date) => ({ date, locations: [] }));
+
+    const techs = await m
+      .getRepository(TechnicianEntity)
+      .find({ where: { locationId: In(locations.map((l) => l.id)) } });
+    const techIds = techs.length ? techs.map((t) => t.id) : [NO_ID];
+    const inactive = new Set(
+      (
+        await m.getRepository(UserEntity).find({
+          where: { technicianId: In(techIds), status: 'inactive' },
+          select: { technicianId: true },
+        })
+      ).map((u) => u.technicianId),
+    );
+    const onLeave = new Set(
+      (
+        await m
+          .getRepository(TechnicianLeaveEntity)
+          .find({ where: { technicianId: In(techIds), date: In(dates) } })
+      ).map((l) => `${l.technicianId}|${l.date}`),
+    );
+    const occ = new Map<
+      string,
+      Awaited<ReturnType<AvailabilityService['occupancy']>>
+    >();
+    for (const l of locations)
+      occ.set(l.id, await this.occupancy(m, l.id, dates));
+
+    return dates.map((date) => ({
+      date,
+      locations: locations.map((l) => {
+        const working = techs.filter(
+          (t) =>
+            t.locationId === l.id &&
+            !inactive.has(t.id) &&
+            !onLeave.has(`${t.id}|${date}`),
+        );
+        const { booked, holds } = occ.get(l.id)!;
+        return {
+          locationId: l.id,
+          windows: TIME_WINDOWS.map((w) => {
+            const busy = working.filter((t) =>
+              booked.has(`${t.id}|${date}|${w.id}`),
+            ).length;
+            const free = Math.max(
+              0,
+              working.length - busy - (holds.get(`${date}|${w.id}`) ?? 0),
+            );
+            return {
+              windowId: w.id,
+              start: w.start,
+              end: w.end,
+              capacity: working.length,
+              booked: working.length - free,
+              free,
+            };
+          }),
+        };
+      }),
+    }));
+  }
+
   /** FR-06: same-state Diagone locations nearest first; if none in that state, the nearest anywhere. */
   async suggestions(user: AuthUser, practiceLocationId: string, limit = 5) {
     const company = companyKey(user);
-    const pl = await this.ds
-      .getRepository(PracticeLocationEntity)
-      .findOne({
-        where: { id: practiceLocationId, practice: { companyId: company } },
-      });
+    const pl = await this.ds.getRepository(PracticeLocationEntity).findOne({
+      where: { id: practiceLocationId, practice: { companyId: company } },
+    });
     if (!pl) throw notFound('Practice location');
     const locs = await this.ds
       .getRepository(DiagoneLocationEntity)

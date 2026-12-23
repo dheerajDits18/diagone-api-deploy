@@ -19,6 +19,7 @@ import { todayISO } from '../../../common/utils/dates';
 import {
   AvailabilityQueryDto,
   CalendarQueryDto,
+  CapacityQueryDto,
   ConfirmBookingDto,
   CreateSlotConfigDto,
   EligibleQueryDto,
@@ -87,6 +88,16 @@ export class SchedulingController {
       q.to,
       q.technicianId,
     );
+  }
+
+  @Get('scheduling/capacity')
+  @RequireAnyPermission('booking:confirm', 'booking:direct_book')
+  @ApiOperation({
+    summary:
+      'Sessions per business day, location and window (capacity, booked, free) for the operations schedule.',
+  })
+  capacity(@CurrentUser() user: AuthUser, @Query() q: CapacityQueryDto) {
+    return this.availability.capacity(user, q.from, q.to, q.locationId);
   }
 
   @Get('orders/:id/eligible-technicians')

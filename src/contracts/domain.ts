@@ -592,6 +592,43 @@ export interface MessageThread {
   messages: MessageItem[];
 }
 
+/** One booked or held session on the schedule (`GET /scheduling/calendar`), already in the caller's scope. */
+export interface CalendarSession {
+  id: string;
+  orderId: string;
+  orderNumber: string;
+  date: ISODate;
+  windowId: string;
+  /** Null while the order holds a window without an assigned technician. */
+  technicianId: string | null;
+  status: AppointmentStatus;
+  locationId: string;
+  patientId: string;
+  patientName: string;
+  practiceId: string;
+  practiceName: string;
+  orderStatus: OrderStatus;
+  patientCallConfirmed: boolean;
+  testCount: number;
+}
+
+/** Technician sessions in one window at one location (`GET /scheduling/capacity`). */
+export interface CapacityWindow {
+  windowId: string;
+  start: string;
+  end: string;
+  /** Active technicians at the location who are not on leave that day. */
+  capacity: number;
+  /** Sessions taken: assigned technicians plus holds without one. */
+  booked: number;
+  free: number;
+}
+
+export interface CapacityDay {
+  date: ISODate;
+  locations: { locationId: string; windows: CapacityWindow[] }[];
+}
+
 export interface SlotConfig {
   id: string;
   locationId: string;

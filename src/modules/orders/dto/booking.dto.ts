@@ -85,6 +85,19 @@ export class CalendarQueryDto {
   @ApiProperty() @Matches(DATE_RE) to!: string;
 }
 
+export class CapacityQueryDto {
+  @ApiPropertyOptional({
+    description: 'One location; all active locations when left out.',
+  })
+  @IsOptional()
+  @IsString()
+  locationId?: string;
+  @ApiProperty() @Matches(DATE_RE) from!: string;
+  @ApiProperty({ description: 'At most 62 days after from, counting both.' })
+  @Matches(DATE_RE)
+  to!: string;
+}
+
 export class CreateSlotConfigDto {
   @ApiProperty() @IsString() @MaxLength(40) locationId!: string;
   @ApiProperty({ enum: ['Weekly', 'Monthly', 'Daily'] })
