@@ -2,9 +2,19 @@ import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { randomBytes } from 'node:crypto';
-import { DataSource, IsNull, QueryFailedError, type EntityManager } from 'typeorm';
+import {
+  DataSource,
+  IsNull,
+  QueryFailedError,
+  type EntityManager,
+} from 'typeorm';
 import type { InvitationResult } from '../../contracts/auth';
-import type { Company, CompanyStatus, InvitationState, PlatformOverview } from '../../contracts/domain';
+import type {
+  Company,
+  CompanyStatus,
+  InvitationState,
+  PlatformOverview,
+} from '../../contracts/domain';
 import type { AuthUser } from '../../common/auth-user';
 import { conflict, notFound } from '../../common/errors';
 import { Paged } from '../../common/interceptors/response.interceptor';
@@ -13,11 +23,20 @@ import type { Env } from '../../config/env';
 import { AuditService } from '../../core/audit.service';
 import { EmailService } from '../../core/email.service';
 import { invitationEmail } from '../../core/email-templates';
-import { AuditEventEntity, CompanyEntity, PasswordResetTokenEntity, RoleEntity, UserEntity } from '../../database/entities';
+import {
+  AuditEventEntity,
+  CompanyEntity,
+  PasswordResetTokenEntity,
+  RoleEntity,
+  UserEntity,
+} from '../../database/entities';
 import { AuthService } from '../auth/auth.service';
 import { issueInvitation } from '../auth/invitation';
-import { copyRoleTemplates } from '../rbac/role-templates';
-import type { CreateCompanyDto, ListCompaniesQueryDto, UpdateCompanyDto } from './companies.dto';
+import type {
+  CreateCompanyDto,
+  ListCompaniesQueryDto,
+  UpdateCompanyDto,
+} from './companies.dto';
 
 /**
  * One row per company with its user count and its owner: the earliest user holding the company_owner role.
@@ -74,13 +93,17 @@ const toCompany = (r: CompanyRow): Company => ({
         lastName: r.last_name ?? '',
         email: r.email ?? '',
         invitation: r.invitation ?? 'expired',
-        invitationExpiresAt: r.invitation === 'pending' && r.live_until ? new Date(r.live_until).toISOString() : null,
+        invitationExpiresAt:
+          r.invitation === 'pending' && r.live_until
+            ? new Date(r.live_until).toISOString()
+            : null,
       }
     : null,
 });
 
 const nameKey = (name: string) => name.trim().toLowerCase();
-const nameTaken = () => conflict('CONFLICT_UNIQUE', 'A company with this name already exists.');
+const nameTaken = () =>
+  conflict('CONFLICT_UNIQUE', 'A company with this name already exists.');
 
 /** Companies, for Super Admins only (the controller is @PlatformAdmin). Never reads patients or orders (D2). */
 @Injectable()
@@ -109,29 +132,55 @@ export class CompaniesService {
        ORDER BY created_at DESC, id LIMIT $${params.length - 1} OFFSET $${params.length}`,
       params,
     );
-    const total = rows[0]?.total ?? (q.offset ? await this.count(where, params.slice(0, -2)) : 0);
+    const total =
+      rows[0]?.total ??
+      (q.offset ? await this.count(where, params.slice(0, -2)) : 0);
     return new Paged(rows.map(toCompany), total, q.limit, q.offset);
   }
 
   async get(id: string, m: EntityManager = this.ds.manager): Promise<Company> {
-    const [row] = (await m.query(`SELECT * FROM (${COMPANY_ROWS}) y WHERE id = $1`, [id])) as CompanyRow[];
+    const [row] = (await m.query(
+      `SELECT * FROM (${COMPANY_ROWS}) y WHERE id = $1`,
+      [id],
+    )) as CompanyRow[];
     if (!row) throw notFound('Company');
     return toCompany(row);
   }
 
-  /** Creates the company, its roles (copied from the templates) and its owner, in one transaction (SA7). */
-  async create(actor: AuthUser, dto: CreateCompanyDto): Promise<{ company: Company; invitation: InvitationResult }> {
+  /** Creates the company and its owner, who holds the shared built-in owner role, in one transaction (SA7). */
+  async create(
+    actor: AuthUser,
+    dto: CreateCompanyDto,
+  ): Promise<{ company: Company; invitation: InvitationResult }> {
     const companyId = newId('co');
     const ownerId = newId('us');
-    const passwordHash = await AuthService.hashPassword(randomBytes(32).toString('base64url'));
+    const passwordHash = await AuthService.hashPassword(
+      randomBytes(32).toString('base64url'),
+    );
     const issued = await this.unique(() =>
       this.ds.transaction(async (m) => {
         const name = dto.name.trim();
-        if (await m.getRepository(CompanyEntity).exists({ where: { nameKey: nameKey(name) } })) throw nameTaken();
+        if (
+          await m
+            .getRepository(CompanyEntity)
+            .exists({ where: { nameKey: nameKey(name) } })
+        )
+          throw nameTaken();
         await this.assertEmailFree(m, dto.owner.email);
-        await m.getRepository(CompanyEntity).insert({ id: companyId, name, nameKey: nameKey(name), status: 'active', createdBy: actor.id });
-        const roles = await copyRoleTemplates(m, companyId);
-        const role = await m.getRepository(RoleEntity).findOneOrFail({ where: { id: roles.get('company_owner') ?? '' } });
+        await m
+          .getRepository(CompanyEntity)
+          .insert({
+            id: companyId,
+            name,
+            nameKey: nameKey(name),
+            status: 'active',
+            createdBy: actor.id,
+          });
+        const role = await m
+          .getRepository(RoleEntity)
+          .findOneOrFail({
+            where: { key: 'company_owner', companyId: IsNull() },
+          });
         await m.getRepository(UserEntity).insert({
           id: ownerId,
           companyId,
@@ -146,44 +195,99 @@ export class CompaniesService {
           locationIds: [],
           mfaRequired: role.scope !== 'practice',
         });
-        await this.audit.log(actor, { category: 'admin', action: 'Company created', detail: `Company ${companyId} created with owner ${ownerId}.`, entityId: companyId }, m);
-        const link = await issueInvitation(m.getRepository(PasswordResetTokenEntity), ownerId, this.appUrl());
-        await this.audit.log(actor, { category: 'admin', action: 'Owner invited', detail: `Set-password link created for owner ${ownerId} of company ${companyId}.`, entityId: companyId }, m);
+        await this.audit.log(
+          actor,
+          {
+            category: 'admin',
+            action: 'Company created',
+            detail: `Company ${companyId} created with owner ${ownerId}.`,
+            entityId: companyId,
+          },
+          m,
+        );
+        const link = await issueInvitation(
+          m.getRepository(PasswordResetTokenEntity),
+          ownerId,
+          this.appUrl(),
+        );
+        await this.audit.log(
+          actor,
+          {
+            category: 'admin',
+            action: 'Owner invited',
+            detail: `Set-password link created for owner ${ownerId} of company ${companyId}.`,
+            entityId: companyId,
+          },
+          m,
+        );
         return link;
       }),
     );
     const company = await this.get(companyId);
-    return { company, invitation: await this.emailOwner(actor, company, issued) };
+    return {
+      company,
+      invitation: await this.emailOwner(actor, company, issued),
+    };
   }
 
   /** Renames, suspends or reactivates. Suspending ends every session of the company's users. */
-  async update(actor: AuthUser, id: string, dto: UpdateCompanyDto): Promise<Company> {
+  async update(
+    actor: AuthUser,
+    id: string,
+    dto: UpdateCompanyDto,
+  ): Promise<Company> {
     return this.unique(() =>
       this.ds.transaction(async (m) => {
         const repo = m.getRepository(CompanyEntity);
-        const c = await repo.createQueryBuilder('c').setLock('pessimistic_write').where('c.id = :id', { id }).getOne();
+        const c = await repo
+          .createQueryBuilder('c')
+          .setLock('pessimistic_write')
+          .where('c.id = :id', { id })
+          .getOne();
         if (!c) throw notFound('Company');
-        if (dto.version !== c.version) throw conflict('VERSION_CONFLICT', 'Someone else changed this company. Reload and try again.');
+        if (dto.version !== c.version)
+          throw conflict(
+            'VERSION_CONFLICT',
+            'Someone else changed this company. Reload and try again.',
+          );
         const actions: string[] = [];
         if (dto.name !== undefined && dto.name.trim() !== c.name) {
           const key = nameKey(dto.name);
-          if (key !== c.nameKey && (await repo.exists({ where: { nameKey: key } }))) throw nameTaken();
+          if (
+            key !== c.nameKey &&
+            (await repo.exists({ where: { nameKey: key } }))
+          )
+            throw nameTaken();
           c.name = dto.name.trim();
           c.nameKey = key;
           actions.push('Company renamed');
         }
         if (dto.status && dto.status !== c.status) {
           c.status = dto.status;
-          actions.push(dto.status === 'suspended' ? 'Company suspended' : 'Company reactivated');
+          actions.push(
+            dto.status === 'suspended'
+              ? 'Company suspended'
+              : 'Company reactivated',
+          );
         }
         if (!actions.length) return this.get(id, m);
         await repo.save(c);
         if (c.status === 'suspended' && actions.includes('Company suspended')) {
-          await m.query(`UPDATE refresh_token SET revoked_at = now() WHERE revoked_at IS NULL AND user_id IN (SELECT id FROM app_user WHERE company_id = $1)`, [id]);
+          await m.query(
+            `UPDATE refresh_token SET revoked_at = now() WHERE revoked_at IS NULL AND user_id IN (SELECT id FROM app_user WHERE company_id = $1)`,
+            [id],
+          );
         }
         for (const action of actions) {
-          const detail = action === 'Company suspended' ? `Company ${id} suspended; its users' sessions ended.` : `${action.replace('Company', 'Company ' + id)}.`;
-          await this.audit.log(actor, { category: 'admin', action, detail, entityId: id }, m);
+          const detail =
+            action === 'Company suspended'
+              ? `Company ${id} suspended; its users' sessions ended.`
+              : `${action.replace('Company', 'Company ' + id)}.`;
+          await this.audit.log(
+            actor,
+            { category: 'admin', action, detail, entityId: id },
+            m,
+          );
         }
         return this.get(id, m);
       }),
@@ -194,11 +298,28 @@ export class CompaniesService {
   async inviteOwner(actor: AuthUser, id: string): Promise<InvitationResult> {
     const company = await this.get(id);
     if (!company.owner) throw notFound('Owner');
-    if (company.owner.invitation === 'accepted') throw conflict('IN_USE', 'The owner has already set a password. They can use Forgot password instead.');
+    if (company.owner.invitation === 'accepted')
+      throw conflict(
+        'IN_USE',
+        'The owner has already set a password. They can use Forgot password instead.',
+      );
     const ownerId = company.owner.id;
     const issued = await this.ds.transaction(async (m) => {
-      const link = await issueInvitation(m.getRepository(PasswordResetTokenEntity), ownerId, this.appUrl());
-      await this.audit.log(actor, { category: 'admin', action: 'Owner invited', detail: `Set-password link created for owner ${ownerId} of company ${id}.`, entityId: id }, m);
+      const link = await issueInvitation(
+        m.getRepository(PasswordResetTokenEntity),
+        ownerId,
+        this.appUrl(),
+      );
+      await this.audit.log(
+        actor,
+        {
+          category: 'admin',
+          action: 'Owner invited',
+          detail: `Set-password link created for owner ${ownerId} of company ${id}.`,
+          entityId: id,
+        },
+        m,
+      );
       return link;
     });
     return this.emailOwner(actor, company, issued);
@@ -209,11 +330,35 @@ export class CompaniesService {
    * The link is returned either way: the Super Admin sees it once, as a backup, and `delivered` says
    * whether the email went out.
    */
-  private async emailOwner(actor: AuthUser, company: Company, issued: { link: string; expiresAt: Date }): Promise<InvitationResult> {
+  private async emailOwner(
+    actor: AuthUser,
+    company: Company,
+    issued: { link: string; expiresAt: Date },
+  ): Promise<InvitationResult> {
     const owner = company.owner;
-    const delivered = owner ? await this.email.send(invitationEmail({ to: owner.email, firstName: owner.firstName, company: company.name, link: issued.link, expiresAt: issued.expiresAt })) : false;
-    if (delivered && owner) await this.audit.log(actor, { category: 'admin', action: 'Owner invitation emailed', detail: `Set-password link emailed to owner ${owner.id} of company ${company.id}.`, entityId: company.id });
-    return { delivered, expiresAt: issued.expiresAt.toISOString(), link: issued.link };
+    const delivered = owner
+      ? await this.email.send(
+          invitationEmail({
+            to: owner.email,
+            firstName: owner.firstName,
+            company: company.name,
+            link: issued.link,
+            expiresAt: issued.expiresAt,
+          }),
+        )
+      : false;
+    if (delivered && owner)
+      await this.audit.log(actor, {
+        category: 'admin',
+        action: 'Owner invitation emailed',
+        detail: `Set-password link emailed to owner ${owner.id} of company ${company.id}.`,
+        entityId: company.id,
+      });
+    return {
+      delivered,
+      expiresAt: issued.expiresAt.toISOString(),
+      link: issued.link,
+    };
   }
 
   /** Dashboard figures. Counts and platform events only: no patient or order data (D2). */
@@ -224,11 +369,28 @@ export class CompaniesService {
               count(*) FILTER (WHERE status = 'suspended')::int AS suspended,
               count(*) FILTER (WHERE invitation = 'pending')::int AS pending
        FROM (${COMPANY_ROWS}) y`,
-    )) as { total: number; active: number; suspended: number; pending: number }[];
-    const recent = (await this.ds.query(`SELECT * FROM (${COMPANY_ROWS}) y ORDER BY created_at DESC, id LIMIT 5`)) as CompanyRow[];
-    const events = await this.ds.getRepository(AuditEventEntity).find({ where: { companyId: IsNull() }, order: { at: 'DESC' }, take: 10 });
+    )) as {
+      total: number;
+      active: number;
+      suspended: number;
+      pending: number;
+    }[];
+    const recent = (await this.ds.query(
+      `SELECT * FROM (${COMPANY_ROWS}) y ORDER BY created_at DESC, id LIMIT 5`,
+    )) as CompanyRow[];
+    const events = await this.ds
+      .getRepository(AuditEventEntity)
+      .find({
+        where: { companyId: IsNull() },
+        order: { at: 'DESC' },
+        take: 10,
+      });
     return {
-      companies: { total: counts.total, active: counts.active, suspended: counts.suspended },
+      companies: {
+        total: counts.total,
+        active: counts.active,
+        suspended: counts.suspended,
+      },
       ownerInvitationsPending: counts.pending,
       recentCompanies: recent.map(toCompany),
       activity: events.map(AuditService.toDto),
@@ -236,13 +398,28 @@ export class CompaniesService {
   }
 
   private async count(where: string[], params: unknown[]): Promise<number> {
-    const [r] = (await this.ds.query(`SELECT count(*)::int AS n FROM (${COMPANY_ROWS}) y ${where.length ? `WHERE ${where.join(' AND ')}` : ''}`, params)) as { n: number }[];
+    const [r] = (await this.ds.query(
+      `SELECT count(*)::int AS n FROM (${COMPANY_ROWS}) y ${where.length ? `WHERE ${where.join(' AND ')}` : ''}`,
+      params,
+    )) as { n: number }[];
     return r.n;
   }
 
-  private async assertEmailFree(m: EntityManager, email: string): Promise<void> {
-    if (await m.getRepository(UserEntity).createQueryBuilder('u').where('lower(u.email) = lower(:e)', { e: email }).getExists()) {
-      throw conflict('CONFLICT_UNIQUE', 'A user with this email already exists.');
+  private async assertEmailFree(
+    m: EntityManager,
+    email: string,
+  ): Promise<void> {
+    if (
+      await m
+        .getRepository(UserEntity)
+        .createQueryBuilder('u')
+        .where('lower(u.email) = lower(:e)', { e: email })
+        .getExists()
+    ) {
+      throw conflict(
+        'CONFLICT_UNIQUE',
+        'A user with this email already exists.',
+      );
     }
   }
 
@@ -251,8 +428,14 @@ export class CompaniesService {
     try {
       return await run();
     } catch (e) {
-      if (e instanceof QueryFailedError && (e.driverError as { code?: string } | undefined)?.code === '23505') {
-        throw conflict('CONFLICT_UNIQUE', 'That company name or email is already taken.');
+      if (
+        e instanceof QueryFailedError &&
+        (e.driverError as { code?: string } | undefined)?.code === '23505'
+      ) {
+        throw conflict(
+          'CONFLICT_UNIQUE',
+          'That company name or email is already taken.',
+        );
       }
       throw e;
     }

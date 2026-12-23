@@ -18,6 +18,15 @@ export async function issueInvitation(
   await tokens.update({ userId, usedAt: IsNull() }, { usedAt: new Date() });
   const token = randomBytes(32).toString('base64url');
   const expiresAt = new Date(Date.now() + INVITE_TTL_HOURS * 3_600_000);
-  await tokens.insert({ id: newId('inv'), userId, tokenHash: createHash('sha256').update(token).digest('hex'), expiresAt, usedAt: null });
-  return { link: `${appUrl.replace(/\/+$/, '')}/reset-password?token=${token}&invite=1`, expiresAt };
+  await tokens.insert({
+    id: newId('inv'),
+    userId,
+    tokenHash: createHash('sha256').update(token).digest('hex'),
+    expiresAt,
+    usedAt: null,
+  });
+  return {
+    link: `${appUrl.replace(/\/+$/, '')}/reset-password?token=${token}&invite=1`,
+    expiresAt,
+  };
 }

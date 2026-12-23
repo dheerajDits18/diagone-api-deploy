@@ -137,7 +137,7 @@ Use the same required fields in the API `[GUESS]`. **For a clinician:** the CST 
 
 ## 7a. Super admin and companies
 
-Added 22 Dec 2026 (Anirudh). Diagone runs many operators on one system. Each operator is a **company**, kept apart from the others now rather than later. A **super admin** works for Diagone: they create companies, invite each company's owner and keep the role templates. They never see a company's patients or orders. Each company owner then manages their own users and roles.
+Added 22 Dec 2026 (Anirudh). Diagone runs many operators on one system. Each operator is a **company**, kept apart from the others now rather than later. A **super admin** works for Diagone: they create companies, invite each company's owner and keep the built-in roles that every company shares. They never see a company's patients or orders. Each company owner then manages their own users and roles.
 
 | ID | Requirement | How to check | API today |
 |---|---|---|---|
@@ -150,8 +150,8 @@ Added 22 Dec 2026 (Anirudh). Diagone runs many operators on one system. Each ope
 | SA7 | Creating a company creates its roles, its owner and a one-time set-password link, shown once to the super admin. Nothing claims it was emailed. | Create; read the response and the screen | Yes (API) |
 | SA8 | A new link ends the earlier unused ones. | Make two; the first refuses | Yes |
 | SA9 | The owner sets a password from the link and signs in to an empty company with its own roles. | Use the link | Yes |
-| SA10 | Each company has its own roles, copied from the templates when it is created. Template changes do not reach existing companies. | Edit a template; check an existing company | Yes |
-| SA11 | A company role is never a Super Admin role, and nobody grants a permission they do not hold. | Try both | Yes |
+| SA10 | The built-in roles are shared by every company. Only a super admin edits them, and a change reaches every company at once. A company changes a built-in role by cloning it into a custom role of its own; custom roles stay inside the company. (Changed 23 Dec 2026, Anirudh: U1, U2.) | Edit a built-in role as super admin; check two companies. As an owner, edit a built-in role (refused), then clone and edit the copy | Yes |
+| SA11 | A company role is never a Super Admin role, and never holds a platform permission. Nobody grants a permission they do not hold. The Super Admin role holds only platform permissions (U3). | Try each | Yes |
 | SA12 | The owner role cannot be deleted or lose `user:manage` or `role:manage`. | Try both | Yes |
 
 **Not in this phase:** invitation email, owner screens for users and roles (owners use the API until then), a per-company order prefix (C11), deleting a company, moving a user between companies.
