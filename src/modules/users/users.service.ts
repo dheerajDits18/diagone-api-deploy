@@ -12,7 +12,10 @@ import { Paged } from '../../common/interceptors/response.interceptor';
 import { newId } from '../../common/utils/ids';
 import type { Env } from '../../config/env';
 import { AuditService } from '../../core/audit.service';
+import { EmailService } from '../../core/email.service';
+import { invitationEmail } from '../../core/email-templates';
 import {
+  CompanyEntity,
   DiagoneLocationEntity,
   PasswordResetTokenEntity,
   PracticeEntity,
@@ -82,6 +85,7 @@ export class UsersService {
     @InjectDataSource() private readonly ds: DataSource,
     private readonly audit: AuditService,
     private readonly config: ConfigService<Env, true>,
+    private readonly email: EmailService,
   ) {}
 
   async list(actor: AuthUser, q: ListUsersQueryDto): Promise<Paged<AppUserDto>> {
@@ -107,7 +111,7 @@ export class UsersService {
   }
 
   /** Creates the account and sends an invitation (set-password link, 72 h). */
-  async create(actor: AuthUser, dto: CreateUserDto): Promise<AppUserDto> {
+  async create(actor: AuthUser, dto: CreateUserDto): Promise<{ user: AppUserDto; invitation: InvitationResult }> {
     const id = newId('us');
     await this.ds.transaction(async (m) => {
       if (await m.getRepository(UserEntity).createQueryBuilder('u').where('lower(u.email) = lower(:e)', { e: dto.email }).getExists()) {
@@ -143,8 +147,8 @@ export class UsersService {
       await this.setGroups(m, companyOf(actor), id, dto.groupIds ?? []);
       await this.audit.log(actor, { category: 'admin', action: 'User added', detail: `User ${id} added with role ${role.label}.`, entityId: id }, m);
     });
-    await this.sendInvitation(actor, id);
-    return this.get(actor, id);
+    const invitation = await this.sendInvitation(actor, id);
+    return { user: await this.get(actor, id), invitation };
   }
 
   async update(actor: AuthUser, id: string, dto: UserFieldsDto): Promise<AppUserDto> {
@@ -183,7 +187,7 @@ export class UsersService {
     return this.get(actor, id);
   }
 
-  /** Creates a set-password link. Not emailed: no gateway exists yet, so the reply says delivered=false. */
+  /** Creates a set-password link and emails it when email is set up. `delivered` says whether it was emailed. */
   async sendInvitation(actor: AuthUser, id: string): Promise<InvitationResult> {
     const u = await this.ds.getRepository(UserEntity).findOne({ where: { id, companyId: owner(actor) }, relations: { role: { permissions: true } } });
     if (!u) throw notFound('User');
@@ -191,9 +195,12 @@ export class UsersService {
     // Same rule as update: a set-password link takes over the account.
     if (u.role.isSuperAdmin && !actor.isSuperAdmin) throw forbidden('Only a Super Admin can invite a Super Admin.');
     const { link, expiresAt } = await issueInvitation(this.ds.getRepository(PasswordResetTokenEntity), id, this.config.get('APP_URL', { infer: true }));
-    if (this.config.get('NODE_ENV', { infer: true }) !== 'production') this.logger.log(`Invitation link for ${id}: ${link}`);
     await this.audit.log(actor, { category: 'admin', action: 'Invitation link created', detail: `Set-password link created for user ${id}.`, entityId: id });
-    return { delivered: false, expiresAt: expiresAt.toISOString() };
+    const company = u.companyId ? await this.ds.getRepository(CompanyEntity).findOne({ where: { id: u.companyId } }) : null;
+    const delivered = await this.email.send(invitationEmail({ to: u.email, firstName: u.firstName, company: company?.name ?? null, link, expiresAt }));
+    if (delivered) await this.audit.log(actor, { category: 'admin', action: 'Invitation emailed', detail: `Set-password link emailed to user ${id}.`, entityId: id });
+    else if (this.config.get('NODE_ENV', { infer: true }) !== 'production') this.logger.log(`Invitation link for ${id}: ${link}`);
+    return { delivered, expiresAt: expiresAt.toISOString() };
   }
 
   /* ---------------------------- groups ---------------------------- */

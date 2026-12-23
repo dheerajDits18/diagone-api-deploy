@@ -14,6 +14,14 @@ export class Paged<T> {
   ) {}
 }
 
+/** A result whose message depends on what happened, such as whether an email was sent. Overrides @ResponseMessage. */
+export class WithMessage<T> {
+  constructor(
+    readonly data: T,
+    readonly message: string,
+  ) {}
+}
+
 export interface ApiEnvelope<T> {
   success: true;
   data: T;
@@ -82,6 +90,7 @@ export class ResponseInterceptor implements NestInterceptor {
         if (body instanceof Paged) {
           return { success: true as const, data: redact(body.items) as unknown[], meta: { total: body.total, limit: body.limit, offset: body.offset }, ...(message ? { message } : {}) };
         }
+        if (body instanceof WithMessage) return { success: true as const, data: redact(body.data ?? null), message: body.message };
         return { success: true as const, data: redact(body ?? null), ...(message ? { message } : {}) };
       }),
     );
