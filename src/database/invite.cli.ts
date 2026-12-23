@@ -13,7 +13,7 @@ import { appendFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { issueInvitation } from '../modules/auth/invitation';
 import dataSource from './data-source';
-import { PasswordResetTokenEntity, UserEntity } from './entities';
+import { AuthTokenEntity, UserEntity } from './entities';
 
 /** Next to package.json (from src/database or dist/database), so the .gitignore entry always covers it. */
 const OUT = resolve(__dirname, '..', '..', 'invites.local.txt');
@@ -32,7 +32,7 @@ async function main(): Promise<void> {
   if (user.status !== 'active')
     throw new Error(`Account ${user.id} is not active.`);
   const { link, expiresAt } = await issueInvitation(
-    dataSource.getRepository(PasswordResetTokenEntity),
+    dataSource.getRepository(AuthTokenEntity),
     user.id,
     appUrl,
   );

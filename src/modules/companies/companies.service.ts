@@ -26,7 +26,7 @@ import { invitationEmail } from '../../core/email-templates';
 import {
   AuditEventEntity,
   CompanyEntity,
-  PasswordResetTokenEntity,
+  AuthTokenEntity,
   RoleEntity,
   UserEntity,
 } from '../../database/entities';
@@ -53,7 +53,7 @@ const COMPANY_ROWS = `
     SELECT c.id, c.name, c.status, c.created_at, c.version,
       (SELECT count(*)::int FROM app_user u WHERE u.company_id = c.id) AS user_count,
       o.id AS owner_id, o.first_name, o.last_name, o.email, o.password_changed_at, o.last_login_at,
-      (SELECT max(t.expires_at) FROM password_reset_token t WHERE t.user_id = o.id AND t.used_at IS NULL AND t.expires_at > now()) AS live_until
+      (SELECT max(t.expires_at) FROM auth_token t WHERE t.purpose = 'invite' AND t.user_id = o.id AND t.used_at IS NULL AND t.expires_at > now()) AS live_until
     FROM company c
     LEFT JOIN LATERAL (
       SELECT u.id, u.first_name, u.last_name, u.email, u.password_changed_at, u.last_login_at
@@ -152,8 +152,8 @@ export class CompaniesService {
     actor: AuthUser,
     dto: CreateCompanyDto,
   ): Promise<{ company: Company; invitation: InvitationResult }> {
-    const companyId = newId('co');
-    const ownerId = newId('us');
+    const companyId = newId();
+    const ownerId = newId();
     const passwordHash = await AuthService.hashPassword(
       randomBytes(32).toString('base64url'),
     );
@@ -167,20 +167,16 @@ export class CompaniesService {
         )
           throw nameTaken();
         await this.assertEmailFree(m, dto.owner.email);
-        await m
-          .getRepository(CompanyEntity)
-          .insert({
-            id: companyId,
-            name,
-            nameKey: nameKey(name),
-            status: 'active',
-            createdBy: actor.id,
-          });
-        const role = await m
-          .getRepository(RoleEntity)
-          .findOneOrFail({
-            where: { key: 'company_owner', companyId: IsNull() },
-          });
+        await m.getRepository(CompanyEntity).insert({
+          id: companyId,
+          name,
+          nameKey: nameKey(name),
+          status: 'active',
+          createdBy: actor.id,
+        });
+        const role = await m.getRepository(RoleEntity).findOneOrFail({
+          where: { key: 'company_owner', companyId: IsNull() },
+        });
         await m.getRepository(UserEntity).insert({
           id: ownerId,
           companyId,
@@ -189,10 +185,8 @@ export class CompaniesService {
           firstName: dto.owner.firstName.trim(),
           lastName: dto.owner.lastName.trim(),
           roleId: role.id,
-          staffRole: 'Admin',
           title: 'Company owner',
           status: 'active',
-          locationIds: [],
           mfaRequired: role.scope !== 'practice',
         });
         await this.audit.log(
@@ -206,7 +200,7 @@ export class CompaniesService {
           m,
         );
         const link = await issueInvitation(
-          m.getRepository(PasswordResetTokenEntity),
+          m.getRepository(AuthTokenEntity),
           ownerId,
           this.appUrl(),
         );
@@ -306,7 +300,7 @@ export class CompaniesService {
     const ownerId = company.owner.id;
     const issued = await this.ds.transaction(async (m) => {
       const link = await issueInvitation(
-        m.getRepository(PasswordResetTokenEntity),
+        m.getRepository(AuthTokenEntity),
         ownerId,
         this.appUrl(),
       );
@@ -378,13 +372,11 @@ export class CompaniesService {
     const recent = (await this.ds.query(
       `SELECT * FROM (${COMPANY_ROWS}) y ORDER BY created_at DESC, id LIMIT 5`,
     )) as CompanyRow[];
-    const events = await this.ds
-      .getRepository(AuditEventEntity)
-      .find({
-        where: { companyId: IsNull() },
-        order: { at: 'DESC' },
-        take: 10,
-      });
+    const events = await this.ds.getRepository(AuditEventEntity).find({
+      where: { companyId: IsNull() },
+      order: { at: 'DESC' },
+      take: 10,
+    });
     return {
       companies: {
         total: counts.total,

@@ -19,10 +19,8 @@ import {
 } from '../../common/decorators';
 import {
   CloneRoleDto,
-  CreatePermissionDto,
   CreateRoleDto,
   SetRolePermissionsDto,
-  UpdatePermissionDto,
   UpdateRoleDto,
 } from './rbac.dto';
 import { RbacService } from './rbac.service';
@@ -110,47 +108,12 @@ export class RbacController {
   }
 
   @Get('permissions')
-  @ApiOperation({ summary: 'Permission catalog (built-in and custom).' })
+  @ApiOperation({
+    summary:
+      'Permission catalog. Defined in code and synced on start; there are no custom keys.',
+  })
   listPermissions() {
     return this.rbac.listPermissions();
-  }
-
-  @Post('permissions')
-  @PlatformAdmin()
-  @RequirePermissions('role:manage')
-  @ApiOperation({
-    summary: 'Create a custom permission key, optionally granting it to roles.',
-  })
-  @ResponseMessage('Permission created.')
-  createPermission(
-    @CurrentUser() user: AuthUser,
-    @Body() dto: CreatePermissionDto,
-  ) {
-    return this.rbac.createPermission(user, dto);
-  }
-
-  @Patch('permissions/:key')
-  @PlatformAdmin()
-  @RequirePermissions('role:manage')
-  updatePermission(
-    @CurrentUser() user: AuthUser,
-    @Param('key') key: string,
-    @Body() dto: UpdatePermissionDto,
-  ) {
-    return this.rbac.updatePermission(user, key, dto);
-  }
-
-  @Delete('permissions/:key')
-  @PlatformAdmin()
-  @RequirePermissions('role:manage')
-  @HttpCode(200)
-  @ResponseMessage('Permission deleted.')
-  async deletePermission(
-    @CurrentUser() user: AuthUser,
-    @Param('key') key: string,
-  ) {
-    await this.rbac.deletePermission(user, key);
-    return null;
   }
 }
 

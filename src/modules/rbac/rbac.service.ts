@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, type OnApplicationBootstrap } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import {
   DataSource,
@@ -26,13 +26,8 @@ import {
   RolePermissionEntity,
   UserEntity,
 } from '../../database/entities';
-import type {
-  CloneRoleDto,
-  CreatePermissionDto,
-  CreateRoleDto,
-  UpdatePermissionDto,
-  UpdateRoleDto,
-} from './rbac.dto';
+import { syncCatalog } from './catalog';
+import type { CloneRoleDto, CreateRoleDto, UpdateRoleDto } from './rbac.dto';
 import { toPermissionDefinition, toRoleDefinition } from './role-mapper';
 
 /**
@@ -66,7 +61,7 @@ const SHARED =
  * creates, clones, edits and deletes its own custom roles. The Super Admin role is locked.
  */
 @Injectable()
-export class RbacService {
+export class RbacService implements OnApplicationBootstrap {
   constructor(
     @InjectDataSource() private readonly ds: DataSource,
     @InjectRepository(RoleEntity)
@@ -77,6 +72,11 @@ export class RbacService {
     private readonly users: Repository<UserEntity>,
     private readonly audit: AuditService,
   ) {}
+
+  /** Writes the permission catalog and any missing built-in role from code, on every start. */
+  async onApplicationBootstrap(): Promise<void> {
+    await this.ds.transaction((m) => syncCatalog(m));
+  }
 
   async listPermissions(): Promise<PermissionDefinition[]> {
     const rows = await this.perms.find({
@@ -138,7 +138,7 @@ export class RbacService {
     await this.ds.transaction(async (m) => {
       await this.assertKeyFree(m, set, dto.key);
       await this.assertGrantable(m, actor, kind, dto.permissions);
-      const id = newId('role');
+      const id = newId();
       await m.getRepository(RoleEntity).insert({
         id,
         companyId: set,
@@ -267,109 +267,6 @@ export class RbacService {
     });
   }
 
-  /** Permission keys are one platform catalog: Super Admins only (D3). grantToRoles names built-in roles. */
-  async createPermission(
-    actor: AuthUser,
-    dto: CreatePermissionDto,
-  ): Promise<PermissionDefinition> {
-    assertPlatformAdmin(actor);
-    if (await this.perms.exists({ where: { key: dto.key } }))
-      throw conflict(
-        'CONFLICT_UNIQUE',
-        `Permission "${dto.key}" already exists.`,
-      );
-    await this.ds.transaction(async (m) => {
-      await m
-        .getRepository(PermissionEntity)
-        .insert({
-          key: dto.key,
-          module: dto.module,
-          label: dto.label,
-          description: dto.description ?? '',
-          builtIn: false,
-          appliesTo: 'company',
-        });
-      if (dto.grantToRoles?.length) {
-        const roles = await m
-          .getRepository(RoleEntity)
-          .find({ where: { key: In(dto.grantToRoles), companyId: IsNull() } });
-        if (roles.length !== dto.grantToRoles.length)
-          throw badRequest(
-            'VALIDATION_FAILED',
-            'One or more roles in grantToRoles do not exist.',
-          );
-        const grantable = roles.filter((r) => r.kind !== 'platform');
-        if (grantable.length)
-          await m
-            .getRepository(RolePermissionEntity)
-            .insert(
-              grantable.map((r) => ({ roleId: r.id, permissionKey: dto.key })),
-            );
-      }
-      await this.audit.log(
-        actor,
-        {
-          category: 'admin',
-          action: 'Permission created',
-          detail: `${dto.key} (${dto.label}).`,
-          entityId: dto.key,
-        },
-        m,
-      );
-    });
-    return toPermissionDefinition(
-      await this.perms.findOneByOrFail({ key: dto.key }),
-    );
-  }
-
-  async updatePermission(
-    actor: AuthUser,
-    key: string,
-    dto: UpdatePermissionDto,
-  ): Promise<PermissionDefinition> {
-    assertPlatformAdmin(actor);
-    const p = await this.perms.findOne({ where: { key } });
-    if (!p) throw notFound('Permission');
-    await this.perms.update(key, {
-      ...(dto.module ? { module: dto.module } : {}),
-      ...(dto.label ? { label: dto.label } : {}),
-      ...(dto.description !== undefined
-        ? { description: dto.description }
-        : {}),
-    });
-    await this.audit.log(actor, {
-      category: 'admin',
-      action: 'Permission updated',
-      detail: key,
-      entityId: key,
-    });
-    return toPermissionDefinition(await this.perms.findOneByOrFail({ key }));
-  }
-
-  async deletePermission(actor: AuthUser, key: string): Promise<void> {
-    assertPlatformAdmin(actor);
-    const p = await this.perms.findOne({ where: { key } });
-    if (!p) throw notFound('Permission');
-    if (p.builtIn)
-      throw conflict(
-        'PERMISSION_PROTECTED',
-        'Built-in permissions are enforced by the API and cannot be deleted.',
-      );
-    await this.ds.transaction(async (m) => {
-      await m.getRepository(PermissionEntity).delete(key);
-      await this.audit.log(
-        actor,
-        {
-          category: 'admin',
-          action: 'Permission deleted',
-          detail: key,
-          entityId: key,
-        },
-        m,
-      );
-    });
-  }
-
   private async findRole(set: RoleSet, key: string): Promise<RoleEntity> {
     const role = await this.roles.findOne({
       where: visible(set).map((w) => ({ ...w, key })),
@@ -392,16 +289,14 @@ export class RbacService {
     set: RoleSet,
     key: string,
   ): Promise<void> {
-    const taken = await m
-      .getRepository(RoleEntity)
-      .exists({
-        where: [
-          { key, companyId: IsNull() },
-          ...(set
-            ? [{ key, companyId: set }]
-            : [{ key, companyId: Not(IsNull()) }]),
-        ],
-      });
+    const taken = await m.getRepository(RoleEntity).exists({
+      where: [
+        { key, companyId: IsNull() },
+        ...(set
+          ? [{ key, companyId: set }]
+          : [{ key, companyId: Not(IsNull()) }]),
+      ],
+    });
     if (taken)
       throw conflict(
         'CONFLICT_UNIQUE',

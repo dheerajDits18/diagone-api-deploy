@@ -136,61 +136,6 @@ export class SetRolePermissionsDto {
   permissions!: string[];
 }
 
-export class CreatePermissionDto {
-  @ApiProperty({
-    example: 'reports:export',
-    description: '`module:action`, lower-case.',
-  })
-  @Matches(PERMISSION_RULE, {
-    message:
-      'key must look like module:action (lower-case letters, digits, underscores).',
-  })
-  key!: string;
-  @ApiProperty({ example: 'Reports' })
-  @IsString()
-  @MinLength(2)
-  @MaxLength(60)
-  module!: string;
-  @ApiProperty({ example: 'Export reports' })
-  @IsString()
-  @MinLength(2)
-  @MaxLength(120)
-  label!: string;
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  @MaxLength(500)
-  description?: string;
-  @ApiPropertyOptional({
-    type: [String],
-    description: 'Roles to grant the new permission to.',
-  })
-  @IsOptional()
-  @IsArray()
-  @IsString({ each: true })
-  grantToRoles?: string[];
-}
-
-export class UpdatePermissionDto {
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  @MinLength(2)
-  @MaxLength(60)
-  module?: string;
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  @MinLength(2)
-  @MaxLength(120)
-  label?: string;
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  @MaxLength(500)
-  description?: string;
-}
-
 export class AssignRoleDto {
   @ApiProperty({ example: 'operations' }) @IsString() roleKey!: string;
 }

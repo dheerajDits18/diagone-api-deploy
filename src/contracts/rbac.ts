@@ -85,7 +85,7 @@ export function kindMayHold(
 }
 
 export type KnownPermission = (typeof BUILT_IN_PERMISSIONS)[number];
-/** A permission key. Built-in keys are KnownPermission; custom keys are created by a Super Admin. */
+/** A permission key. Every key is a KnownPermission; the catalog is defined in code (no custom keys). */
 export type Permission = KnownPermission | (string & {});
 
 /**
@@ -102,8 +102,6 @@ export interface PermissionDefinition {
   module: string;
   label: string;
   description: string;
-  /** Built-in permissions are enforced by the API and cannot be deleted. */
-  builtIn: boolean;
   /** Which roles may hold it. */
   appliesTo: PermissionAppliesTo;
 }

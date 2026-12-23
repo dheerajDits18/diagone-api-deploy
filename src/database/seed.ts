@@ -13,17 +13,15 @@
 import 'reflect-metadata';
 import * as bcrypt from 'bcryptjs';
 import { randomBytes } from 'node:crypto';
-import type { EntityManager } from 'typeorm';
-import type { Order, Signature } from '../contracts/domain';
 import {
-  BUILT_IN_PERMISSIONS,
-  PERMISSION_APPLIES_TO,
-  kindMayHold,
-  type BuiltInRoleKey,
-  type RoleKind,
-  type RoleScope,
-} from '../contracts/rbac';
-import { newId } from '../common/utils/ids';
+  IsNull,
+  type EntityManager,
+  type ObjectLiteral,
+  type Repository,
+} from 'typeorm';
+import type { Order, Signature } from '../contracts/domain';
+import { newId, seedId } from '../common/utils/ids';
+import { syncCatalog } from '../modules/rbac/catalog';
 import { parseDateTime } from '../common/utils/dates';
 import dataSource from './data-source';
 import * as E from './entities';
@@ -43,7 +41,7 @@ import {
   medicalHistorySet,
   testCatalog,
 } from './seed-data/tests';
-import { seedGroups, seedRoleMatrix, seedUsers } from './seed-data/users';
+import { seedUsers } from './seed-data/users';
 import { seedSecondCompany, SECOND_COMPANY } from './seed-data/second-company';
 
 /** Every existing record belongs to the default company. */
@@ -78,307 +76,17 @@ export function seedPassword(
 }
 const dt = (v: string) => parseDateTime(v);
 
-const PERMISSION_INFO: Record<
-  string,
-  [module: string, label: string, description: string]
-> = {
-  'order:create': [
-    'Orders',
-    'Create orders',
-    'Place portal orders and add patients.',
-  ],
-  'order:view_own_practice': [
-    'Orders',
-    'View practice orders',
-    "See every order of the user's own practice.",
-  ],
-  'order:view_all': [
-    'Orders',
-    'View all orders',
-    'See orders across all practices.',
-  ],
-  'order:view_assigned': [
-    'Orders',
-    'View assigned sessions',
-    'See orders booked with the user as technician.',
-  ],
-  'order:cancel': [
-    'Orders',
-    'Cancel orders',
-    'Cancel or reject an order with a reason.',
-  ],
-  'booking:confirm': [
-    'Booking',
-    'Confirm bookings',
-    'Confirm held windows, assign technicians and move windows.',
-  ],
-  'booking:direct_book': [
-    'Booking',
-    'Book directly',
-    'Book fax/email/EMR orders without a hold and manage open slots.',
-  ],
-  'insurance:view': [
-    'Insurance',
-    'View insurance',
-    'See per-test insurance results.',
-  ],
-  'insurance:verify': [
-    'Insurance',
-    'Verify insurance',
-    'Record insurance results and self-pay decisions.',
-  ],
-  'intake:manage': [
-    'Intake',
-    'Manage intake',
-    'Work the fax/email inbox and place orders from referrals.',
-  ],
-  'schedule:view': [
-    'Schedule',
-    'View schedule',
-    'See technician calendars and open slots.',
-  ],
-  'testing:perform': [
-    'Testing',
-    'Perform testing',
-    'Run sessions, record answers and signatures, upload results.',
-  ],
-  'results:view': ['Results', 'View results', 'See submitted test results.'],
-  'report:diagnose': [
-    'Reports',
-    'Diagnose',
-    "Write, attest and finalize the doctor's diagnosis.",
-  ],
-  'report:view_final': [
-    'Reports',
-    'View final reports',
-    'Open finalized reports.',
-  ],
-  'report:resend': [
-    'Reports',
-    'Resend reports',
-    'Resend a final report by email or fax.',
-  ],
-  'billing:manage': [
-    'Billing',
-    'Manage billing',
-    'Generate, issue and settle invoices.',
-  ],
-  'audit:view': [
-    'Audit',
-    'View audit log',
-    'Read the full activity and PHI-access log.',
-  ],
-  'phi:reveal': [
-    'PHI',
-    'Reveal identifiers',
-    'See full date of birth, MRN and member id.',
-  ],
-  'phi:view_contact': [
-    'PHI',
-    'View contact details',
-    "See patients' phone, email and address.",
-  ],
-  'practice:manage': [
-    'Practices',
-    'Manage own practice',
-    'Edit the practice profile, locations, contacts and providers.',
-  ],
-  'practice:admin': [
-    'Practices',
-    'Administer practices',
-    'Create practices, set pricing, bundles, tests and settings.',
-  ],
-  'user:manage': [
-    'Users',
-    'Manage users',
-    'Create and edit users, groups and the job-role matrix.',
-  ],
-  'role:manage': [
-    'Roles',
-    'Manage roles & permissions',
-    'Create roles, choose their permissions and add custom permissions.',
-  ],
-  'company:manage': [
-    'Platform',
-    'Manage companies',
-    'Create, rename, suspend and reactivate companies, and invite their owners.',
-  ],
-  'catalog:manage': [
-    'Platform',
-    'Manage the shared catalog',
-    'Edit the tests, question sets and settings every company uses.',
-  ],
-  'user:impersonate': [
-    'Platform',
-    'Act as another user',
-    'Sign in as another platform account for 30 minutes. Every action is audited.',
-  ],
-};
-
-interface RoleSeed {
-  key: BuiltInRoleKey;
-  label: string;
-  shortLabel: string;
-  description: string;
-  scope: RoleScope;
-  kind: RoleKind;
-  permissions: string[];
-}
-
-export const ROLE_SEEDS: RoleSeed[] = [
-  {
-    key: 'superadmin',
-    label: 'Super Admin',
-    shortLabel: 'Super Admin',
-    description:
-      'Runs the platform: companies, the shared catalog and the built-in roles. Sees no company records.',
-    scope: 'all',
-    kind: 'platform',
-    permissions: BUILT_IN_PERMISSIONS.filter((k) =>
-      kindMayHold('platform', PERMISSION_APPLIES_TO[k] ?? 'company'),
-    ),
-  },
-  {
-    key: 'clinic',
-    label: 'Clinic Admin / Front Desk',
-    shortLabel: 'Clinic staff',
-    description:
-      'Creates orders, uploads documents, tracks bookings and receives final reports.',
-    scope: 'practice',
-    kind: 'practice',
-    permissions: [
-      'order:create',
-      'order:view_own_practice',
-      'order:cancel',
-      'insurance:view',
-      'report:view_final',
-      'phi:reveal',
-      'phi:view_contact',
-      'practice:manage',
-      'schedule:view',
-    ],
-  },
-  {
-    key: 'doctor',
-    label: 'Referring Doctor',
-    shortLabel: 'Doctor',
-    description:
-      'Orders tests, reviews Diagone results and signs the diagnosis.',
-    scope: 'practice',
-    kind: 'practice',
-    permissions: [
-      'order:create',
-      'order:view_own_practice',
-      'results:view',
-      'report:diagnose',
-      'report:view_final',
-      'phi:reveal',
-    ],
-  },
-  {
-    key: 'technician',
-    label: 'Diagone Technician',
-    shortLabel: 'Technician',
-    description:
-      'Runs assigned sessions, records answers and signatures, uploads results.',
-    scope: 'assigned',
-    kind: 'operator',
-    permissions: [
-      'order:view_assigned',
-      'schedule:view',
-      'testing:perform',
-      'phi:reveal',
-    ],
-  },
-  {
-    key: 'operations',
-    label: 'Diagone Operations',
-    shortLabel: 'Operations',
-    description:
-      'Runs intake, insurance checks, booking, technician assignment, delivery and invoicing.',
-    scope: 'all',
-    kind: 'operator',
-    permissions: [
-      'order:view_all',
-      'order:cancel',
-      'booking:confirm',
-      'booking:direct_book',
-      'insurance:view',
-      'insurance:verify',
-      'intake:manage',
-      'schedule:view',
-      'results:view',
-      'report:view_final',
-      'report:resend',
-      'billing:manage',
-      'audit:view',
-      'phi:reveal',
-      'phi:view_contact',
-      'practice:admin',
-      'order:create',
-      'user:manage',
-    ],
-  },
-];
-// The owner holds everything operations holds, plus user, role and practice administration.
-ROLE_SEEDS.push({
-  key: 'company_owner',
-  label: 'Company Owner',
-  shortLabel: 'Owner',
-  description: 'Runs the company: its users, roles, practices and every order.',
-  scope: 'all',
-  kind: 'operator',
-  permissions: [
-    ...new Set([
-      ...ROLE_SEEDS.find((r) => r.key === 'operations')!.permissions,
-      'user:manage',
-      'role:manage',
-      'practice:admin',
-    ]),
-  ],
-});
-
 /**
- * The permission catalog, then the built-in roles (no company, shared by every company), then the
- * two demo companies. Returns the built-in role ids by key.
+ * The permission catalog and the built-in roles (shared by every company, written by
+ * `syncCatalog` as on every start), then the two demo companies. Returns the built-in role ids by key.
  */
 async function seedRbac(m: EntityManager): Promise<Map<string, string>> {
-  await m
-    .getRepository(E.PermissionEntity)
-    .insert(
-      BUILT_IN_PERMISSIONS.map((key) => ({
-        key,
-        module: PERMISSION_INFO[key][0],
-        label: PERMISSION_INFO[key][1],
-        description: PERMISSION_INFO[key][2],
-        builtIn: true,
-        appliesTo: PERMISSION_APPLIES_TO[key] ?? 'company',
-      })),
-    );
-  const roles = new Map<string, string>();
-  for (const [i, r] of ROLE_SEEDS.entries()) {
-    const id = r.kind === 'platform' ? 'role_superadmin' : `rt_${r.key}`;
-    await m.getRepository(E.RoleEntity).insert({
-      id,
-      companyId: null,
-      key: r.key,
-      label: r.label,
-      shortLabel: r.shortLabel,
-      description: r.description,
-      home: 'dashboard',
-      scope: r.scope,
-      kind: r.kind,
-      builtIn: true,
-      createdAt: new Date(Date.UTC(2026, 0, 1, 0, i)),
-    });
-    if (r.permissions.length)
-      await m
-        .getRepository(E.RolePermissionEntity)
-        .insert(
-          r.permissions.map((permissionKey) => ({ roleId: id, permissionKey })),
-        );
-    roles.set(r.key, id);
-  }
+  await syncCatalog(m, (key) =>
+    seedId(key === 'superadmin' ? 'role_superadmin' : `rt_${key}`),
+  );
+  const builtIns = await m
+    .getRepository(E.RoleEntity)
+    .find({ where: { companyId: IsNull() } });
   await m.getRepository(E.CompanyEntity).insert([
     {
       id: CO,
@@ -395,39 +103,33 @@ async function seedRbac(m: EntityManager): Promise<Map<string, string>> {
       createdBy: null,
     },
   ]);
-  return roles;
+  return new Map(builtIns.map((r) => [r.key, r.id]));
 }
 
 async function seedCatalog(m: EntityManager) {
-  await m
-    .getRepository(E.TestTypeEntity)
-    .insert(
-      testCatalog.map((t, i) => ({
-        ...t,
-        isActive: true,
-        createdAt: new Date(Date.UTC(2026, 0, 1, 0, i)),
-      })),
-    );
-  await m
-    .getRepository(E.QuestionSetEntity)
-    .insert({
-      id: medicalHistorySet.id,
-      name: medicalHistorySet.name,
-      version: medicalHistorySet.version,
-      scope: medicalHistorySet.scope,
-      testId: null,
-      questions: medicalHistorySet.questions,
-      publishedAt: new Date('2026-09-01T00:00:00Z'),
-    });
-  await m
-    .getRepository(E.IcdCodeEntity)
-    .insert(
-      icd10Library.map((c) => ({
-        code: c.code,
-        description: c.description,
-        custom: false,
-      })),
-    );
+  await m.getRepository(E.TestTypeEntity).insert(
+    testCatalog.map((t, i) => ({
+      ...t,
+      isActive: true,
+      createdAt: new Date(Date.UTC(2026, 0, 1, 0, i)),
+    })),
+  );
+  await m.getRepository(E.QuestionSetEntity).insert({
+    id: medicalHistorySet.id,
+    name: medicalHistorySet.name,
+    version: medicalHistorySet.version,
+    scope: medicalHistorySet.scope,
+    testId: null,
+    questions: medicalHistorySet.questions,
+    publishedAt: new Date('2026-09-01T00:00:00Z'),
+  });
+  await m.getRepository(E.IcdCodeEntity).insert(
+    icd10Library.map((c) => ({
+      code: c.code,
+      description: c.description,
+      custom: false,
+    })),
+  );
   await m.getRepository(E.AppSettingEntity).insert([
     { key: 'declineReasons', value: declineReasons },
     { key: 'cstOptions', value: cstOptions },
@@ -451,37 +153,33 @@ async function seedCatalog(m: EntityManager) {
     dl_dallas: 'North Texas',
     dl_okc: 'Oklahoma',
   };
-  await m
-    .getRepository(E.DiagoneLocationEntity)
-    .insert(
-      diagoneLocations.map((l) => ({
-        id: l.id,
-        companyId: CO,
-        name: l.name,
-        addressLine1: l.address.line1,
-        city: l.address.city,
-        state: l.address.state,
-        postalCode: l.address.zip,
-        lat: l.geo.lat,
-        lng: l.geo.lng,
-        phone: l.phone,
-        region: regions[l.id] ?? '',
-      })),
-    );
-  await m
-    .getRepository(E.TechnicianEntity)
-    .insert(
-      technicians.map((t) => ({
-        id: t.id,
-        companyId: CO,
-        name: t.name,
-        locationId: t.locationId,
-        skills: t.skills,
-      })),
-    );
+  await m.getRepository(E.DiagoneLocationEntity).insert(
+    diagoneLocations.map((l) => ({
+      id: l.id,
+      companyId: CO,
+      name: l.name,
+      addressLine1: l.address.line1,
+      city: l.address.city,
+      state: l.address.state,
+      postalCode: l.address.zip,
+      lat: l.geo.lat,
+      lng: l.geo.lng,
+      phone: l.phone,
+      region: regions[l.id] ?? '',
+    })),
+  );
+  await m.getRepository(E.TechnicianEntity).insert(
+    technicians.map((t) => ({
+      id: t.id,
+      companyId: CO,
+      name: t.name,
+      locationId: t.locationId,
+      skills: t.skills,
+    })),
+  );
   await m
     .getRepository(E.TechnicianLeaveEntity)
-    .insert(technicianLeave.map((l) => ({ id: newId('lv'), ...l })));
+    .insert(technicianLeave.map((l) => ({ id: newId(), ...l })));
 }
 
 async function seedPractices(m: EntityManager) {
@@ -506,39 +204,33 @@ async function seedPractices(m: EntityManager) {
       workingHours: p.workingHours,
     });
     for (const [i, l] of p.locations.entries()) {
-      await m
-        .getRepository(E.PracticeLocationEntity)
-        .insert({
-          id: l.id,
-          practiceId: p.id,
-          name: l.name,
-          addressLine1: l.address.line1,
-          city: l.address.city,
-          state: l.address.state,
-          postalCode: l.address.zip,
-          lat: l.geo.lat,
-          lng: l.geo.lng,
-          createdAt: new Date(Date.UTC(2026, 0, 1, 0, i)),
-        });
+      await m.getRepository(E.PracticeLocationEntity).insert({
+        id: l.id,
+        practiceId: p.id,
+        name: l.name,
+        addressLine1: l.address.line1,
+        city: l.address.city,
+        state: l.address.state,
+        postalCode: l.address.zip,
+        lat: l.geo.lat,
+        lng: l.geo.lng,
+        createdAt: new Date(Date.UTC(2026, 0, 1, 0, i)),
+      });
     }
     for (const [i, c] of p.contacts.entries())
-      await m
-        .getRepository(E.PracticeContactEntity)
-        .insert({
-          ...c,
-          practiceId: p.id,
-          createdAt: new Date(Date.UTC(2026, 0, 1, 0, i)),
-        });
+      await m.getRepository(E.PracticeContactEntity).insert({
+        ...c,
+        practiceId: p.id,
+        createdAt: new Date(Date.UTC(2026, 0, 1, 0, i)),
+      });
     if (p.customPanel.length)
-      await m
-        .getRepository(E.PanelEntryEntity)
-        .insert(
-          p.customPanel.map((e) => ({
-            id: newId('pe'),
-            practiceId: p.id,
-            ...e,
-          })),
-        );
+      await m.getRepository(E.PanelEntryEntity).insert(
+        p.customPanel.map((e) => ({
+          id: newId(),
+          practiceId: p.id,
+          ...e,
+        })),
+      );
     if (p.bundles.length)
       await m
         .getRepository(E.BundleRuleEntity)
@@ -546,44 +238,38 @@ async function seedPractices(m: EntityManager) {
           p.bundles.map((b) => ({ ...b, practiceId: p.id, isActive: true })),
         );
     for (const d of p.documents) {
-      await m
-        .getRepository(E.DocumentEntity)
-        .insert({
-          id: d.id,
-          orderId: null,
-          practiceId: p.id,
-          kind: d.kind,
-          fileName: d.fileName,
-          sizeKb: d.sizeKb,
-          storageKey: null,
-          sha256: null,
-          uploadedAt: dt(d.uploadedAt),
-          uploadedBy: d.uploadedBy,
-          locked: !!d.locked,
-          version: d.version ?? null,
-        });
+      await m.getRepository(E.DocumentEntity).insert({
+        id: d.id,
+        orderId: null,
+        practiceId: p.id,
+        kind: d.kind,
+        fileName: d.fileName,
+        sizeKb: d.sizeKb,
+        storageKey: null,
+        sha256: null,
+        uploadedAt: dt(d.uploadedAt),
+        uploadedBy: d.uploadedBy,
+        locked: !!d.locked,
+        version: d.version ?? null,
+      });
     }
   }
-  await m
-    .getRepository(E.ReferringProviderEntity)
-    .insert(
-      referringProviders.map((r) => ({
-        ...r,
-        companyId: CO,
-        email: r.email ?? null,
-        phone: r.phone ?? null,
-        providerType: r.providerType ?? null,
-      })),
-    );
-  await m
-    .getRepository(E.PatientEntity)
-    .insert(
-      patients.map((p) => ({
-        ...p,
-        companyId: CO,
-        insurance: p.insurance ?? null,
-      })),
-    );
+  await m.getRepository(E.ReferringProviderEntity).insert(
+    referringProviders.map((r) => ({
+      ...r,
+      companyId: CO,
+      email: r.email ?? null,
+      phone: r.phone ?? null,
+      providerType: r.providerType ?? null,
+    })),
+  );
+  await m.getRepository(E.PatientEntity).insert(
+    patients.map((p) => ({
+      ...p,
+      companyId: CO,
+      insurance: p.insurance ?? null,
+    })),
+  );
 }
 
 async function seedOrdersData(m: EntityManager) {
@@ -596,7 +282,7 @@ async function seedOrdersData(m: EntityManager) {
     locked: boolean,
     orderTestId: string | null = null,
   ) => {
-    const id = usedSig.has(s.id) ? newId('sig') : s.id;
+    const id = usedSig.has(s.id) ? newId() : s.id;
     usedSig.add(id);
     return {
       id,
@@ -615,9 +301,10 @@ async function seedOrdersData(m: EntityManager) {
     };
   };
 
-  for (const o of seedOrders as Order[]) {
+  for (const o of seedOrders as Omit<Order, 'orderNumber'>[]) {
     await m.getRepository(E.OrderEntity).insert({
       id: o.id,
+      orderNumber: o.id,
       companyId: CO,
       source: o.source,
       status: o.status,
@@ -635,7 +322,8 @@ async function seedOrdersData(m: EntityManager) {
       technicianNote: o.technicianNote,
       insurancePaymentType: o.insurancePaymentType,
       patientCallConfirmed: o.patientCallConfirmed,
-      intakeItemId: o.intakeItemId ?? null,
+      // Linked once the intake items and invoices exist (seedOps).
+      intakeItemId: null,
       insuranceProvider: o.insuranceProvider ?? null,
       testCode: o.testCode ?? null,
       medicalHistoryDraft: o.medicalHistoryDraft ?? null,
@@ -645,7 +333,7 @@ async function seedOrdersData(m: EntityManager) {
       resultsSubmittedBy: o.results?.submittedBy || null,
       resultsMedicalHistory: o.results?.medicalHistory ?? null,
       reportDueDate: o.results?.dueDate || null,
-      invoiceId: o.invoiceId ?? null,
+      invoiceId: null,
       cancelReason: o.cancelReason ?? null,
       missingInfo: o.missingInfo ?? null,
     });
@@ -671,19 +359,17 @@ async function seedOrdersData(m: EntityManager) {
             : dt(o.results?.submittedAt ?? o.createdAt),
       });
       for (const f of t.resultFiles)
-        await m
-          .getRepository(E.ResultFileEntity)
-          .insert({
-            id: f.id,
-            orderTestId: t.id,
-            fileName: f.fileName,
-            sizeKb: f.sizeKb,
-            contentType: 'application/pdf',
-            storageKey: null,
-            sha256: null,
-            uploadedAt: dt(f.uploadedAt),
-            uploadedBy: f.uploadedBy,
-          });
+        await m.getRepository(E.ResultFileEntity).insert({
+          id: f.id,
+          orderTestId: t.id,
+          fileName: f.fileName,
+          sizeKb: f.sizeKb,
+          contentType: 'application/pdf',
+          storageKey: null,
+          sha256: null,
+          uploadedAt: dt(f.uploadedAt),
+          uploadedBy: f.uploadedBy,
+        });
       if (t.declination)
         await m
           .getRepository(E.SignatureEntity)
@@ -699,31 +385,27 @@ async function seedOrdersData(m: EntityManager) {
     }
     if (o.appointment) {
       const a = o.appointment;
-      await m
-        .getRepository(E.AppointmentEntity)
-        .insert({
-          id: a.id,
-          orderId: o.id,
-          date: a.date,
-          windowId: a.windowId,
-          technicianId: a.technicianId ?? null,
-          status: a.status,
-          startedAt: a.startedAt ? dt(a.startedAt) : null,
-        });
+      await m.getRepository(E.AppointmentEntity).insert({
+        id: a.id,
+        orderId: o.id,
+        date: a.date,
+        windowId: a.windowId,
+        technicianId: a.technicianId ?? null,
+        status: a.status,
+        startedAt: a.startedAt ? dt(a.startedAt) : null,
+      });
     }
     if (o.hold) {
       const h = o.hold;
-      await m
-        .getRepository(E.BookingHoldEntity)
-        .insert({
-          id: newId('hd'),
-          orderId: o.id,
-          status: h.status,
-          placedAt: dt(h.placedAt),
-          verifyBy: dt(h.verifyBy),
-          decisionDeadline: dt(h.decisionDeadline),
-          releaseAt: dt(h.releaseAt),
-        });
+      await m.getRepository(E.BookingHoldEntity).insert({
+        id: newId(),
+        orderId: o.id,
+        status: h.status,
+        placedAt: dt(h.placedAt),
+        verifyBy: dt(h.verifyBy),
+        decisionDeadline: dt(h.decisionDeadline),
+        releaseAt: dt(h.releaseAt),
+      });
     }
     for (const h of o.appointmentHistory ?? [])
       await m
@@ -734,24 +416,22 @@ async function seedOrdersData(m: EntityManager) {
         .getRepository(E.OrderNoteEntity)
         .insert({ ...n, orderId: o.id, authorId: null, at: dt(n.at) });
     for (const d of o.documents) {
-      const id = usedDoc.has(d.id) ? newId('doc') : d.id;
+      const id = usedDoc.has(d.id) ? newId() : d.id;
       usedDoc.add(id);
-      await m
-        .getRepository(E.DocumentEntity)
-        .insert({
-          id,
-          orderId: o.id,
-          practiceId: null,
-          kind: d.kind,
-          fileName: d.fileName,
-          sizeKb: d.sizeKb,
-          storageKey: null,
-          sha256: null,
-          uploadedAt: dt(d.uploadedAt),
-          uploadedBy: d.uploadedBy,
-          locked: !!d.locked,
-          version: d.version ?? null,
-        });
+      await m.getRepository(E.DocumentEntity).insert({
+        id,
+        orderId: o.id,
+        practiceId: null,
+        kind: d.kind,
+        fileName: d.fileName,
+        sizeKb: d.sizeKb,
+        storageKey: null,
+        sha256: null,
+        uploadedAt: dt(d.uploadedAt),
+        uploadedBy: d.uploadedBy,
+        locked: !!d.locked,
+        version: d.version ?? null,
+      });
     }
     for (const s of o.historySignatures ?? [])
       await m
@@ -782,156 +462,148 @@ async function seedOrdersData(m: EntityManager) {
         await m.getRepository(E.SignatureEntity).insert(row);
         signatureId = row.id;
       }
-      const reportId = newId('rp');
-      await m
-        .getRepository(E.ReportEntity)
-        .insert({
-          id: reportId,
-          orderId: o.id,
-          reportVersion: version,
-          form: form as E.DiagnosisForm,
-          attested,
-          savedAt: savedAt ? dt(savedAt) : null,
-          finalizedAt: finalizedAt ? dt(finalizedAt) : null,
-          finalizedBy: finalizedBy ?? null,
-          signatureId,
-        });
+      const reportId = newId();
+      await m.getRepository(E.ReportEntity).insert({
+        id: reportId,
+        orderId: o.id,
+        reportVersion: version,
+        form: form as E.DiagnosisForm,
+        attested,
+        savedAt: savedAt ? dt(savedAt) : null,
+        finalizedAt: finalizedAt ? dt(finalizedAt) : null,
+        finalizedBy: finalizedBy ?? null,
+        signatureId,
+      });
       for (const d of deliveries)
-        await m
-          .getRepository(E.ReportDeliveryEntity)
-          .insert({
-            id: d.id,
-            reportId,
-            channel: d.channel,
-            destination: d.destination,
-            status: d.status,
-            attemptNo: 1,
-            attemptedAt: dt(d.attemptedAt),
-            error: d.error ?? null,
-          });
+        await m.getRepository(E.ReportDeliveryEntity).insert({
+          id: d.id,
+          reportId,
+          channel: d.channel,
+          destination: d.destination,
+          status: d.status,
+          attemptNo: 1,
+          attemptedAt: dt(d.attemptedAt),
+          error: d.error ?? null,
+        });
     }
   }
   const max = Math.max(
     24200,
     ...seedOrders.map((o) => Number(o.id.split('-')[1]) || 0),
   );
-  await m.getRepository(E.CounterEntity).insert({ key: 'order', value: max });
+  await m
+    .getRepository(E.CounterEntity)
+    .insert({ key: `order:${seedId(CO)}`, value: max });
   for (const p of practices) {
     const mrns = patients
       .filter((x) => x.practiceId === p.id)
       .map((x) => Number(x.mrn.split('-')[1]) || 0);
-    await m
-      .getRepository(E.CounterEntity)
-      .insert({ key: `mrn:${p.id}`, value: Math.max(100600, ...mrns) });
+    await m.getRepository(E.CounterEntity).insert({
+      key: `mrn:${seedId(p.id)}`,
+      value: Math.max(100600, ...mrns),
+    });
   }
 }
 
 async function seedOps(m: EntityManager) {
-  await m
-    .getRepository(E.IntakeItemEntity)
-    .insert(
-      seedIntake.map((i) => ({
-        id: i.id,
-        channel: i.channel,
-        fromAddress: i.from,
-        matchedPracticeId: i.matchedPracticeId ?? null,
-        receivedAt: dt(i.receivedAt),
-        pages: i.pages,
-        subject: i.subject,
-        tag: i.tag,
-        status: i.status,
-        extracted: i.extracted,
-        orderId: i.orderId ?? null,
-        deletedReason: null,
-        originalKey: null,
-      })),
-    );
+  await m.getRepository(E.IntakeItemEntity).insert(
+    seedIntake.map((i) => ({
+      id: i.id,
+      companyId: CO,
+      channel: i.channel,
+      fromAddress: i.from,
+      matchedPracticeId: i.matchedPracticeId ?? null,
+      receivedAt: dt(i.receivedAt),
+      pages: i.pages,
+      subject: i.subject,
+      tag: i.tag,
+      status: i.status,
+      extracted: i.extracted,
+      orderId: i.orderId ?? null,
+      deletedReason: null,
+      originalKey: null,
+    })),
+  );
   for (const i of seedIntake) {
     if (i.channel === 'fax' && i.matchedPracticeId)
-      await m
-        .getRepository(E.CallerIdEntity)
-        .upsert(
-          {
-            faxNumber: i.from,
-            practiceId: i.matchedPracticeId,
-            assignedBy: null,
-          },
-          ['faxNumber'],
-        );
-  }
-  for (const inv of seedInvoices) {
-    await m
-      .getRepository(E.InvoiceEntity)
-      .insert({
-        id: inv.id,
-        practiceId: inv.practiceId,
-        periodStart: inv.periodStart,
-        periodEnd: inv.periodEnd,
-        issuedAt: inv.issuedAt ? dt(inv.issuedAt) : null,
-        status: inv.status,
-        settledNote: inv.settledNote ?? null,
-      });
-    await m
-      .getRepository(E.InvoiceLineEntity)
-      .insert(
-        inv.lines.map((l, i) => ({
-          id: newId('il'),
-          invoiceId: inv.id,
-          lineNo: i + 1,
-          ...l,
-        })),
+      await m.getRepository(E.CallerIdEntity).upsert(
+        {
+          id: `cid_${i.from}`,
+          companyId: CO,
+          faxNumber: i.from,
+          practiceId: i.matchedPracticeId,
+          assignedBy: null,
+        },
+        ['companyId', 'faxNumber'],
       );
   }
-  await m
-    .getRepository(E.AuditEventEntity)
-    .insert(
-      seedAudit.map((a) => ({
-        id: a.id,
-        companyId: CO,
-        at: dt(a.at),
-        actorUserId: null,
-        actorName: a.actorName,
-        actorRole: a.actorRole,
-        category: a.category,
-        action: a.action,
-        entityId: a.entityId ?? null,
-        detail: a.detail,
-        sensitive: a.sensitive,
-        ipAddress: null,
-        requestId: null,
+  for (const inv of seedInvoices) {
+    await m.getRepository(E.InvoiceEntity).insert({
+      id: inv.id,
+      number: inv.id,
+      companyId: CO,
+      practiceId: inv.practiceId,
+      periodStart: inv.periodStart,
+      periodEnd: inv.periodEnd,
+      issuedAt: inv.issuedAt ? dt(inv.issuedAt) : null,
+      status: inv.status,
+      settledNote: inv.settledNote ?? null,
+    });
+    await m.getRepository(E.InvoiceLineEntity).insert(
+      inv.lines.map((l, i) => ({
+        id: newId(),
+        invoiceId: inv.id,
+        lineNo: i + 1,
+        ...l,
       })),
     );
-  await m
-    .getRepository(E.NotificationEntity)
-    .insert(
-      seedNotifications.map((n) => ({
-        id: n.id,
-        audience: n.audience,
-        userId: null,
-        title: n.title,
-        body: n.body,
-        route: n.route ?? null,
-        orderId: n.route?.match(/DG-\d+/)?.[0] ?? null,
-        at: dt(n.at),
-      })),
-    );
-  await m
-    .getRepository(E.TaskEntity)
-    .insert(
-      seedTasks.map((t) => ({
-        id: t.id,
-        audience: t.audience,
-        assigneeId: null,
-        title: t.title,
-        orderId: t.orderId ?? null,
-        kind: t.title.startsWith('Verify insurance')
-          ? 'verify_insurance'
-          : 'general',
-        due: t.due,
-        done: t.done,
-        completedAt: t.done ? new Date() : null,
-      })),
-    );
+  }
+  await m.getRepository(E.AuditEventEntity).insert(
+    seedAudit.map((a) => ({
+      id: a.id,
+      companyId: CO,
+      at: dt(a.at),
+      actorUserId: null,
+      actorName: a.actorName,
+      actorRole: a.actorRole,
+      category: a.category,
+      action: a.action,
+      entityId: a.entityId ? seedId(a.entityId) : null,
+      detail: a.detail,
+      sensitive: a.sensitive,
+      ipAddress: null,
+      requestId: null,
+    })),
+  );
+  await m.getRepository(E.NotificationEntity).insert(
+    seedNotifications.map((n) => ({
+      id: n.id,
+      companyId: CO,
+      audience: n.audience,
+      userId: null,
+      title: n.title,
+      body: n.body,
+      route: n.route ?? null,
+      orderId: n.route?.match(/DG-\d+/)?.[0] ?? null,
+      at: dt(n.at),
+    })),
+  );
+  await m.getRepository(E.TaskEntity).insert(
+    seedTasks.map((t) => ({
+      id: t.id,
+      companyId: CO,
+      audience: t.audience,
+      assigneeId: null,
+      title: t.title,
+      orderId: t.orderId ?? null,
+      kind: t.title.startsWith('Verify insurance')
+        ? 'verify_insurance'
+        : 'general',
+      due: t.due,
+      done: t.done,
+      completedAt: t.done ? new Date() : null,
+    })),
+  );
   const roleOfName: Record<string, string> = {
     'Priya Natarajan': 'operations',
     Diagone: 'operations',
@@ -940,61 +612,45 @@ async function seedOps(m: EntityManager) {
     'Jordan Lee': 'technician',
   };
   for (const t of seedThreads) {
-    await m
-      .getRepository(E.MessageThreadEntity)
-      .insert({
-        id: t.id,
-        subject: t.subject,
-        counterpart: t.counterpart,
-        counterpartKind: t.counterpartKind,
-        orderId: t.orderId ?? null,
-        audience: t.audience,
-      });
-    await m
-      .getRepository(E.MessageItemEntity)
-      .insert(
-        t.messages.map((x) => ({
-          id: `${t.id}_${x.id}`,
-          threadId: t.id,
-          fromName: x.from,
-          fromUserId: null,
-          fromRole: roleOfName[x.from] ?? null,
-          body: x.body,
-          at: dt(x.at),
-        })),
-      );
-  }
-  await m
-    .getRepository(E.CourseEntity)
-    .insert(
-      seedCourses.map((c) => ({
-        ...c,
-        isActive: true,
-        createdAt: dt(c.createdAt),
+    await m.getRepository(E.MessageThreadEntity).insert({
+      id: t.id,
+      companyId: CO,
+      subject: t.subject,
+      counterpart: t.counterpart,
+      counterpartKind: t.counterpartKind,
+      orderId: t.orderId ?? null,
+      audience: t.audience,
+    });
+    await m.getRepository(E.MessageItemEntity).insert(
+      t.messages.map((x) => ({
+        id: `${t.id}_${x.id}`,
+        threadId: t.id,
+        fromName: x.from,
+        fromUserId: null,
+        fromRole: roleOfName[x.from] ?? null,
+        body: x.body,
+        at: dt(x.at),
       })),
     );
+  }
+  await m.getRepository(E.CourseEntity).insert(
+    seedCourses.map((c) => ({
+      ...c,
+      isActive: true,
+      createdAt: dt(c.createdAt),
+    })),
+  );
   await m
     .getRepository(E.SlotConfigEntity)
     .insert(seedSlotConfigs.map((c) => ({ ...c, createdAt: dt(c.createdAt) })));
-  await m
-    .getRepository(E.UserGroupEntity)
-    .insert(
-      seedGroups.map((g) => ({
-        id: g.id,
-        companyId: CO,
-        name: g.name,
-        permissions: g.permissions,
-      })),
-    );
-  await m
-    .getRepository(E.RoleMatrixEntity)
-    .insert(
-      Object.entries(seedRoleMatrix).map(([roleName, modules]) => ({
-        companyId: CO,
-        roleName,
-        modules,
-      })),
-    );
+  // The order links skipped in seedOrdersData, now that both sides exist.
+  for (const o of seedOrders as Omit<Order, 'orderNumber'>[]) {
+    if (o.intakeItemId || o.invoiceId)
+      await m.getRepository(E.OrderEntity).update(seedId(o.id), {
+        intakeItemId: o.intakeItemId ? seedId(o.intakeItemId) : null,
+        invoiceId: o.invoiceId ? seedId(o.invoiceId) : null,
+      });
+  }
 }
 
 async function seedUsersData(m: EntityManager, roleIds: Map<string, string>) {
@@ -1005,12 +661,28 @@ async function seedUsersData(m: EntityManager, roleIds: Map<string, string>) {
   );
   const portalRole = (r: string, technicianId?: string) =>
     r === 'Doctor' ? 'doctor' : technicianId ? 'technician' : 'operations';
+  const locations = (
+    userId: string,
+    companyId: string,
+    ids: string[],
+    primary?: string,
+  ) =>
+    ids.length
+      ? m.getRepository(E.UserLocationEntity).insert(
+          ids.map((locationId) => ({
+            userId,
+            locationId,
+            companyId,
+            isPrimary: locationId === primary,
+          })),
+        )
+      : undefined;
   const providers: Record<string, string> = {
     us_patel: 'rp_patel',
     us_okafor: 'rp_okafor',
   };
   for (const u of seedUsers) {
-    const key = portalRole(u.role, u.technicianId);
+    const key = portalRole(u.jobRole, u.technicianId);
     await m.getRepository(E.UserEntity).insert({
       id: u.id,
       companyId: CO,
@@ -1022,7 +694,6 @@ async function seedUsersData(m: EntityManager, roleIds: Map<string, string>) {
       officePhone: u.officePhone,
       officeExt: u.officeExt,
       roleId: roleIds.get(key)!,
-      staffRole: u.role,
       title: u.title,
       state: u.state,
       city: u.city,
@@ -1030,14 +701,9 @@ async function seedUsersData(m: EntityManager, roleIds: Map<string, string>) {
       practiceId: key === 'doctor' ? 'pr_lakeside' : null,
       referringProviderId: providers[u.id] ?? null,
       technicianId: u.technicianId ?? null,
-      locationIds: u.locationIds,
-      primaryLocationId: u.primaryLocationId ?? null,
       mfaRequired: true,
     });
-    if (u.groupIds.length)
-      await m
-        .getRepository(E.UserGroupMemberEntity)
-        .insert(u.groupIds.map((groupId) => ({ groupId, userId: u.id })));
+    await locations(u.id, CO, u.locationIds, u.primaryLocationId);
   }
   // Practice-side and Super Admin logins.
   const extra = [
@@ -1049,7 +715,6 @@ async function seedUsersData(m: EntityManager, roleIds: Map<string, string>) {
       title: 'Front desk lead',
       role: 'clinic',
       practiceId: 'pr_lakeside',
-      staffRole: null,
     },
     {
       id: 'us_dee',
@@ -1059,7 +724,6 @@ async function seedUsersData(m: EntityManager, roleIds: Map<string, string>) {
       title: 'Office manager',
       role: 'clinic',
       practiceId: 'pr_hillcountry',
-      staffRole: null,
     },
     {
       id: 'us_brandt',
@@ -1069,7 +733,6 @@ async function seedUsersData(m: EntityManager, roleIds: Map<string, string>) {
       title: 'Neurotologist',
       role: 'doctor',
       practiceId: 'pr_hillcountry',
-      staffRole: 'Doctor' as const,
       referringProviderId: 'rp_brandt',
     },
     {
@@ -1080,7 +743,6 @@ async function seedUsersData(m: EntityManager, roleIds: Map<string, string>) {
       title: 'Company owner',
       role: 'company_owner',
       practiceId: null,
-      staffRole: 'Admin' as const,
     },
     {
       id: 'us_super',
@@ -1090,7 +752,6 @@ async function seedUsersData(m: EntityManager, roleIds: Map<string, string>) {
       title: 'Platform owner',
       role: 'superadmin',
       practiceId: null,
-      staffRole: 'Admin' as const,
     },
   ];
   for (const u of extra) {
@@ -1105,7 +766,6 @@ async function seedUsersData(m: EntityManager, roleIds: Map<string, string>) {
       officePhone: '',
       officeExt: '',
       roleId: roleIds.get(u.role)!,
-      staffRole: u.staffRole,
       title: u.title,
       state: 'TX',
       city: 'Austin',
@@ -1113,8 +773,6 @@ async function seedUsersData(m: EntityManager, roleIds: Map<string, string>) {
       practiceId: u.practiceId,
       referringProviderId: u.referringProviderId ?? null,
       technicianId: null,
-      locationIds: [],
-      primaryLocationId: null,
       mfaRequired: u.role === 'superadmin',
     });
   }
@@ -1134,7 +792,8 @@ export async function seed(opts: { reset?: boolean } = {}): Promise<void> {
     console.log('Database already seeded. Use --reset to start over.');
     return;
   }
-  await ds.transaction(async (m) => {
+  await ds.transaction(async (tx) => {
+    const m = withSeedIds(tx);
     const roles = await seedRbac(m);
     await seedCatalog(m);
     await seedPractices(m);
@@ -1155,4 +814,54 @@ export async function seed(opts: { reset?: boolean } = {}): Promise<void> {
       ? 'Seeded. Accounts use the SEED_PASSWORD from your environment.'
       : 'Seeded. Accounts have no password yet: run `npm run invite -- <email>` for each person.',
   );
+}
+
+/**
+ * Seed data keeps readable ids (`us_mei`, `pr_lakeside`, `DG-24117`); the database stores UUIDs.
+ * Every row the seed writes passes through here: each UUID column (and UUID array) gets
+ * `seedId(value)`, the same fixed UUID each time, so tests can find a record with `seedId('us_mei')`.
+ */
+export function withSeedIds(m: EntityManager): EntityManager {
+  return new Proxy(m, {
+    get(target, prop, receiver) {
+      if (prop === 'getRepository')
+        return (entity: Parameters<EntityManager['getRepository']>[0]) =>
+          seedRepository(target.getRepository(entity));
+      const value: unknown = Reflect.get(target, prop, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
+
+function seedRepository<T extends ObjectLiteral>(
+  repo: Repository<T>,
+): Repository<T> {
+  const uuidColumns = repo.metadata.columns.filter((c) => c.type === 'uuid');
+  const one = (row: unknown): unknown => {
+    if (!row || typeof row !== 'object') return row;
+    const out = { ...(row as Record<string, unknown>) };
+    for (const c of uuidColumns) {
+      const v = out[c.propertyName];
+      if (typeof v === 'string') out[c.propertyName] = seedId(v);
+      else if (Array.isArray(v))
+        out[c.propertyName] = v.map((x: unknown) =>
+          typeof x === 'string' ? seedId(x) : x,
+        );
+    }
+    return out;
+  };
+  const map = (v: unknown) => (Array.isArray(v) ? v.map(one) : one(v));
+  return new Proxy(repo, {
+    get(target, prop, receiver) {
+      if (prop === 'insert' || prop === 'upsert' || prop === 'save')
+        return (value: unknown, ...rest: unknown[]) =>
+          (target[prop] as (...a: unknown[]) => unknown).call(
+            target,
+            map(value),
+            ...rest,
+          );
+      const value: unknown = Reflect.get(target, prop, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
 }

@@ -41,7 +41,6 @@ const user = (perms: string[], extra: Partial<AuthUser> = {}): AuthUser => ({
   technicianId: null,
   referringProviderId: null,
   locationIds: [],
-  groupIds: [],
   ...extra,
 });
 

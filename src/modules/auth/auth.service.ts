@@ -21,12 +21,13 @@ import { AuditService } from '../../core/audit.service';
 import {
   CompanyEntity,
   DiagoneLocationEntity,
-  PasswordResetTokenEntity,
+  AuthTokenEntity,
   PracticeEntity,
   RefreshTokenEntity,
   UserEntity,
 } from '../../database/entities';
 import { toRoleDefinition, type Persona } from '../rbac/role-mapper';
+import { userLocations } from '../users/user-locations';
 import type { AccessTokenPayload } from './jwt.strategy';
 import { lockUser } from './user-lock';
 
@@ -113,8 +114,8 @@ export class AuthService implements OnModuleInit {
     private readonly users: Repository<UserEntity>,
     @InjectRepository(RefreshTokenEntity)
     private readonly refreshTokens: Repository<RefreshTokenEntity>,
-    @InjectRepository(PasswordResetTokenEntity)
-    private readonly resetTokens: Repository<PasswordResetTokenEntity>,
+    @InjectRepository(AuthTokenEntity)
+    private readonly resetTokens: Repository<AuthTokenEntity>,
     @InjectRepository(PracticeEntity)
     private readonly practices: Repository<PracticeEntity>,
     @InjectRepository(DiagoneLocationEntity)
@@ -134,11 +135,15 @@ export class AuthService implements OnModuleInit {
     return bcrypt.hash(password, 12);
   }
 
-  /** Loads an active user with role, permissions and groups. */
+  /** Loads an active user with role, permissions and locations. */
   async loadAuthUser(userId: string): Promise<AuthUser | null> {
     const u = await this.users.findOne({
       where: { id: userId },
-      relations: { role: { permissions: true }, groups: true, company: true },
+      relations: {
+        role: { permissions: true },
+        locations: true,
+        company: true,
+      },
     });
     if (!u || u.status !== 'active') return null;
     // A suspended company's users are refused on every request, whatever token they hold (SA3).
@@ -157,8 +162,7 @@ export class AuthService implements OnModuleInit {
       practiceId: u.practiceId,
       technicianId: u.technicianId,
       referringProviderId: u.referringProviderId,
-      locationIds: u.locationIds,
-      groupIds: u.groups.map((g) => g.groupId),
+      locationIds: u.locations.map((l) => l.locationId),
       passwordChangedAt: u.passwordChangedAt,
     };
   }
@@ -253,7 +257,7 @@ export class AuthService implements OnModuleInit {
         )
         .execute();
       if (claimed.affected !== 1) return null;
-      return this.issueTokens(m, user.id, user.role.key, newId('fam'), meta);
+      return this.issueTokens(m, user.id, user.role.key, newId(), meta);
     });
     if (!signedIn) {
       const latest = await this.users.findOneBy({ id: user.id });
@@ -466,8 +470,9 @@ export class AuthService implements OnModuleInit {
     if (!user || user.status !== 'active') return;
     const token = randomBytes(32).toString('base64url');
     await this.resetTokens.insert({
-      id: newId('prt'),
+      id: newId(),
       userId: user.id,
+      purpose: 'reset',
       tokenHash: sha256(token),
       expiresAt: new Date(Date.now() + RESET_TTL_MINUTES * 60_000),
       usedAt: null,
@@ -527,7 +532,7 @@ export class AuthService implements OnModuleInit {
     const passwordHash = await AuthService.hashPassword(newPassword);
     const { userId, invite } = await this.resetTokens.manager.transaction(
       async (m) => {
-        const links = m.getRepository(PasswordResetTokenEntity);
+        const links = m.getRepository(AuthTokenEntity);
         // The user first, then the links: two links for one account used together run one after
         // the other instead of deadlocking (R8), and the second finds its link already ended.
         const user = await lockUser(m, found.userId);
@@ -541,14 +546,12 @@ export class AuthService implements OnModuleInit {
           .where('id = :id AND used_at IS NULL', { id: row.id })
           .execute();
         if (claimed.affected !== 1) throw linkInvalid();
-        await m
-          .getRepository(UserEntity)
-          .update(row.userId, {
-            passwordHash,
-            passwordChangedAt: new Date(),
-            failedLoginCount: 0,
-            lockedUntil: null,
-          });
+        await m.getRepository(UserEntity).update(row.userId, {
+          passwordHash,
+          passwordChangedAt: new Date(),
+          failedLoginCount: 0,
+          lockedUntil: null,
+        });
         await links.update(
           { userId: row.userId, usedAt: IsNull() },
           { usedAt: new Date() },
@@ -559,7 +562,7 @@ export class AuthService implements OnModuleInit {
             { userId: row.userId, revokedAt: IsNull() },
             { revokedAt: new Date() },
           );
-        return { userId: row.userId, invite: row.id.startsWith('inv') };
+        return { userId: row.userId, invite: row.purpose === 'invite' };
       },
     );
     await this.audit.log(
@@ -689,10 +692,15 @@ export class AuthService implements OnModuleInit {
   async profile(user: AuthUser): Promise<SessionProfile> {
     const u = await this.users.findOneOrFail({
       where: { id: user.id },
-      relations: { role: { permissions: true }, company: true },
+      relations: {
+        role: { permissions: true },
+        company: true,
+        locations: true,
+      },
     });
+    const { locationIds, primaryLocationId } = userLocations(u.locations);
     let org = u.company?.name ?? 'Diagone platform';
-    let scopeId = u.primaryLocationId ?? '';
+    let scopeId = primaryLocationId ?? '';
     if (u.practiceId) {
       const p = await this.practices.findOne({
         where: { id: u.practiceId },
@@ -700,9 +708,9 @@ export class AuthService implements OnModuleInit {
       });
       org = p?.name ?? org;
       scopeId = u.practiceId;
-    } else if (u.primaryLocationId) {
+    } else if (primaryLocationId) {
       org =
-        (await this.locations.findOne({ where: { id: u.primaryLocationId } }))
+        (await this.locations.findOne({ where: { id: primaryLocationId } }))
           ?.name ?? org;
     }
     const persona: Persona = {
@@ -725,7 +733,7 @@ export class AuthService implements OnModuleInit {
         practiceId: u.practiceId,
         technicianId: u.technicianId,
         referringProviderId: u.referringProviderId,
-        locationIds: u.locationIds,
+        locationIds,
         mfaRequired: u.mfaRequired,
       },
       role: toRoleDefinition(u.role, persona),
@@ -755,7 +763,7 @@ export class AuthService implements OnModuleInit {
       Date.now() +
         this.config.get('REFRESH_TTL_HOURS', { infer: true }) * 3_600_000,
     );
-    const rowId = newId('rt');
+    const rowId = newId();
     await m.getRepository(RefreshTokenEntity).insert({
       id: rowId,
       userId,
