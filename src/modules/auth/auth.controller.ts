@@ -91,7 +91,7 @@ export class AuthController {
   @ApiBearerAuth()
   @Post('impersonate/:userId')
   @HttpCode(200)
-  @ApiOperation({ summary: 'Super Admin only: get a 30-minute token to act as another user. Every action is audited.' })
+  @ApiOperation({ summary: 'Super Admin only, and never for a company user (D2): a 30-minute token to act as another platform account. Every action is audited.' })
   impersonate(@CurrentUser() user: AuthUser, @Param('userId') userId: string) {
     return this.auth.impersonate(user, userId);
   }

@@ -13,12 +13,16 @@ import { newId } from '../../common/utils/ids';
 import type { Env } from '../../config/env';
 import { AuditService } from '../../core/audit.service';
 import {
+  DiagoneLocationEntity,
   PasswordResetTokenEntity,
+  PracticeEntity,
+  ReferringProviderEntity,
   RefreshTokenEntity,
   RoleEntity,
   RoleMatrixEntity,
   UserEntity,
   UserGroupEntity,
+  TechnicianEntity,
   UserGroupMemberEntity,
 } from '../../database/entities';
 import { AuthService } from '../auth/auth.service';
@@ -54,6 +58,19 @@ export function userDto(u: UserEntity): AppUserDto {
 }
 
 /** Users, user groups (data permissions) and the job-role module matrix. */
+/** Permissions that administer the company itself. Only someone holding them gives them away. */
+const ADMIN_PERMISSIONS = ['user:manage', 'role:manage', 'practice:admin'];
+
+/**
+ * A user manager cannot give a role with admin permissions they lack, or manage a user who has one.
+ * So operations (user:manage, no role:manage) cannot make anyone a company owner, or change the owner (SA11).
+ */
+function assertCanManage(actor: AuthUser, role: RoleEntity): void {
+  if (actor.isSuperAdmin) return;
+  const missing = (role.permissions ?? []).map((p) => p.permissionKey).filter((k) => ADMIN_PERMISSIONS.includes(k) && !actor.permissions.has(k));
+  if (missing.length) throw forbidden(`Only someone who holds ${missing.join(' and ')} can give the ${role.label} role or manage its users.`);
+}
+
 /** The actor's company, or the platform (no company) for a Super Admin. */
 const owner = (actor: AuthUser) => actor.companyId ?? IsNull();
 
@@ -98,6 +115,7 @@ export class UsersService {
       }
       const role = await this.resolveRole(m, actor, dto.roleKey);
       this.assertScopeLinks(role, dto);
+      await this.assertLinksInCompany(m, companyOf(actor), dto);
       const unusable = await AuthService.hashPassword(randomBytes(32).toString('base64url'));
       await m.getRepository(UserEntity).insert({
         id,
@@ -134,9 +152,11 @@ export class UsersService {
       // Lock the user first, as every sign-in flow does, so a refresh running now cannot keep a
       // session alive past a deactivation or role change (R3).
       if (!(await lockUser(m, id))) throw notFound('User');
-      const u = await m.getRepository(UserEntity).findOne({ where: { id, companyId: owner(actor) }, relations: { role: true } });
+      const u = await m.getRepository(UserEntity).findOne({ where: { id, companyId: owner(actor) }, relations: { role: { permissions: true } } });
       if (!u) throw notFound('User');
       if (u.role.isSuperAdmin && !actor.isSuperAdmin) throw forbidden('Only a Super Admin can change a Super Admin.');
+      assertCanManage(actor, u.role);
+      await this.assertLinksInCompany(m, u.companyId, dto);
       if (u.id === actor.id && dto.status === 'inactive') throw conflict('ROLE_PROTECTED', 'You cannot deactivate your own account.');
       const patch: Partial<UserEntity> = {};
       if (dto.roleKey && dto.roleKey !== u.role.key) {
@@ -165,8 +185,9 @@ export class UsersService {
 
   /** Creates a set-password link. Not emailed: no gateway exists yet, so the reply says delivered=false. */
   async sendInvitation(actor: AuthUser, id: string): Promise<InvitationResult> {
-    const u = await this.ds.getRepository(UserEntity).findOne({ where: { id, companyId: owner(actor) }, relations: { role: true } });
+    const u = await this.ds.getRepository(UserEntity).findOne({ where: { id, companyId: owner(actor) }, relations: { role: { permissions: true } } });
     if (!u) throw notFound('User');
+    assertCanManage(actor, u.role);
     // Same rule as update: a set-password link takes over the account.
     if (u.role.isSuperAdmin && !actor.isSuperAdmin) throw forbidden('Only a Super Admin can invite a Super Admin.');
     const { link, expiresAt } = await issueInvitation(this.ds.getRepository(PasswordResetTokenEntity), id, this.config.get('APP_URL', { infer: true }));
@@ -228,10 +249,25 @@ export class UsersService {
 
   private async resolveRole(m: EntityManager, actor: AuthUser, key: string): Promise<RoleEntity> {
     // Only the actor's own company's roles can be given. A Super Admin works on platform routes instead.
-    const role = await m.getRepository(RoleEntity).findOne({ where: { key, companyId: companyOf(actor) } });
+    const role = await m.getRepository(RoleEntity).findOne({ where: { key, companyId: companyOf(actor) }, relations: { permissions: true } });
     if (!role) throw badRequest('VALIDATION_FAILED', `Role "${key}" does not exist.`);
     if (role.isSuperAdmin && !actor.isSuperAdmin) throw forbidden('Only a Super Admin can grant the Super Admin role.');
+    assertCanManage(actor, role);
     return role;
+  }
+
+  /** A user's practice, provider, technician and locations must be their own company's. */
+  private async assertLinksInCompany(m: EntityManager, companyId: string | null, dto: UserFieldsDto): Promise<void> {
+    const locations = [...new Set([...(dto.locationIds ?? []), ...(dto.primaryLocationId ? [dto.primaryLocationId] : [])])];
+    const linked = !!(dto.practiceId || dto.technicianId || dto.referringProviderId || locations.length);
+    if (!linked) return;
+    const company = companyId ?? '__no_company__';
+    const missing: string[] = [];
+    if (dto.practiceId && !(await m.getRepository(PracticeEntity).exists({ where: { id: dto.practiceId, companyId: company } }))) missing.push('practiceId');
+    if (dto.technicianId && !(await m.getRepository(TechnicianEntity).exists({ where: { id: dto.technicianId, companyId: company } }))) missing.push('technicianId');
+    if (dto.referringProviderId && !(await m.getRepository(ReferringProviderEntity).exists({ where: { id: dto.referringProviderId, companyId: company } }))) missing.push('referringProviderId');
+    if (locations.length && (await m.getRepository(DiagoneLocationEntity).count({ where: { id: In(locations), companyId: company } })) !== locations.length) missing.push('locationIds');
+    if (missing.length) throw badRequest('VALIDATION_FAILED', 'Some linked records were not found in this company.', { fields: missing });
   }
 
   /** Practice-scoped roles need a practice; technician-scoped roles need a technician profile. */
