@@ -1549,6 +1549,42 @@ describe('Diagone API (e2e)', () => {
       );
     });
 
+    it('the schedule calendar is scoped like the order list (A2)', async () => {
+      type Row = { orderId: string; technicianId: string | null };
+      const range = '/scheduling/calendar?from=2020-01-01&to=2030-12-31';
+      const ids = (rows: Row[]) => rows.map((r) => r.orderId).sort();
+      const all = (await as('ops').get(range)).body.data as Row[];
+      const orders = (await as('ops').get('/orders?limit=100')).body.data as {
+        id: string;
+        practiceId: string;
+      }[];
+      const practiceOf = new Map(orders.map((o) => [o.id, o.practiceId]));
+      const lakeside = all.filter(
+        (r) => practiceOf.get(r.orderId) === S('pr_lakeside'),
+      );
+      const jordan = all.filter((r) => r.technicianId === S('t_jordan'));
+      // The seed must hold sessions on both sides of each line, or the checks below prove nothing.
+      expect(lakeside.length).toBeGreaterThan(0);
+      expect(lakeside.length).toBeLessThan(all.length);
+      expect(jordan.length).toBeGreaterThan(0);
+      expect(jordan.length).toBeLessThan(all.length);
+
+      const clinic = await as('clinic').get(range);
+      expect(clinic.status).toBe(200);
+      expect(ids(clinic.body.data)).toEqual(ids(lakeside));
+
+      const tech = await as('tech').get(range);
+      expect(tech.status).toBe(200);
+      expect(ids(tech.body.data)).toEqual(ids(jordan));
+
+      // Naming another technician does not widen a technician's own scope.
+      const other = all.find((r) => r.technicianId !== S('t_jordan'))!;
+      expect(
+        (await as('tech').get(`${range}&technicianId=${other.technicianId}`))
+          .body.data,
+      ).toEqual([]);
+    });
+
     it('masks contact details for roles without phi:view_contact', async () => {
       const r = await as('doctor').get(`/patients/${S('p_reyes')}`);
       expect(r.status).toBe(200);

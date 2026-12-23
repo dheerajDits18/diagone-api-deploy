@@ -1,7 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, In } from 'typeorm';
-import { companyKey } from '../../../core/access-policy.service';
+import {
+  AccessPolicyService,
+  companyKey,
+} from '../../../core/access-policy.service';
 import type { SlotConfig } from '../../../contracts/domain';
 import type { AuthUser } from '../../../common/auth-user';
 import { badRequest, conflict, notFound } from '../../../common/errors';
@@ -31,6 +34,7 @@ export class BookingService {
     private readonly availability: AvailabilityService,
     private readonly audit: AuditService,
     private readonly notify: NotifyService,
+    private readonly access: AccessPolicyService,
   ) {}
 
   /** Free, skilled technicians for an order's requested window (operator confirm screen). */
@@ -207,31 +211,27 @@ export class BookingService {
       );
       const nextStatus = allVerified ? 'insurance_verified' : 'new';
       assertTransition(order.status, nextStatus);
-      await m
-        .getRepository(AppointmentEntity)
-        .upsert(
-          {
-            id: order.appointment?.id ?? newId(),
-            orderId: order.id,
-            date,
-            windowId,
-            technicianId: null,
-            status: 'requested',
-            startedAt: null,
-          },
-          ['orderId'],
-        );
-      await m
-        .getRepository(BookingHoldEntity)
-        .upsert(
-          {
-            id: order.hold?.id ?? newId(),
-            orderId: order.id,
-            status: 'active',
-            ...computeHold(date),
-          },
-          ['orderId'],
-        );
+      await m.getRepository(AppointmentEntity).upsert(
+        {
+          id: order.appointment?.id ?? newId(),
+          orderId: order.id,
+          date,
+          windowId,
+          technicianId: null,
+          status: 'requested',
+          startedAt: null,
+        },
+        ['orderId'],
+      );
+      await m.getRepository(BookingHoldEntity).upsert(
+        {
+          id: order.hold?.id ?? newId(),
+          orderId: order.id,
+          status: 'active',
+          ...computeHold(date),
+        },
+        ['orderId'],
+      );
       await this.store.touch(m, order, {
         status: nextStatus,
         patientCallConfirmed: false,
@@ -262,7 +262,10 @@ export class BookingService {
     return toOrderDto(await this.store.load(this.ds.manager, user, orderId));
   }
 
-  /** Technician sessions (assigned appointments) for a location and date range. */
+  /**
+   * Technician sessions (assigned appointments) for a location and date range. Scoped like the
+   * order list: practice users see their practice's sessions, technicians their own (A2, SA4).
+   */
   async calendar(
     user: AuthUser,
     locationId: string | undefined,
@@ -285,9 +288,9 @@ export class BookingService {
         'o.patient_id AS "patientId"',
         'o.status AS "orderStatus"',
       ])
-      .where('o.company_id = :company', { company: companyKey(user) })
-      .andWhere('a.date BETWEEN :from AND :to', { from, to })
+      .where('a.date BETWEEN :from AND :to', { from, to })
       .andWhere("o.status NOT IN ('draft', 'cancelled')");
+    this.access.scopeOrders(qb, user, 'o', 'a');
     if (locationId)
       qb.andWhere('o.diagone_location_id = :locationId', { locationId });
     if (technicianId)
@@ -306,12 +309,10 @@ export class BookingService {
     ).map((l) => l.id);
     const ids = locationId ? own.filter((id) => id === locationId) : own;
     const rows = ids.length
-      ? await this.ds
-          .getRepository(SlotConfigEntity)
-          .find({
-            where: { locationId: In(ids) },
-            order: { createdAt: 'DESC' },
-          })
+      ? await this.ds.getRepository(SlotConfigEntity).find({
+          where: { locationId: In(ids) },
+          order: { createdAt: 'DESC' },
+        })
       : [];
     return rows.map((c) => ({
       id: c.id,
