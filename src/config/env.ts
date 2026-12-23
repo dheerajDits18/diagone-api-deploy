@@ -19,6 +19,8 @@ export interface Env {
   PROXY_SHARED_SECRET?: string;
   /** Object storage (S3 compatible, e.g. a Neon bucket). Optional: without it files are kept in Postgres. */
   S3?: { endpoint: string; region: string; bucket: string; accessKeyId: string; secretAccessKey: string };
+  /** Brevo, for invitation and password reset emails. Optional: without it no email is sent and replies say so. */
+  EMAIL?: { apiKey: string; from: string; fromName: string };
 }
 
 /** Signing secret used only when NODE_ENV is explicitly development or test. It is public: never accept it elsewhere. */
@@ -56,6 +58,11 @@ export function validateEnv(raw: Record<string, unknown>): Env {
   const S3 = s3Set.length === s3Keys.length
     ? { endpoint: raw.S3_ENDPOINT as string, region: raw.S3_REGION as string, bucket: raw.S3_BUCKET as string, accessKeyId: raw.S3_ACCESS_KEY_ID as string, secretAccessKey: raw.S3_SECRET_ACCESS_KEY as string }
     : undefined;
+  const brevoKey = typeof raw.BREVO_API_KEY === 'string' && raw.BREVO_API_KEY.length > 0 ? raw.BREVO_API_KEY : undefined;
+  const mailFrom = typeof raw.MAIL_FROM === 'string' && raw.MAIL_FROM.length > 0 ? raw.MAIL_FROM : undefined;
+  if (!!brevoKey !== !!mailFrom) throw new Error('Email needs both BREVO_API_KEY and MAIL_FROM; one is missing');
+  if (mailFrom && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mailFrom)) throw new Error('MAIL_FROM must be an email address');
+  const EMAIL = brevoKey && mailFrom ? { apiKey: brevoKey, from: mailFrom, fromName: str('MAIL_FROM_NAME', 'Diagone') } : undefined;
   return {
     NODE_ENV: nodeEnv,
     PORT: num('PORT', 4000),
@@ -72,5 +79,6 @@ export function validateEnv(raw: Record<string, unknown>): Env {
     TRUST_PROXY_HOPS: hops,
     PROXY_SHARED_SECRET: proxySecret,
     S3,
+    EMAIL,
   };
 }

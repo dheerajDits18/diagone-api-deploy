@@ -36,6 +36,15 @@ describe('validateEnv', () => {
     expect(validateEnv({ NODE_ENV: 'development', PROXY_SHARED_SECRET: strong }).PROXY_SHARED_SECRET).toBe(strong);
   });
 
+  it('sets up email only with both a Brevo key and a sender address', () => {
+    expect(validateEnv({ NODE_ENV: 'development' }).EMAIL).toBeUndefined();
+    expect(validateEnv({ NODE_ENV: 'development', BREVO_API_KEY: '', MAIL_FROM: '' }).EMAIL).toBeUndefined();
+    expect(() => validateEnv({ NODE_ENV: 'development', BREVO_API_KEY: 'k' })).toThrow(/MAIL_FROM/);
+    expect(() => validateEnv({ NODE_ENV: 'development', MAIL_FROM: 'no-reply@example.com' })).toThrow(/BREVO_API_KEY/);
+    expect(() => validateEnv({ NODE_ENV: 'development', BREVO_API_KEY: 'k', MAIL_FROM: 'not-an-address' })).toThrow(/MAIL_FROM/);
+    expect(validateEnv({ NODE_ENV: 'development', BREVO_API_KEY: 'k', MAIL_FROM: 'no-reply@example.com' }).EMAIL).toEqual({ apiKey: 'k', from: 'no-reply@example.com', fromName: 'Diagone' });
+  });
+
   it('requires a database outside development and refuses unknown environments', () => {
     expect(() => validateEnv({ NODE_ENV: 'production', JWT_ACCESS_SECRET: strong })).toThrow(/DATABASE_URL/);
     expect(() => validateEnv({ NODE_ENV: 'staging', JWT_ACCESS_SECRET: strong })).toThrow(/NODE_ENV/);

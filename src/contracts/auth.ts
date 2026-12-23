@@ -23,9 +23,13 @@ export type AuthErrorCode =
   | "RATE_LIMITED"
   | "VALIDATION_FAILED";
 
-/** Reply of POST /users and /users/:id/resend-invitation about the set-password link. No email gateway exists yet. */
+/**
+ * Reply about a set-password link (POST /users, /users/:id/resend-invitation and the /admin owner routes).
+ * `delivered` is true only when the email provider accepted the invitation email; false when email is
+ * not set up or sending failed, and then nobody was emailed.
+ */
 export interface InvitationResult {
-  delivered: false;
+  delivered: boolean;
   expiresAt: string;
   /** The set-password link itself. Only on /admin routes, for a Super Admin to pass on; shown once, never stored. */
   link?: string;

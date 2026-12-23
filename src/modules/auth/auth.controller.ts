@@ -2,6 +2,7 @@ import { Body, Controller, Get, HttpCode, Param, Post, Req } from '@nestjs/commo
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import type { AuthUser } from '../../common/auth-user';
+import { WithMessage } from '../../common/interceptors/response.interceptor';
 import { CurrentUser, Public, ResponseMessage } from '../../common/decorators';
 import { clientIpOf, type ClientIpRequest } from '../../common/client-ip';
 import { byIpAndEmail, byIpAndToken, byRefreshToken, SIGN_IN_IP_LIMIT } from '../../common/throttle';
@@ -59,11 +60,16 @@ export class AuthController {
   @Throttle({ default: { limit: 5, ttl: 60_000, getTracker: byIpAndEmail }, ...SIGN_IN_IP_LIMIT })
   @Post('forgot-password')
   @HttpCode(200)
-  @ResponseMessage('Reset emails are not set up yet, so no email was sent. Ask your administrator for a new sign-in link.')
-  @ApiOperation({ summary: 'Creates a reset link if the email has an account. No email is sent yet; the answer is the same whether or not the account exists.' })
+  @ApiOperation({ summary: 'Emails a 60 min reset link if the email has an active account and email is set up. The answer is the same whether or not the account exists.' })
   forgot(@Body() dto: ForgotPasswordDto) {
     this.auth.requestPasswordReset(dto.email);
-    return null;
+    // The message depends only on whether email is set up, never on the account, so it reveals nothing.
+    return new WithMessage(
+      null,
+      this.auth.resetEmailEnabled
+        ? 'If an account exists for that email, a reset link is on its way. It works once, for 60 minutes. Check your spam folder if it does not arrive.'
+        : 'Reset emails are not set up yet, so no email was sent. Ask your administrator for a new sign-in link.',
+    );
   }
 
   @Public()
@@ -91,7 +97,7 @@ export class AuthController {
   @ApiBearerAuth()
   @Post('impersonate/:userId')
   @HttpCode(200)
-  @ApiOperation({ summary: 'Super Admin only: get a 30-minute token to act as another user. Every action is audited.' })
+  @ApiOperation({ summary: 'Super Admin only, and never for a company user (D2): a 30-minute token to act as another platform account. Every action is audited.' })
   impersonate(@CurrentUser() user: AuthUser, @Param('userId') userId: string) {
     return this.auth.impersonate(user, userId);
   }

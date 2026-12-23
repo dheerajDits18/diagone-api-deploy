@@ -10,6 +10,8 @@ import type { AuthUser } from '../../common/auth-user';
 import { AppException, forbidden, notFound } from '../../common/errors';
 import { newId } from '../../common/utils/ids';
 import type { Env } from '../../config/env';
+import { EmailService } from '../../core/email.service';
+import { passwordResetEmail } from '../../core/email-templates';
 import { AuditService } from '../../core/audit.service';
 import {
   CompanyEntity,
@@ -89,6 +91,7 @@ export class AuthService implements OnModuleInit {
     private readonly jwt: JwtService,
     private readonly config: ConfigService<Env, true>,
     private readonly audit: AuditService,
+    private readonly email: EmailService,
   ) {}
 
   /** Computes the timing hash at start-up, so the first unknown email is not slower than the rest. */
@@ -312,10 +315,18 @@ export class AuthService implements OnModuleInit {
     const token = randomBytes(32).toString('base64url');
     await this.resetTokens.insert({ id: newId('prt'), userId: user.id, tokenHash: sha256(token), expiresAt: new Date(Date.now() + RESET_TTL_MINUTES * 60_000), usedAt: null });
     const link = `${this.config.get('APP_URL', { infer: true })}/reset-password?token=${token}`;
-    // No email gateway yet (needs one with a BAA). Outside production the link goes to the log; in
-    // production an administrator gives the person a link with `npm run invite`. Never log links in production.
-    if (this.config.get('NODE_ENV', { infer: true }) !== 'production') this.logger.log(`Password reset link for ${user.id}: ${link}`);
     await this.audit.log({ system: 'Auth' }, { category: 'session', action: 'Password reset requested', detail: `Reset link issued for user ${user.id}.`, entityId: user.id });
+    // The email holds a name and a link only, no patient data. Without email set up, outside production
+    // the link goes to the log; in production an administrator gives the person a link with `npm run invite`.
+    // Never log links in production.
+    const delivered = await this.email.send(passwordResetEmail({ to: user.email, firstName: user.firstName, link, minutes: RESET_TTL_MINUTES }));
+    if (delivered) await this.audit.log({ system: 'Auth' }, { category: 'session', action: 'Password reset emailed', detail: `Reset link emailed to user ${user.id}.`, entityId: user.id });
+    else if (this.config.get('NODE_ENV', { infer: true }) !== 'production') this.logger.log(`Password reset link for ${user.id}: ${link}`);
+  }
+
+  /** Whether reset links are emailed at all. The same for every request, so it reveals nothing about accounts. */
+  get resetEmailEnabled(): boolean {
+    return this.email.enabled;
   }
 
   /**
@@ -387,6 +398,8 @@ export class AuthService implements OnModuleInit {
     const target = await this.loadAuthUser(userId);
     if (!target) throw notFound('User');
     if (target.isSuperAdmin) throw forbidden('A Super Admin cannot be impersonated.');
+    // A Super Admin never sees a company's patients or orders (D2), so never acts as a company user.
+    if (target.companyId) throw forbidden('A Super Admin cannot act as a company user.');
     const payload: AccessTokenPayload = { sub: target.id, role: target.roleKey, imp: admin.id, typ: 'access', ims: Date.now() };
     const accessToken = await this.jwt.signAsync(payload, { expiresIn: IMPERSONATION_TTL_SECONDS });
     await this.audit.log(admin, { category: 'admin', action: 'Impersonation started', detail: `Acting as user ${target.id} (${target.roleLabel}).`, entityId: target.id, sensitive: true });
