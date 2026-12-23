@@ -13,6 +13,7 @@ import {
   StoredFileEntity,
   AuthTokenEntity,
   RefreshTokenEntity,
+  UserEntity,
 } from '../src/database/entities';
 import { JwtService } from '@nestjs/jwt';
 import { AuthService } from '../src/modules/auth/auth.service';
@@ -895,8 +896,18 @@ describe('Diagone API (e2e)', () => {
         ).link,
       ).searchParams.get('token')!;
     /** Gives an account a known password, so these tests do not depend on what earlier ones set. */
-    const setPassword = async (userId: string, password: string) =>
-      app.get(AuthService).resetPassword(await linkFor(userId), password);
+    /**
+     * Sets the password, then records that change 5 s in the past: the account's password was set
+     * earlier. A legacy token (whole-second `iat`) minted next is then clearly after the change,
+     * and one minted in the change's own second would be refused (R7).
+     */
+    const setPassword = async (userId: string, password: string) => {
+      await app.get(AuthService).resetPassword(await linkFor(userId), password);
+      await app
+        .get(DataSource)
+        .getRepository(UserEntity)
+        .update(userId, { passwordChangedAt: new Date(Date.now() - 5_000) });
+    };
     /** An access token as issued before sessions had ids or millisecond times. */
     const legacyToken = (sub: string, role: string) =>
       app.get(JwtService).signAsync({ sub, role, typ: 'access' });
