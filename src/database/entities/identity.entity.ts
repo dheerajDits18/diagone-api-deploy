@@ -42,6 +42,14 @@ export class CompanyEntity {
   nameKey!: string;
   @Column({ type: 'varchar', length: 12, default: 'active' })
   status!: CompanyStatus;
+  /** Report letterhead contact details. Empty when not set. */
+  @Column({ type: 'varchar', length: 40, default: '' }) phone!: string;
+  @Column({ type: 'varchar', length: 40, default: '' }) fax!: string;
+  @Column({ type: 'varchar', length: 254, default: '' }) email!: string;
+  @Column({ type: 'varchar', length: 200, default: '' }) website!: string;
+  /** StorageService key of the letterhead logo (PNG or JPEG), or null for none. */
+  @Column({ type: 'varchar', length: 300, nullable: true }) logoKey!:
+    string | null;
   /** The Super Admin who created it. */
   @UuidColumn({ nullable: true }) createdBy!: string | null;
   @ManyToOne(() => UserEntity, { onDelete: 'SET NULL' })

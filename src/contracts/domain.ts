@@ -675,6 +675,13 @@ export interface Company {
   userCount: number;
   createdAt: ISODateTime;
   version: number;
+  /** Report letterhead contact details; empty strings when not set. */
+  phone: string;
+  fax: string;
+  email: string;
+  website: string;
+  /** True when a letterhead logo is uploaded (GET /admin/companies/:id/logo). */
+  hasLogo: boolean;
 }
 
 /** Figures for the Super Admin's dashboard. */

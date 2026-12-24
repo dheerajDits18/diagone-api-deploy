@@ -94,6 +94,10 @@ async function seedRbac(m: EntityManager): Promise<Map<string, string>> {
       nameKey: DEFAULT_COMPANY.name.toLowerCase(),
       status: 'active',
       createdBy: null,
+      phone: '(512) 555-0140',
+      fax: '(512) 555-0141',
+      email: 'support@diagone.example',
+      website: 'www.diagone.example',
     },
     {
       id: SECOND_COMPANY.id,
@@ -101,6 +105,10 @@ async function seedRbac(m: EntityManager): Promise<Map<string, string>> {
       nameKey: SECOND_COMPANY.name.toLowerCase(),
       status: 'active',
       createdBy: null,
+      phone: '(405) 555-0170',
+      fax: '',
+      email: 'office@northwind-balance.example',
+      website: '',
     },
   ]);
   return new Map(builtIns.map((r) => [r.key, r.id]));

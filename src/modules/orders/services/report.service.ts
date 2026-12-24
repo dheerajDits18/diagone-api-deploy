@@ -8,10 +8,10 @@ import { newId } from '../../../common/utils/ids';
 import { AuditService } from '../../../core/audit.service';
 import type { Env } from '../../../config/env';
 import { NotifyService } from '../../../core/notify.service';
-import { SettingsService } from '../../../core/settings.service';
 import { StorageService } from '../../../core/storage.service';
 import { TIME_WINDOWS } from '../../../common/utils/scheduling';
 import {
+  CompanyEntity,
   DiagoneLocationEntity,
   DocumentEntity,
   OrderEntity,
@@ -19,7 +19,9 @@ import {
   PracticeEntity,
   ReferringProviderEntity,
   ReportDeliveryEntity,
+  QuestionSetEntity,
   ReportEntity,
+  TechnicianEntity,
   type DiagnosisForm,
 } from '../../../database/entities';
 import type { DiagnosisFormDto, FinalizeReportDto } from '../dto/testing.dto';
@@ -27,7 +29,9 @@ import { toOrderDto, type OrderDto } from '../order.mapper';
 import { assertTransition } from '../order-state';
 import { DeliveryGateway } from './delivery.gateway';
 import { OrderStore } from './order-store.service';
-import { buildReportPdf } from './report-pdf';
+import { buildReportPdf, type PdfSignature } from './report-pdf';
+
+const SEX_LABEL = { F: 'Female', M: 'Male', X: 'Not specified' } as const;
 import { EMPTY_DIAGNOSIS } from './testing.service';
 
 function pickForm(dto: DiagnosisFormDto, base: DiagnosisForm): DiagnosisForm {
@@ -62,7 +66,6 @@ export class ReportService {
     private readonly notify: NotifyService,
     private readonly gateway: DeliveryGateway,
     private readonly storage: StorageService,
-    private readonly settings: SettingsService,
     private readonly config: ConfigService<Env, true>,
   ) {}
 
@@ -161,7 +164,7 @@ export class ReportService {
 
       // B3: the PDF is made from the saved data and stored first. If that fails, the transaction rolls
       // back, so a report is never signed without its PDF.
-      const [patient, location, provider, codes, operatorName] =
+      const [patient, location, provider, codes, company, technician] =
         await Promise.all([
           m.getRepository(PatientEntity).findOneByOrFail({ id: o.patientId }),
           m
@@ -171,11 +174,64 @@ export class ReportService {
             .getRepository(ReferringProviderEntity)
             .findOneBy({ id: o.referringProviderId }),
           this.store.testCodes(m),
-          this.settings.get<string>('operatorName'),
+          m.getRepository(CompanyEntity).findOneByOrFail({ id: o.companyId }),
+          o.appointment?.technicianId
+            ? m
+                .getRepository(TechnicianEntity)
+                .findOneBy({ id: o.appointment.technicianId })
+            : null,
         ]);
+      const history = o.resultsMedicalHistory ?? o.medicalHistoryDraft;
+      const questionSet = history
+        ? await m
+            .getRepository(QuestionSetEntity)
+            .findOneBy({ id: history.questionSetId })
+        : null;
+      // A missing logo file must not stop the doctor signing: the PDF draws the mark instead.
+      const logo = company.logoKey
+        ? await this.storage.get(company.logoKey).catch(() => null)
+        : null;
       const window = TIME_WINDOWS.find((w) => w.id === o.appointment?.windowId);
+      const testName = (orderTestId: string | null) => {
+        const t = o.tests.find((x) => x.id === orderTestId);
+        return t ? (codes.get(t.testId)?.name ?? t.testId) : 'Test';
+      };
+      const sigs = (o.signatures ?? [])
+        .slice()
+        .sort((a, b) => +a.signedAt - +b.signedAt);
+      const pdfSig = (
+        s: (typeof sigs)[number],
+        label: string,
+      ): PdfSignature => ({
+        label,
+        role: s.signerRole.charAt(0).toUpperCase() + s.signerRole.slice(1),
+        name: s.signerName,
+        signedAt: s.signedAt,
+        image: s.image,
+        device: s.device,
+      });
+      const signatures: PdfSignature[] = [
+        ...sigs
+          .filter((s) => s.purpose === 'medical_history')
+          .map((s) => pdfSig(s, 'Medical history')),
+        ...sigs
+          .filter((s) => s.purpose === 'testing_information' && s.locked)
+          .map((s) => pdfSig(s, 'Testing information')),
+        ...sigs
+          .filter((s) => s.purpose === 'declination')
+          .map((s) =>
+            pdfSig(s, `Declination: ${testName(s.orderTestId)}`),
+          ),
+      ];
       const pdf = await buildReportPdf({
-        operatorName: operatorName ?? 'Diagone',
+        company: {
+          name: company.name,
+          phone: company.phone,
+          fax: company.fax,
+          email: company.email,
+          website: company.website,
+          logo,
+        },
         orderNumber: o.orderNumber,
         timeZone: location.timeZone,
         reportVersion: o.report.reportVersion,
@@ -188,6 +244,7 @@ export class ReportService {
           name: `${patient.firstName} ${patient.lastName}`,
           dob: patient.dob,
           mrn: patient.mrn,
+          gender: SEX_LABEL[patient.sex],
         },
         visit: {
           date: o.appointment?.date ?? '',
@@ -195,6 +252,7 @@ export class ReportService {
           locationName: location.name,
         },
         provider: provider?.name ?? '',
+        technician: technician?.name ?? '',
         tests: o.tests.map((t) => ({
           code: codes.get(t.testId)?.code ?? t.testId,
           name: codes.get(t.testId)?.name ?? '',
@@ -205,7 +263,12 @@ export class ReportService {
           declineExplanation: t.declineExplanation,
           files: t.resultFiles.map((f) => f.fileName),
         })),
+        medicalHistory:
+          history && questionSet
+            ? { questions: questionSet.questions, answers: history.answers }
+            : null,
         form,
+        signatures,
         signer: {
           name: sig.signerName,
           signedAt: sig.signedAt,

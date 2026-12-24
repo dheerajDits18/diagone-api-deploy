@@ -34,6 +34,7 @@ function expectOk(r: { status: number; body: unknown }): void {
 const SIGNATURE_PNG =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 const PDF = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n');
+const LOGO_PNG = Buffer.from(SIGNATURE_PNG.split(',')[1], 'base64');
 
 async function ensureDatabase(url: string): Promise<void> {
   const u = new URL(url);
@@ -2497,13 +2498,23 @@ describe('Diagone API (e2e)', () => {
         )
         .join(' ');
       for (const needle of [
-        orderId,
+        // The order number, never the internal ID; the company's letterhead.
+        fin.body.data.orderNumber,
+        'Demo operator',
+        'support@diagone.example',
         'Lakeside',
         'Vertigo for two weeks',
         'Vestibular rehab',
+        // The medical history and the patient's, technician's and doctor's signatures (P3).
+        'MEDICAL HISTORY',
+        'PATIENT',
+        'TECHNICIAN',
+        'DOCTOR',
         fin.body.data.report.finalizedBy.split(' ').pop(),
       ])
         expect(shown, needle).toContain(needle);
+      expect(shown).not.toContain(orderId);
+      expect(shown).not.toMatch(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/);
       expect(
         (await outsiderGet(`/orders/${orderId}/documents/${doc.id}/download`))
           .status,
@@ -3108,6 +3119,24 @@ describe('Diagone API (e2e)', () => {
             )
           ).status,
         ).toBe(404);
+        expect(
+          (await as(who).get(`/admin/companies/${S('co_default')}/logo`))
+            .status,
+        ).toBe(404);
+        expect(
+          (
+            await as(who)
+              .put(`/admin/companies/${S('co_second')}/logo`)
+              .attach('file', LOGO_PNG, {
+                filename: 'logo.png',
+                contentType: 'image/png',
+              })
+          ).status,
+        ).toBe(404);
+        expect(
+          (await as(who).delete(`/admin/companies/${S('co_second')}/logo`))
+            .status,
+        ).toBe(404);
       }
       expect((await http.get(`${API}/admin/companies`)).status).toBe(401);
       expect(
@@ -3340,6 +3369,110 @@ describe('Diagone API (e2e)', () => {
           'Company reactivated',
           'Company renamed',
         ]),
+      );
+    });
+
+    it('sets the report letterhead: contact details and a logo checked by content (P3, SA6)', async () => {
+      const bin = (
+        res: { on: (e: string, f: (c?: Buffer) => void) => void },
+        cb: (e: Error | null, b: Buffer) => void,
+      ) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c) => chunks.push(c!));
+        res.on('end', () => cb(null, Buffer.concat(chunks)));
+      };
+      const id = S('co_second');
+      const before = (await as('super').get(`/admin/companies/${id}`)).body
+        .data;
+      expect(before).toMatchObject({ hasLogo: false });
+      expect(
+        (
+          await as('super')
+            .patch(`/admin/companies/${id}`)
+            .send({ email: 'not-an-email', version: before.version })
+        ).status,
+      ).toBe(400);
+      expect(
+        (
+          await as('super')
+            .patch(`/admin/companies/${id}`)
+            .send({ phone: 'call me', version: before.version })
+        ).status,
+      ).toBe(400);
+      const saved = await as('super').patch(`/admin/companies/${id}`).send({
+        phone: '(405) 555-0199',
+        fax: '(405) 555-0198',
+        email: 'Front@Northwind-Balance.example',
+        website: 'www.northwind-balance.example',
+        version: before.version,
+      });
+      expect(saved.status).toBe(200);
+      expect(saved.body.data).toMatchObject({
+        phone: '(405) 555-0199',
+        fax: '(405) 555-0198',
+        email: 'front@northwind-balance.example',
+        website: 'www.northwind-balance.example',
+      });
+      // An empty string clears a field.
+      const cleared = await as('super')
+        .patch(`/admin/companies/${id}`)
+        .send({ fax: '', version: saved.body.data.version });
+      expect(cleared.body.data.fax).toBe('');
+
+      // The logo is checked by content, not by name.
+      const fake = await as('super')
+        .put(`/admin/companies/${id}/logo`)
+        .attach('file', PDF, {
+          filename: 'logo.png',
+          contentType: 'image/png',
+        });
+      expect(fake.status).toBe(415);
+      expect(
+        (
+          await as('super')
+            .put(`/admin/companies/${S('co_missing')}/logo`)
+            .attach('file', LOGO_PNG, {
+              filename: 'logo.png',
+              contentType: 'image/png',
+            })
+        ).status,
+      ).toBe(404);
+      const up = await as('super')
+        .put(`/admin/companies/${id}/logo`)
+        .attach('file', LOGO_PNG, {
+          filename: 'logo.png',
+          contentType: 'image/png',
+        });
+      expect(up.status).toBe(200);
+      expect(up.body.data.hasLogo).toBe(true);
+      const img = await as('super')
+        .get(`/admin/companies/${id}/logo`)
+        .buffer(true)
+        .parse(bin as never);
+      expect(img.status).toBe(200);
+      expect(img.headers['content-type']).toContain('image/png');
+      expect((img.body as Buffer).equals(LOGO_PNG)).toBe(true);
+      const removed = await as('super').delete(`/admin/companies/${id}/logo`);
+      expect(removed.body.data.hasLogo).toBe(false);
+      expect(
+        (await as('super').get(`/admin/companies/${id}/logo`)).status,
+      ).toBe(404);
+
+      // Audit text names the fields, never their values.
+      const events = await app
+        .get(DataSource)
+        .getRepository(AuditEventEntity)
+        .find({ where: { entityId: id } });
+      const actions = events.map((e) => e.action);
+      expect(actions).toEqual(
+        expect.arrayContaining([
+          'Company letterhead updated',
+          'Company logo updated',
+          'Company logo removed',
+        ]),
+      );
+      expect(JSON.stringify(events)).not.toMatch(
+        /555-0199|northwind-balance\.example/,
       );
     });
 
