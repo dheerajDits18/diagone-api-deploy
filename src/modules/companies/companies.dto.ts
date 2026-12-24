@@ -1,6 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsDefined, IsEmail, IsIn, IsInt, IsOptional, IsString, MaxLength, MinLength, ValidateNested } from 'class-validator';
+import { IsDefined, IsEmail, IsIn, IsInt, IsOptional, IsString, Matches, MaxLength, MinLength, ValidateIf, ValidateNested } from 'class-validator';
 import { PaginationQueryDto } from '../../common/dto/pagination.dto';
 import type { CompanyStatus } from '../../contracts/domain';
 
@@ -10,12 +10,22 @@ export class CompanyOwnerDto {
   @ApiProperty({ example: 'owner@example.com' }) @IsEmail() @MaxLength(254) email!: string;
 }
 
-export class CreateCompanyDto {
+const PHONE = /^[0-9()+\-. ]*(?:(?:x|ext\.?) ?[0-9]+)?$/i;
+
+/** Report letterhead contact details. Each is optional; an empty string clears it. */
+export class CompanyContactDto {
+  @ApiPropertyOptional({ example: '(512) 555-0100' }) @IsOptional() @IsString() @MaxLength(40) @Matches(PHONE, { message: 'phone may hold digits, spaces and ( ) + - . only' }) phone?: string;
+  @ApiPropertyOptional({ example: '(512) 555-0101' }) @IsOptional() @IsString() @MaxLength(40) @Matches(PHONE, { message: 'fax may hold digits, spaces and ( ) + - . only' }) fax?: string;
+  @ApiPropertyOptional({ example: 'support@example.com' }) @IsOptional() @ValidateIf((_, v) => v !== '') @IsEmail() @MaxLength(254) email?: string;
+  @ApiPropertyOptional({ example: 'www.example.com' }) @IsOptional() @IsString() @MaxLength(200) website?: string;
+}
+
+export class CreateCompanyDto extends CompanyContactDto {
   @ApiProperty({ example: 'Northwind Balance' }) @IsString() @MinLength(2) @MaxLength(160) name!: string;
   @ApiProperty({ type: CompanyOwnerDto }) @IsDefined() @ValidateNested() @Type(() => CompanyOwnerDto) owner!: CompanyOwnerDto;
 }
 
-export class UpdateCompanyDto {
+export class UpdateCompanyDto extends CompanyContactDto {
   @ApiPropertyOptional() @IsOptional() @IsString() @MinLength(2) @MaxLength(160) name?: string;
   @ApiPropertyOptional({ enum: ['active', 'suspended'] }) @IsOptional() @IsIn(['active', 'suspended']) status?: CompanyStatus;
   @ApiProperty({ description: 'The version you read. A stale one is refused with VERSION_CONFLICT.' }) @IsInt() version!: number;
