@@ -34,6 +34,7 @@ function expectOk(r: { status: number; body: unknown }): void {
 const SIGNATURE_PNG =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 const PDF = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n');
+const LOGO_PNG = Buffer.from(SIGNATURE_PNG.split(',')[1], 'base64');
 
 async function ensureDatabase(url: string): Promise<void> {
   const u = new URL(url);
@@ -1596,6 +1597,117 @@ describe('Diagone API (e2e)', () => {
       ).toEqual([]);
     });
 
+    it('calendar rows carry the order number, patient, practice and test count the schedule shows', async () => {
+      const rows = (
+        await as('clinic').get(
+          '/scheduling/calendar?from=2020-01-01&to=2030-12-31',
+        )
+      ).body.data as {
+        orderId: string;
+        orderNumber: string;
+        patientId: string;
+        patientName: string;
+        practiceId: string;
+        practiceName: string;
+        patientCallConfirmed: boolean;
+        testCount: number;
+      }[];
+      expect(rows.length).toBeGreaterThan(0);
+      for (const r of rows) {
+        const o = (await as('clinic').get(`/orders/${r.orderId}`)).body.data;
+        const p = (await as('clinic').get(`/patients/${r.patientId}`)).body
+          .data;
+        expect(r.orderNumber).toBe(o.orderNumber);
+        expect(r.patientName).toBe(`${p.firstName} ${p.lastName}`);
+        expect(r.practiceId).toBe(S('pr_lakeside'));
+        expect(r.practiceName).toEqual(expect.any(String));
+        expect(r.patientCallConfirmed).toBe(o.patientCallConfirmed);
+        expect(r.testCount).toBe(o.tests.length);
+      }
+    });
+
+    it('capacity counts working technicians, sessions and holds per window', async () => {
+      type Win = {
+        windowId: string;
+        capacity: number;
+        booked: number;
+        free: number;
+      };
+      type Day = {
+        date: string;
+        locations: { locationId: string; windows: Win[] }[];
+      };
+      const cap = async (from: string, to: string, loc = '') =>
+        as('ops').get(
+          `/scheduling/capacity?from=${from}&to=${to}${loc && `&locationId=${loc}`}`,
+        );
+      const dec = await cap('2026-12-01', '2026-12-31');
+      expect(dec.status).toBe(200);
+      const days = dec.body.data as Day[];
+      expect(days.length).toBeGreaterThan(15);
+      expect(days.map((d) => d.date)).not.toContain('2026-12-25'); // a holiday
+      for (const d of days) {
+        expect([1, 2, 3, 4, 5]).toContain(
+          new Date(`${d.date}T12:00:00Z`).getUTCDay(),
+        );
+        for (const l of d.locations) {
+          expect(l.windows.map((w) => w.windowId)).toEqual([
+            'w1',
+            'w2',
+            'w3',
+            'w4',
+            'w5',
+          ]);
+          for (const w of l.windows) {
+            expect(w.booked + w.free).toBe(w.capacity);
+            expect(w.free).toBeGreaterThanOrEqual(0);
+          }
+        }
+      }
+      expect(
+        days.some((d) =>
+          d.locations.some((l) => l.windows.some((w) => w.booked > 0)),
+        ),
+      ).toBe(true);
+
+      // A day of leave takes one technician out of every window at their location, and back.
+      const jordan = (
+        (await as('ops').get('/reference')).body.data.technicians as {
+          id: string;
+          locationId: string;
+        }[]
+      ).find((t) => t.id === S('t_jordan'))!;
+      const ahead = (n: number) =>
+        new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+      const date = (
+        (await cap(ahead(40), ahead(50), jordan.locationId)).body.data as Day[]
+      )[0].date; // a business day the API itself counts
+      const windows = async () =>
+        ((await cap(date, date, jordan.locationId)).body.data as Day[])[0]
+          .locations[0].windows;
+      const before = await windows();
+      expectOk(
+        await as('ops')
+          .post(`/technicians/${jordan.id}/leave`)
+          .send({ date, reason: 'Capacity test' }),
+      );
+      expect((await windows()).map((w) => w.capacity)).toEqual(
+        before.map((w) => w.capacity - 1),
+      );
+      expectOk(
+        await as('ops').delete(`/technicians/${jordan.id}/leave/${date}`),
+      );
+      expect(await windows()).toEqual(before);
+
+      // Refused: no booking permission, a range over 62 days, an end before the start.
+      expect(
+        (await as('clinic').get(`/scheduling/capacity?from=${date}&to=${date}`))
+          .status,
+      ).toBe(403);
+      expect((await cap('2026-01-01', '2026-03-04')).status).toBe(400);
+      expect((await cap('2026-12-10', '2026-12-09')).status).toBe(400);
+    });
+
     it('masks contact details for roles without phi:view_contact', async () => {
       const r = await as('doctor').get(`/patients/${S('p_reyes')}`);
       expect(r.status).toBe(200);
@@ -2386,13 +2498,24 @@ describe('Diagone API (e2e)', () => {
         )
         .join(' ');
       for (const needle of [
-        orderId,
+        // The order number, never the internal ID; the company's letterhead.
+        fin.body.data.orderNumber,
+        'Demo operator',
+        'support@diagone.example',
         'Lakeside',
         'Vertigo for two weeks',
         'Vestibular rehab',
+        // The medical history and the patient's, technician's and doctor's signatures (P3).
+        'MEDICAL HISTORY',
+        'PATIENT',
+        'TECHNICIAN',
+        'DOCTOR',
         fin.body.data.report.finalizedBy.split(' ').pop(),
       ])
         expect(shown, needle).toContain(needle);
+      expect(shown).not.toContain(orderId);
+      expect(shown).not.toMatch(/Report version|Content hash/);
+      expect(shown).not.toMatch(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/);
       expect(
         (await outsiderGet(`/orders/${orderId}/documents/${doc.id}/download`))
           .status,
@@ -2706,6 +2829,19 @@ describe('Diagone API (e2e)', () => {
         (await as('ops').get(`/scheduling/calendar?from=${from}&to=${to}`)).body
           .data.length,
       ).toBeGreaterThan(0);
+      expect(
+        (
+          await as('nbOps').get(
+            `/scheduling/capacity?from=${from}&to=${from}&locationId=${S('dl_austin_s')}`,
+          )
+        ).status,
+      ).toBe(404);
+      const nbCap = (
+        await as('nbOps').get(`/scheduling/capacity?from=${from}&to=${to}`)
+      ).body.data as { locations: { locationId: string }[] }[];
+      expect(
+        new Set(nbCap.flatMap((d) => d.locations.map((l) => l.locationId))),
+      ).toEqual(new Set([S('dl_nb_tulsa')]));
       expect((await as('nbOps').get('/slot-configs')).body.data).toEqual([]);
       expect(
         (
@@ -2984,6 +3120,24 @@ describe('Diagone API (e2e)', () => {
             )
           ).status,
         ).toBe(404);
+        expect(
+          (await as(who).get(`/admin/companies/${S('co_default')}/logo`))
+            .status,
+        ).toBe(404);
+        expect(
+          (
+            await as(who)
+              .put(`/admin/companies/${S('co_second')}/logo`)
+              .attach('file', LOGO_PNG, {
+                filename: 'logo.png',
+                contentType: 'image/png',
+              })
+          ).status,
+        ).toBe(404);
+        expect(
+          (await as(who).delete(`/admin/companies/${S('co_second')}/logo`))
+            .status,
+        ).toBe(404);
       }
       expect((await http.get(`${API}/admin/companies`)).status).toBe(401);
       expect(
@@ -3216,6 +3370,110 @@ describe('Diagone API (e2e)', () => {
           'Company reactivated',
           'Company renamed',
         ]),
+      );
+    });
+
+    it('sets the report letterhead: contact details and a logo checked by content (P3, SA6)', async () => {
+      const bin = (
+        res: { on: (e: string, f: (c?: Buffer) => void) => void },
+        cb: (e: Error | null, b: Buffer) => void,
+      ) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c) => chunks.push(c!));
+        res.on('end', () => cb(null, Buffer.concat(chunks)));
+      };
+      const id = S('co_second');
+      const before = (await as('super').get(`/admin/companies/${id}`)).body
+        .data;
+      expect(before).toMatchObject({ hasLogo: false });
+      expect(
+        (
+          await as('super')
+            .patch(`/admin/companies/${id}`)
+            .send({ email: 'not-an-email', version: before.version })
+        ).status,
+      ).toBe(400);
+      expect(
+        (
+          await as('super')
+            .patch(`/admin/companies/${id}`)
+            .send({ phone: 'call me', version: before.version })
+        ).status,
+      ).toBe(400);
+      const saved = await as('super').patch(`/admin/companies/${id}`).send({
+        phone: '(405) 555-0199',
+        fax: '(405) 555-0198',
+        email: 'Front@Northwind-Balance.example',
+        website: 'www.northwind-balance.example',
+        version: before.version,
+      });
+      expect(saved.status).toBe(200);
+      expect(saved.body.data).toMatchObject({
+        phone: '(405) 555-0199',
+        fax: '(405) 555-0198',
+        email: 'front@northwind-balance.example',
+        website: 'www.northwind-balance.example',
+      });
+      // An empty string clears a field.
+      const cleared = await as('super')
+        .patch(`/admin/companies/${id}`)
+        .send({ fax: '', version: saved.body.data.version });
+      expect(cleared.body.data.fax).toBe('');
+
+      // The logo is checked by content, not by name.
+      const fake = await as('super')
+        .put(`/admin/companies/${id}/logo`)
+        .attach('file', PDF, {
+          filename: 'logo.png',
+          contentType: 'image/png',
+        });
+      expect(fake.status).toBe(415);
+      expect(
+        (
+          await as('super')
+            .put(`/admin/companies/${S('co_missing')}/logo`)
+            .attach('file', LOGO_PNG, {
+              filename: 'logo.png',
+              contentType: 'image/png',
+            })
+        ).status,
+      ).toBe(404);
+      const up = await as('super')
+        .put(`/admin/companies/${id}/logo`)
+        .attach('file', LOGO_PNG, {
+          filename: 'logo.png',
+          contentType: 'image/png',
+        });
+      expect(up.status).toBe(200);
+      expect(up.body.data.hasLogo).toBe(true);
+      const img = await as('super')
+        .get(`/admin/companies/${id}/logo`)
+        .buffer(true)
+        .parse(bin as never);
+      expect(img.status).toBe(200);
+      expect(img.headers['content-type']).toContain('image/png');
+      expect((img.body as Buffer).equals(LOGO_PNG)).toBe(true);
+      const removed = await as('super').delete(`/admin/companies/${id}/logo`);
+      expect(removed.body.data.hasLogo).toBe(false);
+      expect(
+        (await as('super').get(`/admin/companies/${id}/logo`)).status,
+      ).toBe(404);
+
+      // Audit text names the fields, never their values.
+      const events = await app
+        .get(DataSource)
+        .getRepository(AuditEventEntity)
+        .find({ where: { entityId: id } });
+      const actions = events.map((e) => e.action);
+      expect(actions).toEqual(
+        expect.arrayContaining([
+          'Company letterhead updated',
+          'Company logo updated',
+          'Company logo removed',
+        ]),
+      );
+      expect(JSON.stringify(events)).not.toMatch(
+        /555-0199|northwind-balance\.example/,
       );
     });
 

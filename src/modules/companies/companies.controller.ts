@@ -1,15 +1,30 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Header,
   HttpCode,
   Param,
   Patch,
   Post,
+  Put,
   Query,
+  Res,
+  StreamableFile,
+  UploadedFile,
+  UseInterceptors,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { FileInterceptor } from '@nestjs/platform-express';
+import {
+  ApiBearerAuth,
+  ApiBody,
+  ApiConsumes,
+  ApiOperation,
+  ApiTags,
+} from '@nestjs/swagger';
+import type { Response } from 'express';
+import { FileTypePipe, uploadOptions } from '../../common/upload';
 import type { AuthUser } from '../../common/auth-user';
 import {
   CurrentUser,
@@ -24,6 +39,8 @@ import {
   UpdateCompanyDto,
 } from './companies.dto';
 import { CompaniesService } from './companies.service';
+
+const LOGO_TYPES = new FileTypePipe(['image/png', 'image/jpeg']);
 
 /** Super Admin only. Everyone else gets 404 (SA6). */
 @ApiTags('Super admin')
@@ -101,5 +118,44 @@ export class CompaniesController {
         'pass the link to the owner yourself.',
       ),
     );
+  }
+
+  @Put('companies/:id/logo')
+  @UseInterceptors(FileInterceptor('file', uploadOptions))
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['file'],
+      properties: { file: { type: 'string', format: 'binary' } },
+    },
+  })
+  @ApiOperation({
+    summary:
+      'Set the report letterhead logo (PNG or JPEG, checked by content, up to 1 MB).',
+  })
+  setLogo(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @UploadedFile(LOGO_TYPES) file: Express.Multer.File,
+  ) {
+    return this.companies.setLogo(user, id, file);
+  }
+
+  @Delete('companies/:id/logo')
+  removeLogo(@CurrentUser() user: AuthUser, @Param('id') id: string) {
+    return this.companies.removeLogo(user, id);
+  }
+
+  @Get('companies/:id/logo')
+  @ApiOperation({ summary: 'The letterhead logo image. 404 when none is set.' })
+  async logo(
+    @Param('id') id: string,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const f = await this.companies.logo(id);
+    res.setHeader('Content-Type', f.contentType);
+    res.setHeader('Cache-Control', 'no-store');
+    return new StreamableFile(f.data);
   }
 }
