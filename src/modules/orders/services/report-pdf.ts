@@ -232,8 +232,9 @@ export function buildReportPdf(d: ReportPdfData): Promise<Buffer> {
       );
 
     /* ---------------------------------------------------------------- helpers */
-    const heading = (t: string) => {
-      ensure(48);
+    /** A section heading; `keep` is the height of what must follow it on the same page. */
+    const heading = (t: string, keep = 30) => {
+      ensure(48 + keep);
       doc.moveDown(1);
       doc
         .font('Helvetica-Bold')
@@ -303,7 +304,7 @@ export function buildReportPdf(d: ReportPdfData): Promise<Buffer> {
     ]);
 
     /* ---------------------------------------------------------------- tests */
-    heading('Tests');
+    heading('Tests', 50);
     const cols = [
       { t: 'Code', w: 70 },
       { t: 'Test', w: width - 70 - 60 - 90 },
@@ -374,7 +375,11 @@ export function buildReportPdf(d: ReportPdfData): Promise<Buffer> {
         const a = byId.get(q.id);
         if (!a) continue; // Not shown to the patient (a follow-up whose condition was not met).
         n += 1;
-        const answer = a.value.split('|').filter(Boolean).join(', ');
+        // Yes/no answers are stored lower-case ("yes"); print them as words.
+        const answer =
+          q.type === 'yes_no'
+            ? titleCase(a.value)
+            : a.value.split('|').filter(Boolean).join(', ');
         const qh = doc
           .font('Helvetica-Bold')
           .fontSize(9.5)
@@ -487,7 +492,7 @@ export function buildReportPdf(d: ReportPdfData): Promise<Buffer> {
     };
 
     if (d.signatures.length) {
-      heading('Signatures');
+      heading('Signatures', 122);
       const gap = 16;
       const w = (width - gap) / 2;
       const h = 112;
@@ -502,7 +507,7 @@ export function buildReportPdf(d: ReportPdfData): Promise<Buffer> {
     }
 
     ensure(190);
-    heading('Doctor confirmation');
+    heading('Doctor confirmation', 150);
     doc
       .font('Helvetica')
       .fontSize(9.5)

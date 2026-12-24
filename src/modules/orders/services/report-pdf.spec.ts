@@ -72,7 +72,7 @@ const data = (over: Partial<ReportPdfData> = {}): ReportPdfData => ({
       { id: 'q3', prompt: 'Hidden follow-up', type: 'text', required: false },
     ],
     answers: [
-      { questionId: 'q1', value: 'Yes' },
+      { questionId: 'q1', value: 'yes' },
       { questionId: 'q2', value: 'Falls|Clumsiness' },
     ],
   },
@@ -146,6 +146,7 @@ describe('buildReportPdf', () => {
       'MEDICAL HISTORY',
       'Do you currently experience any dizziness?',
       'Falls, Clumsiness',
+      'Yes',
       'PATIENT',
       'TECHNICIAN',
       'DOCTOR',
