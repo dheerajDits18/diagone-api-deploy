@@ -135,7 +135,7 @@ export function buildReportPdf(d: ReportPdfData): Promise<Buffer> {
       .font('Helvetica')
       .fontSize(20)
       .fillColor(C.accent)
-      .text('Vestibular Diagnosis Report', left + 16, headTop + 14, {
+      .text('Vestibular Diagnosis Report', left, headTop, {
         width: textW,
       });
     doc.moveDown(0.35);
@@ -158,8 +158,8 @@ export function buildReportPdf(d: ReportPdfData): Promise<Buffer> {
         .text(d.company.website, { width: textW, underline: true });
     const textBottom = doc.y;
 
-    const logoX = left + width - logoBox.w - 16;
-    const logoY = headTop + 16;
+    const logoX = left + width - logoBox.w;
+    const logoY = headTop + 2;
     let drewLogo = false;
     if (d.company.logo) {
       try {
@@ -206,7 +206,7 @@ export function buildReportPdf(d: ReportPdfData): Promise<Buffer> {
           align: 'center',
         });
     }
-    const headBottom = Math.max(textBottom, logoY + logoBox.h) + 14;
+    const headBottom = Math.max(textBottom, logoY + logoBox.h) + 4;
 
     // Order line under the letterhead.
     doc.y = headBottom + 10;
