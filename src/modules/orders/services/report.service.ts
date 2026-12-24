@@ -192,37 +192,32 @@ export class ReportService {
         ? await this.storage.get(company.logoKey).catch(() => null)
         : null;
       const window = TIME_WINDOWS.find((w) => w.id === o.appointment?.windowId);
-      const testName = (orderTestId: string | null) => {
-        const t = o.tests.find((x) => x.id === orderTestId);
-        return t ? (codes.get(t.testId)?.name ?? t.testId) : 'Test';
-      };
       const sigs = (o.signatures ?? [])
         .slice()
         .sort((a, b) => +a.signedAt - +b.signedAt);
-      const pdfSig = (
-        s: (typeof sigs)[number],
-        label: string,
-      ): PdfSignature => ({
-        label,
-        role: s.signerRole.charAt(0).toUpperCase() + s.signerRole.slice(1),
-        name: s.signerName,
-        signedAt: s.signedAt,
-        image: s.image,
-        device: s.device,
-      });
-      const signatures: PdfSignature[] = [
-        ...sigs
-          .filter((s) => s.purpose === 'medical_history')
-          .map((s) => pdfSig(s, 'Medical history')),
-        ...sigs
-          .filter((s) => s.purpose === 'testing_information' && s.locked)
-          .map((s) => pdfSig(s, 'Testing information')),
-        ...sigs
-          .filter((s) => s.purpose === 'declination')
-          .map((s) =>
-            pdfSig(s, `Declination: ${testName(s.orderTestId)}`),
-          ),
-      ];
+      // One patient and one technician signature go on the report: the ones that closed the testing
+      // package, or the medical history ones when that is all there is.
+      const latest = (role: 'patient' | 'technician'): PdfSignature | null => {
+        const pick = (purpose: string) =>
+          sigs
+            .filter(
+              (s) =>
+                s.signerRole === role &&
+                s.purpose === purpose &&
+                (purpose !== 'testing_information' || s.locked),
+            )
+            .pop();
+        const s = pick('testing_information') ?? pick('medical_history');
+        return s
+          ? {
+              role,
+              name: s.signerName,
+              signedAt: s.signedAt,
+              image: s.image,
+              device: s.device,
+            }
+          : null;
+      };
       const pdf = await buildReportPdf({
         company: {
           name: company.name,
@@ -234,7 +229,6 @@ export class ReportService {
         },
         orderNumber: o.orderNumber,
         timeZone: location.timeZone,
-        reportVersion: o.report.reportVersion,
         practice: {
           name: practice.name,
           phone: practice.phone,
@@ -268,13 +262,13 @@ export class ReportService {
             ? { questions: questionSet.questions, answers: history.answers }
             : null,
         form,
-        signatures,
+        patientSignature: latest('patient'),
+        technicianSignature: latest('technician'),
         signer: {
           name: sig.signerName,
           signedAt: sig.signedAt,
           image: sig.image,
           device: sig.device,
-          contentHash: sig.contentHash,
         },
       });
       const fileName = `Final_report_${o.orderNumber}_v${o.report.reportVersion}.pdf`;

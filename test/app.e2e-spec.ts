@@ -2514,6 +2514,7 @@ describe('Diagone API (e2e)', () => {
       ])
         expect(shown, needle).toContain(needle);
       expect(shown).not.toContain(orderId);
+      expect(shown).not.toMatch(/Report version|Content hash/);
       expect(shown).not.toMatch(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/);
       expect(
         (await outsiderGet(`/orders/${orderId}/documents/${doc.id}/download`))

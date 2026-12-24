@@ -29,7 +29,6 @@ const data = (over: Partial<ReportPdfData> = {}): ReportPdfData => ({
   },
   orderNumber: 'DG-24201',
   timeZone: 'America/Chicago',
-  reportVersion: 1,
   practice: { name: 'Lakeside ENT', phone: '', fax: '' },
   patient: {
     name: 'Synthetic Patient',
@@ -77,30 +76,25 @@ const data = (over: Partial<ReportPdfData> = {}): ReportPdfData => ({
     ],
   },
   form: new Proxy({}, { get: () => '' }) as never,
-  signatures: [
-    {
-      label: 'Medical history',
-      role: 'Patient',
-      name: 'Synthetic Patient',
-      signedAt: new Date('2026-12-24T15:00:00Z'),
-      image: PNG,
-      device: 'Tablet',
-    },
-    {
-      label: 'Medical history',
-      role: 'Technician',
-      name: 'Jordan Lee',
-      signedAt: new Date('2026-12-24T15:01:00Z'),
-      image: PNG,
-      device: 'Tablet',
-    },
-  ],
+  patientSignature: {
+    role: 'patient',
+    name: 'Synthetic Patient',
+    signedAt: new Date('2026-12-24T15:00:00Z'),
+    image: PNG,
+    device: 'Tablet',
+  },
+  technicianSignature: {
+    role: 'technician',
+    name: 'Jordan Lee',
+    signedAt: new Date('2026-12-24T15:01:00Z'),
+    image: PNG,
+    device: 'Tablet',
+  },
   signer: {
     name: 'Dr Test',
     signedAt: new Date('2026-12-24T16:05:00Z'),
     image: PNG,
     device: 'Web portal',
-    contentHash: 'h',
   },
   ...over,
 });
@@ -155,6 +149,9 @@ describe('buildReportPdf', () => {
     ])
       expect(shown, needle).toContain(needle);
     expect(shown).not.toContain('Hidden follow-up');
+    // Left out on purpose: the report version and the content hash.
+    expect(shown).not.toContain('Report version');
+    expect(shown).not.toContain('Content hash');
   });
 
   it('leaves out empty contact lines and still builds with a logo or an unreadable one', async () => {

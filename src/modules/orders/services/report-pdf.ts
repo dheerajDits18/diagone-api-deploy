@@ -3,8 +3,6 @@ import type { Question } from '../../../contracts/domain';
 import type { DiagnosisForm } from '../../../database/entities';
 
 export interface PdfSignature {
-  /** What was signed, e.g. "Medical history". */
-  label: string;
   /** Who signed, e.g. "Patient". */
   role: string;
   name: string;
@@ -28,7 +26,6 @@ export interface ReportPdfData {
   orderNumber: string;
   /** IANA zone the times are shown in: the testing location's. */
   timeZone: string;
-  reportVersion: number;
   practice: { name: string; phone: string; fax: string };
   patient: { name: string; dob: string; mrn: string; gender?: string };
   visit: { date: string; time: string; locationName: string };
@@ -50,14 +47,14 @@ export interface ReportPdfData {
     answers: { questionId: string; value: string; explanation?: string }[];
   } | null;
   form: DiagnosisForm;
-  /** Patient, technician and declination signatures, in the order they belong on the page. */
-  signatures: PdfSignature[];
+  /** Shown side by side with the doctor's at the end of the report; null when missing. */
+  patientSignature: PdfSignature | null;
+  technicianSignature: PdfSignature | null;
   signer: {
     name: string;
     signedAt: Date;
     image?: string | null;
     device: string;
-    contentHash: string;
   };
 }
 
@@ -210,11 +207,6 @@ export function buildReportPdf(d: ReportPdfData): Promise<Buffer> {
         });
     }
     const headBottom = Math.max(textBottom, logoY + logoBox.h) + 14;
-    doc
-      .roundedRect(left, headTop, width, headBottom - headTop, 6)
-      .lineWidth(0.75)
-      .strokeColor(C.hairline)
-      .stroke();
 
     // Order line under the letterhead.
     doc.y = headBottom + 10;
@@ -227,9 +219,7 @@ export function buildReportPdf(d: ReportPdfData): Promise<Buffer> {
       })
       .font('Helvetica')
       .fillColor(C.muted)
-      .text(
-        `   |   Report version ${d.reportVersion}   |   Signed ${formatSignedAt(d.signer.signedAt, d.timeZone)}`,
-      );
+      .text(`   |   Signed ${formatSignedAt(d.signer.signedAt, d.timeZone)}`);
 
     /* ---------------------------------------------------------------- helpers */
     /** A section heading; `keep` is the height of what must follow it on the same page. */
@@ -428,31 +418,26 @@ export function buildReportPdf(d: ReportPdfData): Promise<Buffer> {
     row('Recommendation', text(f.recommendation));
 
     /* ---------------------------------------------------------------- signatures */
-    const box = (
-      s: PdfSignature,
+    /** One signature: the drawn image over a line, then who signed and when. */
+    const signature = (
+      s: PdfSignature | null,
+      role: string,
       x: number,
       y: number,
       w: number,
-      h: number,
+      note?: string,
     ) => {
-      doc
-        .roundedRect(x, y, w, h, 5)
-        .lineWidth(0.75)
-        .strokeColor(C.hairline)
-        .stroke();
       doc
         .font('Helvetica-Bold')
         .fontSize(9)
         .fillColor(C.muted)
-        .text(`${s.role.toUpperCase()}  |  ${s.label}`, x + 10, y + 8, {
-          width: w - 20,
-        });
-      const img = imageOf(s.image);
-      const imgY = y + 24;
+        .text(role.toUpperCase(), x, y, { width: w, characterSpacing: 0.4 });
+      const imgY = y + 16;
+      const img = imageOf(s?.image);
       let drawn = false;
       if (img) {
         try {
-          doc.image(img, x + 10, imgY, { fit: [w - 20, 46], valign: 'center' });
+          doc.image(img, x, imgY, { fit: [w, 46], valign: 'bottom' });
           drawn = true;
         } catch {
           // An unreadable image does not block the report; the signed record still holds it.
@@ -463,79 +448,57 @@ export function buildReportPdf(d: ReportPdfData): Promise<Buffer> {
           .font('Helvetica-Oblique')
           .fontSize(9)
           .fillColor(C.subtle)
-          .text('Confirmed electronically', x + 10, imgY + 18, {
-            width: w - 20,
+          .text(s ? 'Confirmed electronically' : 'Not signed', x, imgY + 30, {
+            width: w,
           });
       doc
-        .moveTo(x + 10, imgY + 50)
-        .lineTo(x + w - 10, imgY + 50)
-        .lineWidth(0.5)
-        .strokeColor(C.hairline)
+        .moveTo(x, imgY + 50)
+        .lineTo(x + w, imgY + 50)
+        .lineWidth(0.75)
+        .strokeColor(C.muted)
         .stroke();
+      if (!s) return;
       doc
         .font('Helvetica-Bold')
         .fontSize(9.5)
         .fillColor(C.ink)
-        .text(s.name, x + 10, imgY + 55, { width: w - 20 });
+        .text(s.name, x, imgY + 56, { width: w });
       doc
         .font('Helvetica')
         .fontSize(8.5)
         .fillColor(C.muted)
-        .text(
-          `${formatSignedAt(s.signedAt, d.timeZone)}  |  ${s.device}`,
-          x + 10,
-          doc.y + 1,
-          {
-            width: w - 20,
-          },
-        );
+        .text(formatSignedAt(s.signedAt, d.timeZone), x, doc.y + 1, {
+          width: w,
+        })
+        .text(s.device, x, doc.y, { width: w });
+      if (note)
+        doc
+          .font('Helvetica-Oblique')
+          .fontSize(8.5)
+          .fillColor(C.muted)
+          .text(note, x, doc.y + 2, { width: w });
     };
 
-    if (d.signatures.length) {
-      heading('Signatures', 122);
-      const gap = 16;
-      const w = (width - gap) / 2;
-      const h = 112;
-      for (let i = 0; i < d.signatures.length; i += 2) {
-        ensure(h + 10);
-        const y = doc.y;
-        box(d.signatures[i], left, y, w, h);
-        if (d.signatures[i + 1])
-          box(d.signatures[i + 1], left + w + gap, y, w, h);
-        doc.y = y + h + 10;
-      }
-    }
-
-    ensure(190);
-    heading('Doctor confirmation', 150);
-    doc
-      .font('Helvetica')
-      .fontSize(9.5)
-      .fillColor(C.ink)
-      .text('I have read and confirmed this report.', left, doc.y, { width });
-    doc.y += 8;
-    const sw = (width - 16) / 2;
-    const boxY = doc.y;
-    box(
-      {
-        label: 'Final report',
-        role: 'Doctor',
-        name: d.signer.name,
-        signedAt: d.signer.signedAt,
-        image: d.signer.image,
-        device: d.signer.device,
-      },
-      left,
-      boxY,
-      sw,
-      112,
+    heading('Signatures', 140);
+    const gap = 24;
+    const colW = (width - gap * 2) / 3;
+    const sigY = doc.y + 4;
+    signature(d.patientSignature, 'Patient', left, sigY, colW);
+    signature(
+      d.technicianSignature,
+      'Technician',
+      left + colW + gap,
+      sigY,
+      colW,
     );
-    doc.y = boxY + 120;
-    doc
-      .font('Helvetica')
-      .fontSize(8)
-      .fillColor(C.subtle)
-      .text(`Content hash: ${d.signer.contentHash}`, left, doc.y, { width });
+    signature(
+      { role: 'Doctor', ...d.signer },
+      'Doctor',
+      left + (colW + gap) * 2,
+      sigY,
+      colW,
+      'I have read and confirmed this report.',
+    );
 
     /* ---------------------------------------------------------------- footer */
     const range = doc.bufferedPageRange();
