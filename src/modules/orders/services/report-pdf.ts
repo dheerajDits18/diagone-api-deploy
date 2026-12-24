@@ -3,7 +3,9 @@ import type { DiagnosisForm } from '../../../database/entities';
 
 export interface ReportPdfData {
   operatorName: string;
-  orderId: string;
+  orderNumber: string;
+  /** IANA zone the signing time is shown in: the testing location's. */
+  timeZone: string;
   reportVersion: number;
   practice: { name: string; phone: string; fax: string };
   patient: { name: string; dob: string; mrn: string };
@@ -17,10 +19,20 @@ export interface ReportPdfData {
 const yn = (v: boolean) => (v ? 'Yes' : 'No');
 const text = (v: string) => (v && v.trim() ? v : 'Not entered');
 
+/** "Dec 24, 2026, 10:15 AM CST" in the given zone; UTC if the zone is not a valid IANA name. */
+export function formatSignedAt(at: Date, timeZone: string): string {
+  const opts: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' };
+  try {
+    return at.toLocaleString('en-US', { ...opts, timeZone });
+  } catch {
+    return at.toLocaleString('en-US', { ...opts, timeZone: 'UTC' });
+  }
+}
+
 /** The signed report as a PDF. Built only from saved data; the layout is plain on purpose. */
 export function buildReportPdf(d: ReportPdfData): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    const doc = new PDFDocument({ size: 'LETTER', margin: 54, info: { Title: `Diagnosis report ${d.orderId}`, Author: d.signer.name }, compress: process.env.NODE_ENV !== 'test' });
+    const doc = new PDFDocument({ size: 'LETTER', margin: 54, info: { Title: `Diagnosis report ${d.orderNumber}`, Author: d.signer.name }, compress: process.env.NODE_ENV !== 'test' });
     const chunks: Buffer[] = [];
     doc.on('data', (c: Buffer) => chunks.push(c));
     doc.on('end', () => resolve(Buffer.concat(chunks)));
@@ -43,7 +55,7 @@ export function buildReportPdf(d: ReportPdfData): Promise<Buffer> {
 
     doc.font('Helvetica-Bold').fontSize(18).fillColor('#101828').text('Vestibular Diagnosis Report', left, 54, { width });
     doc.font('Helvetica').fontSize(10).fillColor('#475467').text(d.operatorName).fillColor('#101828');
-    doc.moveDown(0.3).text(`Order ${d.orderId}  |  Report version ${d.reportVersion}`);
+    doc.moveDown(0.3).text(`Order ${d.orderNumber}  |  Report version ${d.reportVersion}`);
 
     heading('Patient and visit');
     row('Practice', d.practice.name);
@@ -95,7 +107,7 @@ export function buildReportPdf(d: ReportPdfData): Promise<Buffer> {
       }
     }
     row('Signed by', d.signer.name);
-    row('Signed at', d.signer.signedAt.toISOString());
+    row('Signed at', formatSignedAt(d.signer.signedAt, d.timeZone));
     row('Device', d.signer.device);
     row('Content hash', d.signer.contentHash);
     doc.end();

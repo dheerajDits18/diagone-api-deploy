@@ -176,7 +176,8 @@ export class ReportService {
       const window = TIME_WINDOWS.find((w) => w.id === o.appointment?.windowId);
       const pdf = await buildReportPdf({
         operatorName: operatorName ?? 'Diagone',
-        orderId: o.id,
+        orderNumber: o.orderNumber,
+        timeZone: location.timeZone,
         reportVersion: o.report.reportVersion,
         practice: {
           name: practice.name,
