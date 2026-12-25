@@ -3477,6 +3477,161 @@ describe('Diagone API (e2e)', () => {
       );
     });
 
+    it("a company's owner edits its own logo and contact details, and nothing else (SA13)", async () => {
+      const bin = (
+        res: { on: (e: string, f: (c?: Buffer) => void) => void },
+        cb: (e: Error | null, b: Buffer) => void,
+      ) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c) => chunks.push(c!));
+        res.on('end', () => cb(null, Buffer.concat(chunks)));
+      };
+      const mine = await as('owner').get('/company');
+      expectOk(mine);
+      expect(mine.body.data).toMatchObject({ id: S('co_default') });
+      // A profile, not the Super Admin's record: no owner or user count.
+      expect(Object.keys(mine.body.data).sort()).toEqual(
+        [
+          'email',
+          'fax',
+          'hasLogo',
+          'id',
+          'name',
+          'phone',
+          'version',
+          'website',
+        ].sort(),
+      );
+      const before = mine.body.data;
+
+      // Only the owner holds the permission; a Super Admin has no company.
+      for (const who of ['ops', 'clinic', 'doctor', 'tech', 'super']) {
+        expect((await as(who).get('/company')).status, who).toBe(403);
+        expect(
+          (
+            await as(who)
+              .patch('/company')
+              .send({ phone: '(512) 555-0111', version: before.version })
+          ).status,
+          who,
+        ).toBe(403);
+        expect(
+          (
+            await as(who).put('/company/logo').attach('file', LOGO_PNG, {
+              filename: 'logo.png',
+              contentType: 'image/png',
+            })
+          ).status,
+          who,
+        ).toBe(403);
+        expect((await as(who).delete('/company/logo')).status, who).toBe(403);
+        expect((await as(who).get('/company/logo')).status, who).toBe(403);
+      }
+
+      // The name and the status stay a Super Admin's (SA6); a stale version is refused.
+      for (const extra of [{ name: 'Renamed' }, { status: 'suspended' }]) {
+        expect(
+          (
+            await as('owner')
+              .patch('/company')
+              .send({ ...extra, version: before.version })
+          ).status,
+        ).toBe(400);
+      }
+      expect(
+        (
+          await as('owner')
+            .patch('/company')
+            .send({ phone: 'call me', version: before.version })
+        ).status,
+      ).toBe(400);
+      expect(
+        (
+          await as('owner')
+            .patch('/company')
+            .send({ phone: '(512) 555-0111', version: before.version - 1 })
+        ).status,
+      ).toBe(409);
+
+      const saved = await as('owner')
+        .patch('/company')
+        .send({ phone: '(512) 555-0111', version: before.version });
+      expectOk(saved);
+      expect(saved.body.data).toMatchObject({
+        phone: '(512) 555-0111',
+        name: before.name,
+      });
+      // The Super Admin sees the same change.
+      expect(
+        (await as('super').get(`/admin/companies/${S('co_default')}`)).body.data
+          .phone,
+      ).toBe('(512) 555-0111');
+
+      // Logo: checked by content, then set, read back and removed.
+      expect(
+        (
+          await as('owner').put('/company/logo').attach('file', PDF, {
+            filename: 'logo.png',
+            contentType: 'image/png',
+          })
+        ).status,
+      ).toBe(415);
+      const up = await as('owner')
+        .put('/company/logo')
+        .attach('file', LOGO_PNG, {
+          filename: 'logo.png',
+          contentType: 'image/png',
+        });
+      expectOk(up);
+      expect(up.body.data.hasLogo).toBe(true);
+      const img = await as('owner')
+        .get('/company/logo')
+        .buffer(true)
+        .parse(bin as never);
+      expect(img.status).toBe(200);
+      expect(img.headers['content-type']).toContain('image/png');
+      expect((img.body as Buffer).equals(LOGO_PNG)).toBe(true);
+
+      // Out of scope: another company's owner reaches only their own company, never this one.
+      const theirs = await as('nbOwner').get('/company');
+      expectOk(theirs);
+      expect(theirs.body.data.id).toBe(S('co_second'));
+      expect(theirs.body.data.hasLogo).toBe(false);
+      expect((await as('nbOwner').get('/company/logo')).status).toBe(404);
+      expectOk(
+        await as('nbOwner')
+          .patch('/company')
+          .send({ phone: '(918) 555-0123', version: theirs.body.data.version }),
+      );
+      expect((await as('owner').get('/company')).body.data.phone).toBe(
+        '(512) 555-0111',
+      );
+
+      const removed = await as('owner').delete('/company/logo');
+      expectOk(removed);
+      expect(removed.body.data.hasLogo).toBe(false);
+      expect((await as('owner').get('/company/logo')).status).toBe(404);
+
+      // Audit text names the fields, never their values. Put the phone back for later tests.
+      const events = await app
+        .get(DataSource)
+        .getRepository(AuditEventEntity)
+        .find({ where: { entityId: S('co_default') } });
+      expect(events.map((e) => e.action)).toEqual(
+        expect.arrayContaining([
+          'Company letterhead updated',
+          'Company logo updated',
+          'Company logo removed',
+        ]),
+      );
+      expect(JSON.stringify(events)).not.toMatch(/555-0111/);
+      expectOk(
+        await as('owner')
+          .patch('/company')
+          .send({ phone: before.phone, version: removed.body.data.version }),
+      );
+    });
+
     it('the dashboard shows counts and platform events, never patient data (SA6, D2)', async () => {
       const o = (await as('super').get('/admin/overview')).body.data;
       expect(o.companies.total).toBeGreaterThanOrEqual(4);
