@@ -684,6 +684,15 @@ export interface Company {
   hasLogo: boolean;
 }
 
+/**
+ * A company's own view of its profile (GET /company): what its reports are headed with.
+ * The name is shown but only a Super Admin changes it (SA6).
+ */
+export type CompanyProfile = Pick<
+  Company,
+  'id' | 'name' | 'version' | 'phone' | 'fax' | 'email' | 'website' | 'hasLogo'
+>;
+
 /** Figures for the Super Admin's dashboard. */
 export interface PlatformOverview {
   companies: { total: number; active: number; suspended: number };

@@ -142,6 +142,11 @@ export const PERMISSION_INFO: Record<
     'Manage roles & permissions',
     'Create custom roles, clone built-in ones and choose their permissions.',
   ],
+  'company:profile': [
+    'Company',
+    'Edit company profile',
+    "Change the company's logo and contact details shown on its reports.",
+  ],
   'company:manage': [
     'Platform',
     'Manage companies',
@@ -278,6 +283,7 @@ BUILT_IN_ROLES.push({
       'user:manage',
       'role:manage',
       'practice:admin',
+      'company:profile',
     ]),
   ],
 });

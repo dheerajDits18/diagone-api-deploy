@@ -54,6 +54,7 @@ export const BUILT_IN_PERMISSIONS = [
   'practice:admin',
   'user:manage',
   'role:manage',
+  'company:profile',
   'company:manage',
   'catalog:manage',
   'user:impersonate',

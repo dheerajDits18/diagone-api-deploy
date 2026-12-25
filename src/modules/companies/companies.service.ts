@@ -11,11 +11,12 @@ import {
 import type { InvitationResult } from '../../contracts/auth';
 import type {
   Company,
+  CompanyProfile,
   CompanyStatus,
   InvitationState,
   PlatformOverview,
 } from '../../contracts/domain';
-import type { AuthUser } from '../../common/auth-user';
+import { companyOf, type AuthUser } from '../../common/auth-user';
 import { AppException, conflict, notFound } from '../../common/errors';
 import { HttpStatus } from '@nestjs/common';
 import { Paged } from '../../common/interceptors/response.interceptor';
@@ -40,6 +41,7 @@ import type {
   CreateCompanyDto,
   ListCompaniesQueryDto,
   UpdateCompanyDto,
+  UpdateCompanyProfileDto,
 } from './companies.dto';
 
 /**
@@ -117,6 +119,17 @@ const toCompany = (r: CompanyRow): Company => ({
     : null,
 });
 
+const toProfile = (c: Company): CompanyProfile => ({
+  id: c.id,
+  name: c.name,
+  version: c.version,
+  phone: c.phone,
+  fax: c.fax,
+  email: c.email,
+  website: c.website,
+  hasLogo: c.hasLogo,
+});
+
 const nameKey = (name: string) => name.trim().toLowerCase();
 
 const CONTACT_FIELDS = ['phone', 'fax', 'email', 'website'] as const;
@@ -140,7 +153,11 @@ export const MAX_LOGO_BYTES = 1024 * 1024;
 const nameTaken = () =>
   conflict('CONFLICT_UNIQUE', 'A company with this name already exists.');
 
-/** Companies, for Super Admins only (the controller is @PlatformAdmin). Never reads patients or orders (D2). */
+/**
+ * Companies. A Super Admin manages every company (the /admin controller is @PlatformAdmin); a company's
+ * owner edits only its own profile, the `...Own` methods, which take the company from the caller (SA13).
+ * Never reads patients or orders (D2).
+ */
 @Injectable()
 export class CompaniesService {
   constructor(
@@ -400,6 +417,35 @@ export class CompaniesService {
       throw notFound('Logo');
     });
     return { data, contentType: sniffContentType(data) };
+  }
+
+  /* A company's own profile (SA13). companyOf answers 404 to a Super Admin, who has no company. */
+
+  async ownProfile(actor: AuthUser): Promise<CompanyProfile> {
+    return toProfile(await this.get(companyOf(actor)));
+  }
+
+  /** Contact details only: the DTO refuses a name or a status, which stay a Super Admin's (SA6). */
+  async updateOwnProfile(
+    actor: AuthUser,
+    dto: UpdateCompanyProfileDto,
+  ): Promise<CompanyProfile> {
+    return toProfile(await this.update(actor, companyOf(actor), dto));
+  }
+
+  async setOwnLogo(
+    actor: AuthUser,
+    file: Express.Multer.File,
+  ): Promise<CompanyProfile> {
+    return toProfile(await this.setLogo(actor, companyOf(actor), file));
+  }
+
+  async removeOwnLogo(actor: AuthUser): Promise<CompanyProfile> {
+    return toProfile(await this.removeLogo(actor, companyOf(actor)));
+  }
+
+  ownLogo(actor: AuthUser): Promise<{ data: Buffer; contentType: string }> {
+    return this.logo(companyOf(actor));
   }
 
   private async lockedCompany(
