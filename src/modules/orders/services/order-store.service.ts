@@ -14,6 +14,7 @@ import {
 import {
   AppointmentRecordEntity,
   OrderEntity,
+  ReportFindingEntity,
   SignatureEntity,
   TestTypeEntity,
   TestVersionEntity,
@@ -53,6 +54,10 @@ export class OrderStore {
     if (!order) throw notFound('Order');
     if (user) this.access.assertOrder(user, order);
     await this.addTestDetails(m, [order], true);
+    if (order.report)
+      order.report.findings = await m
+        .getRepository(ReportFindingEntity)
+        .findBy({ reportId: order.report.id });
     return order;
   }
 

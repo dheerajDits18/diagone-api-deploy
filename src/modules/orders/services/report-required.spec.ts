@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { missingRequired } from './report.service';
-import { EMPTY_DIAGNOSIS } from './testing.service';
+import { EMPTY_DIAGNOSIS, missingRequired } from '../report-form';
 
 describe('missingRequired', () => {
   it('asks for history, CST result and recommendation', () => {

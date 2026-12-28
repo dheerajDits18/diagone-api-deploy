@@ -2442,7 +2442,6 @@ describe('Diagone API (e2e)', () => {
         medicalHistory: 'Vertigo for two weeks',
         recommendation: 'Vestibular rehab',
         cstResult: 'abnormal',
-        ctsibInterpretation: true,
       });
       expect(draft.status, JSON.stringify(draft.body)).toBe(200);
       expect(draft.body.data.report.medicalHistory).toBe(
@@ -2453,7 +2452,7 @@ describe('Diagone API (e2e)', () => {
           (await as(who).get(`/orders/${orderId}`)).body.data.report,
         ).toBeUndefined();
 
-      // P1: refused without the tick, and with a required field empty (CTSIB result is needed once interpretation is on).
+      // P1: refused without the tick, and with a performed test's result not chosen.
       const sign = {
         signerName: 'Someone Else',
         signerRole: 'doctor',
@@ -2467,7 +2466,20 @@ describe('Diagone API (e2e)', () => {
         .post(`/orders/${orderId}/report/finalize`)
         .send({ attested: true, signature: sign });
       expect(noField.status).toBe(400);
-      expect(noField.body.error.details.fields).toEqual(['ctsibResult']);
+      const performed = (
+        before.body.data.tests as { id: string; status: string }[]
+      )
+        .filter((t) => t.status === 'performed')
+        .map((t) => t.id);
+      expect(noField.body.error.details).toEqual({
+        fields: [],
+        orderTestIds: performed,
+      });
+      const findings = performed.map((orderTestId) => ({
+        orderTestId,
+        result: 'normal',
+        impression: '',
+      }));
       expect(
         (await as('doctor').get(`/orders/${orderId}`)).body.data.status,
       ).toBe('report_in_progress');
@@ -2477,13 +2489,13 @@ describe('Diagone API (e2e)', () => {
         (
           await as('clinic')
             .post(`/orders/${orderId}/report/finalize`)
-            .send({ attested: true, ctsibResult: 'normal', signature: sign })
+            .send({ attested: true, findings, signature: sign })
         ).status,
       ).toBe(403);
 
       const fin = await as('doctor')
         .post(`/orders/${orderId}/report/finalize`)
-        .send({ attested: true, ctsibResult: 'normal', signature: sign });
+        .send({ attested: true, findings, signature: sign });
       expectOk(fin);
       // P7 / B10: nothing is sent and the order stays result_finalized.
       expect(fin.body.data.status).toBe('result_finalized');

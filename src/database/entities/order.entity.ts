@@ -476,6 +476,9 @@ export class ReportEntity {
   signature!: SignatureEntity | null;
   @OneToMany(() => ReportDeliveryEntity, (d) => d.report, { cascade: true })
   deliveries!: ReportDeliveryEntity[];
+  /** Set by `OrderStore.load`; lists leave them out. */
+  @OneToMany(() => ReportFindingEntity, (f) => f.report)
+  findings!: ReportFindingEntity[];
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
   @VersionColumn() version!: number;
 }
@@ -487,7 +490,7 @@ export class ReportEntity {
 export class ReportFindingEntity {
   @PrimaryUuid() id!: string;
   @UuidColumn() reportId!: string;
-  @ManyToOne(() => ReportEntity, { onDelete: 'CASCADE' })
+  @ManyToOne(() => ReportEntity, (r) => r.findings, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'report_id' })
   report!: ReportEntity;
   @Index('IDX_report_finding_order_test') @UuidColumn() orderTestId!: string;

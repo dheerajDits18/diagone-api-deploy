@@ -89,6 +89,7 @@ function recordOf(t: OrderTestEntity): TestRecord | undefined {
       valueFields: profile.values.map(({ limits: _, ...field }) => field),
       answers: t.answers,
       values: t.measuredValues,
+      wording: profile.report,
     }
   );
 }
@@ -141,6 +142,15 @@ export function reportDto(
       DiagnosisReport,
       'version' | 'attested' | 'deliveries'
     >),
+    ...(r.findings
+      ? {
+          findings: r.findings.map((f) => ({
+            orderTestId: f.orderTestId,
+            result: f.result,
+            impression: f.impression,
+          })),
+        }
+      : {}),
     attested: r.attested,
     ...(r.savedAt ? { savedAt: r.savedAt.toISOString() } : {}),
     ...(r.finalizedAt ? { finalizedAt: r.finalizedAt.toISOString() } : {}),
@@ -271,6 +281,9 @@ export function toOrderDto(o: OrderEntity): OrderDto {
             dueDate: o.reportDueDate ?? '',
           },
         }
+      : {}),
+    ...(o.submittedAt
+      ? { reportForm: { format: o.reportFormat, cstSection: o.cstSection } }
       : {}),
     ...(o.report ? { report: reportDto(o.report, sigs) } : {}),
     ...(o.invoiceId ? { invoiceId: o.invoiceId } : {}),

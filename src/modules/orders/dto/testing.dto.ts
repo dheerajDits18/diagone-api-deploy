@@ -8,6 +8,7 @@ import {
   IsNumber,
   IsOptional,
   IsString,
+  IsUUID,
   Matches,
   Max,
   MaxLength,
@@ -112,7 +113,30 @@ export class TestOutcomeDto {
   values?: ValueInputDto[];
 }
 
+export class TestFindingDto {
+  @ApiProperty() @IsUUID() orderTestId!: string;
+  @ApiProperty({
+    enum: ['normal', 'abnormal', null],
+    nullable: true,
+    description: "The doctor's own choice. Null: not chosen.",
+  })
+  @IsIn(['normal', 'abnormal', null])
+  result!: 'normal' | 'abnormal' | null;
+  @ApiProperty() @IsString() @MaxLength(4000) impression!: string;
+}
+
 export class DiagnosisFormDto {
+  @ApiPropertyOptional({
+    type: [TestFindingDto],
+    description:
+      'Orders on the per-test form only. A performed test left out keeps its saved finding.',
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(60)
+  @ValidateNested({ each: true })
+  @Type(() => TestFindingDto)
+  findings?: TestFindingDto[];
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()

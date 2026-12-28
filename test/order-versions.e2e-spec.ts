@@ -384,6 +384,11 @@ describe('Orders keep their versions (e2e, TB3)', () => {
           medicalHistory: 'Vertigo',
           cstResult: 'normal',
           recommendation: 'Rest',
+          findings: o.tests.map((t) => ({
+            orderTestId: t.id,
+            result: 'normal',
+            impression: '',
+          })),
           signature: { signerName: 'x', signerRole: 'doctor', image: null },
         }),
     );

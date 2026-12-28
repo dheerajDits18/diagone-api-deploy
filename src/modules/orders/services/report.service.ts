@@ -1,7 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { DataSource } from 'typeorm';
+import { DataSource, type EntityManager } from 'typeorm';
+import type { TestFinding } from '../../../contracts/domain';
 import type { AuthUser } from '../../../common/auth-user';
 import { badRequest, conflict, notFound } from '../../../common/errors';
 import { newId } from '../../../common/utils/ids';
@@ -20,39 +21,23 @@ import {
   ReferringProviderEntity,
   ReportDeliveryEntity,
   ReportEntity,
+  ReportFindingEntity,
   TechnicianEntity,
-  type DiagnosisForm,
 } from '../../../database/entities';
 import type { DiagnosisFormDto, FinalizeReportDto } from '../dto/testing.dto';
 import { testInfo, toOrderDto, type OrderDto } from '../order.mapper';
 import { assertTransition } from '../order-state';
+import {
+  mergeFindings,
+  missingFields,
+  missingResults,
+  pickForm,
+} from '../report-form';
 import { DeliveryGateway } from './delivery.gateway';
 import { OrderStore } from './order-store.service';
 import { buildReportPdf, type PdfSignature } from './report-pdf';
 
 const SEX_LABEL = { F: 'Female', M: 'Male', X: 'Not specified' } as const;
-import { EMPTY_DIAGNOSIS } from './testing.service';
-
-function pickForm(dto: DiagnosisFormDto, base: DiagnosisForm): DiagnosisForm {
-  const out = { ...EMPTY_DIAGNOSIS, ...base };
-  for (const k of Object.keys(EMPTY_DIAGNOSIS) as (keyof DiagnosisForm)[]) {
-    if (dto[k] !== undefined) (out as Record<string, unknown>)[k] = dto[k];
-  }
-  return out;
-}
-
-/** P1: the fields a report cannot be signed without (the same ones the screen requires). */
-export function missingRequired(f: DiagnosisForm): string[] {
-  const out: string[] = [];
-  if (!f.medicalHistory?.trim()) out.push('medicalHistory');
-  if (!f.cstResult) out.push('cstResult');
-  if (!f.recommendation?.trim()) out.push('recommendation');
-  if (f.ctsibInterpretation && !f.ctsibResult) out.push('ctsibResult');
-  if (f.tympInterpretation && !f.tympResult) out.push('tympResult');
-  if (f.abrInterpretation && !f.abrResult) out.push('abrResult');
-  return out;
-}
-
 /** Doctor's diagnosis, attestation, finalisation and report delivery (LLD §5.5). */
 @Injectable()
 export class ReportService {
@@ -86,8 +71,15 @@ export class ReportService {
           'DOCUMENT_LOCKED',
           'This report is finalized and locked.',
         );
+      if (!['pending_result', 'report_in_progress'].includes(o.status))
+        throw conflict(
+          'ORDER_INVALID_STATE',
+          'The report cannot be changed now. Reload the page.',
+          { from: o.status },
+        );
+      await this.saveFindings(m, o, dto);
       await m.getRepository(ReportEntity).update(o.report.id, {
-        form: pickForm(dto, o.report.form),
+        form: pickForm(o, dto, o.report.form),
         savedAt: new Date(),
         version: o.report.version + 1,
       });
@@ -134,13 +126,15 @@ export class ReportService {
       const practice = await m
         .getRepository(PracticeEntity)
         .findOneByOrFail({ id: o.practiceId });
-      const form = pickForm(dto, o.report.form);
-      const missing = missingRequired(form);
-      if (missing.length)
+      const form = pickForm(o, dto, o.report.form);
+      const findings = await this.saveFindings(m, o, dto);
+      const fields = missingFields(o, form);
+      const orderTestIds = missingResults(o, findings);
+      if (fields.length || orderTestIds.length)
         throw badRequest(
           'VALIDATION_FAILED',
           'Complete the required fields before finalizing.',
-          { fields: missing },
+          { fields, ...(orderTestIds.length ? { orderTestIds } : {}) },
         );
       // P4: the doctor's name comes from the signed-in account, never from the request.
       const sig = await this.store.addSignature(
@@ -154,7 +148,11 @@ export class ReportService {
           signerRole: 'doctor',
           device: dto.signature.device ?? 'Web portal',
         },
-        { form, version: o.report.reportVersion },
+        {
+          form,
+          version: o.report.reportVersion,
+          ...(o.reportFormat === 'by_test' ? { findings } : {}),
+        },
         { locked: true },
       );
       const now = new Date();
@@ -251,6 +249,17 @@ export class ReportService {
             ? { questions: o.historyForm.questions, answers: history.answers }
             : null,
         form,
+        byTest:
+          o.reportFormat === 'by_test'
+            ? {
+                cstSection: o.cstSection,
+                findings: findings.map((f) => ({
+                  ...f,
+                  name: o.tests.find((t) => t.id === f.orderTestId)!
+                    .testVersion!.name,
+                })),
+              }
+            : null,
         patientSignature: latest('patient'),
         technicianSignature: latest('technician'),
         signer: {
@@ -354,6 +363,31 @@ export class ReportService {
     if (this.config.get('REPORT_DELIVERY_ENABLED', { infer: true }))
       await this.dispatch(id);
     return toOrderDto(await this.store.load(this.ds.manager, user, id));
+  }
+
+  /** Saves the given findings and returns the finding of every performed test. */
+  private async saveFindings(
+    m: EntityManager,
+    o: OrderEntity,
+    dto: DiagnosisFormDto,
+  ): Promise<TestFinding[]> {
+    const saved = o.report!.findings;
+    const findings = mergeFindings(o, saved, dto.findings ?? []);
+    if (!findings)
+      throw badRequest(
+        'VALIDATION_FAILED',
+        "These are not this order's performed tests. Reload the page and try again.",
+      );
+    if (dto.findings?.length)
+      await m.getRepository(ReportFindingEntity).upsert(
+        findings.map((f) => ({
+          id: saved.find((s) => s.orderTestId === f.orderTestId)?.id ?? newId(),
+          reportId: o.report!.id,
+          ...f,
+        })),
+        ['reportId', 'orderTestId'],
+      );
+    return findings;
   }
 
   async resend(
