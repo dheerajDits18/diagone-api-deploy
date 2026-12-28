@@ -42,6 +42,8 @@ src/modules/       one folder per area; controllers -> services
 test/              app.e2e-spec.ts: runs one order through all four flows
 ```
 
+The test builder is in `src/modules/test-builder/`: `draft-rules.ts` holds every rule for publishing.
+
 Order code is in `src/modules/orders/`:
 
 | Flow               | File                                                                                                    |

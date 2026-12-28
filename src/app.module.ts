@@ -22,15 +22,23 @@ import { PatientsModule } from './modules/patients/patients.module';
 import { PracticesModule } from './modules/practices/practices.module';
 import { RbacModule } from './modules/rbac/rbac.module';
 import { ReferenceModule } from './modules/reference/reference.module';
+import { TestBuilderModule } from './modules/test-builder/test-builder.module';
 import { UsersModule } from './modules/users/users.module';
 
 @Module({
   imports: [
-    ConfigModule.forRoot({ isGlobal: true, validate: validateEnv, cache: true }),
+    ConfigModule.forRoot({
+      isGlobal: true,
+      validate: validateEnv,
+      cache: true,
+    }),
     TypeOrmModule.forRootAsync({
       inject: [ConfigService],
       useFactory: (config: ConfigService<Env, true>) =>
-        dataSourceOptions(config.get('DATABASE_URL', { infer: true }), { ssl: config.get('DB_SSL', { infer: true }), logging: config.get('DB_LOGGING', { infer: true }) }),
+        dataSourceOptions(config.get('DATABASE_URL', { infer: true }), {
+          ssl: config.get('DB_SSL', { infer: true }),
+          logging: config.get('DB_LOGGING', { infer: true }),
+        }),
     }),
     TypeOrmModule.forFeature(ENTITIES),
     ThrottlerModule.forRoot(THROTTLERS),
@@ -43,6 +51,7 @@ import { UsersModule } from './modules/users/users.module';
     PracticesModule,
     PatientsModule,
     ReferenceModule,
+    TestBuilderModule,
     OrdersModule,
     // Closed until their records are kept apart by company (D4): billing and invoices, messages,
     // tasks and notifications, and the dashboard. Training is closed the same way. Their code is

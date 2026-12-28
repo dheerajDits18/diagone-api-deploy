@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { In, IsNull, type EntityManager } from 'typeorm';
 import type { TestProfile } from '../contracts/domain';
 import {
+  CompanyEntity,
   CompanyTestEntity,
   QuestionSetEntity,
   TestTypeEntity,
@@ -91,6 +92,18 @@ export class TestCatalogService {
       where: visibleTo(companyId).map((w) => ({ ...w, id: In(ids) })),
     });
     return known === ids.length;
+  }
+
+  /**
+   * Makes changes to a company's history list, and publishing a test that uses it, run one after the
+   * other, so a question is never removed while a test that needs it is being published.
+   */
+  async lockHistory(m: EntityManager, companyId: string): Promise<void> {
+    await m.getRepository(CompanyEntity).findOneOrFail({
+      select: { id: true },
+      where: { id: companyId },
+      lock: { mode: 'for_no_key_update' },
+    });
   }
 
   /** The medical history questions a company uses: its own latest published list, or Diagone's. */
