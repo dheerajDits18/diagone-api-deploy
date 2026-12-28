@@ -63,13 +63,11 @@ export class OrderStore {
     order: OrderEntity,
     patch: Partial<OrderEntity> = {},
   ): Promise<void> {
-    await m
-      .getRepository(OrderEntity)
-      .update(order.id, {
-        ...patch,
-        version: order.version + 1,
-        updatedAt: new Date(),
-      } as never);
+    await m.getRepository(OrderEntity).update(order.id, {
+      ...patch,
+      version: order.version + 1,
+      updatedAt: new Date(),
+    } as never);
   }
 
   async pushHistory(
