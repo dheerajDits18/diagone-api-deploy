@@ -4,7 +4,12 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, In, type EntityManager } from 'typeorm';
 import type { TestFinding } from '../../../contracts/domain';
 import type { AuthUser } from '../../../common/auth-user';
-import { badRequest, conflict, notFound } from '../../../common/errors';
+import {
+  AppException,
+  badRequest,
+  conflict,
+  notFound,
+} from '../../../common/errors';
 import { todayISO } from '../../../common/utils/dates';
 import { newId } from '../../../common/utils/ids';
 import { AuditService } from '../../../core/audit.service';
@@ -114,6 +119,31 @@ export class ReportService {
     id: string,
     dto: FinalizeReportDto,
   ): Promise<OrderDto> {
+    try {
+      await this.sign(user, id, dto);
+    } catch (e) {
+      // Fix 2: a refused signature is recorded after the rollback, so the record stays. A record
+      // outside the caller's scope is already recorded by OrderStore.
+      if (e instanceof AppException && e.code !== 'NOT_FOUND')
+        await this.audit.refused(user, {
+          action: 'Signing refused',
+          detail: `${user.roleLabel} was refused signing the report (${e.code}): ${e.message}`,
+          entityId: id,
+        });
+      throw e;
+    }
+    // After commit: hand queued deliveries to the gateway. With delivery off there are none, so nothing is sent.
+    if (this.config.get('REPORT_DELIVERY_ENABLED', { infer: true }))
+      await this.dispatch(id);
+    return toOrderDto(await this.store.load(this.ds.manager, user, id));
+  }
+
+  /** Checks, signs, makes the PDF and finalizes, all in one transaction. */
+  private async sign(
+    user: AuthUser,
+    id: string,
+    dto: FinalizeReportDto,
+  ): Promise<void> {
     if (!dto.attested)
       throw badRequest(
         'VALIDATION_FAILED',
@@ -360,10 +390,6 @@ export class ReportService {
           o.id,
         );
     });
-    // After commit: hand queued deliveries to the gateway. With delivery off there are none, so nothing is sent.
-    if (this.config.get('REPORT_DELIVERY_ENABLED', { infer: true }))
-      await this.dispatch(id);
-    return toOrderDto(await this.store.load(this.ds.manager, user, id));
   }
 
   /**

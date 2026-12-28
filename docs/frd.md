@@ -180,6 +180,7 @@ Added 28 Dec 2026 (Anirudh). Built in steps; the last column says what works now
 | N4  | Each change to an order, and each opening of an order or file, is recorded in the audit log with who and when. |
 | N5  | Logs hold IDs, not patient details.                                                                            |
 | N6  | The four flows work in current Chrome and Edge on a laptop, and flow 3 on a tablet. `[GUESS]`                  |
+| N7  | Refused access (a screen, a route, a record outside the caller's scope) and refused signing are recorded, even when the action is rolled back, and appear in the activity list with who, what and when (with the time zone). Activity text shows company and user names, not IDs, and no patient details. (Added 28 Dec 2026, Anirudh.) |
 
 ## 9. Acceptance test: 8 January and demo day
 

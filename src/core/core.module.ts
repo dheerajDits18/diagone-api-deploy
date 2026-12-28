@@ -1,6 +1,11 @@
 import { Global, Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { AppSettingEntity, AuditEventEntity } from '../database/entities';
+import {
+  AppSettingEntity,
+  AuditEventEntity,
+  CompanyEntity,
+  UserEntity,
+} from '../database/entities';
 import { AccessPolicyService } from './access-policy.service';
 import { AuditService } from './audit.service';
 import { CounterService } from './counter.service';
@@ -12,7 +17,14 @@ import { TestCatalogService } from './test-catalog.service';
 
 @Global()
 @Module({
-  imports: [TypeOrmModule.forFeature([AuditEventEntity, AppSettingEntity])],
+  imports: [
+    TypeOrmModule.forFeature([
+      AuditEventEntity,
+      AppSettingEntity,
+      CompanyEntity,
+      UserEntity,
+    ]),
+  ],
   providers: [
     AuditService,
     NotifyService,

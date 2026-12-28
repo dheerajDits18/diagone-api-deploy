@@ -738,7 +738,9 @@ export type AuditCategory =
   | 'intake'
   | 'billing'
   | 'session'
-  | 'admin';
+  | 'admin'
+  /** A refused attempt: a screen, a route, a record outside the caller's scope, or a signature. */
+  | 'access_refused';
 
 export interface AuditEvent {
   id: string;
@@ -750,6 +752,8 @@ export interface AuditEvent {
   entityId?: string;
   detail: string;
   sensitive: boolean;
+  /** The company the event belongs to, by name. Absent for platform events. */
+  companyName?: string;
 }
 
 export interface AppNotification {
