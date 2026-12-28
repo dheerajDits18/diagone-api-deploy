@@ -3,6 +3,7 @@ import type {
   Order,
   OrderDocument,
   OrderTest,
+  OrderTestInfo,
   ResultFile,
   Signature,
 } from '../../contracts/domain';
@@ -16,6 +17,7 @@ import type {
   SignatureEntity,
 } from '../../database/entities';
 
+/** Loaded by `OrderStore` only: it adds each test's details, which `toOrderDto` needs. */
 export const ORDER_RELATIONS = {
   tests: { resultFiles: true },
   appointment: true,
@@ -65,6 +67,18 @@ export function resultFileDto(f: ResultFileEntity): ResultFile {
   };
 }
 
+/** The test's details at the order's own version. `OrderStore` loads them with the order. */
+export function testInfo(t: OrderTestEntity): OrderTestInfo {
+  const v = t.testVersion!;
+  return {
+    code: t.test.code,
+    name: v.name,
+    cpt: v.cpt,
+    testingPrompt: v.testingPrompt,
+    versionNo: v.versionNo,
+  };
+}
+
 function testDto(t: OrderTestEntity, signatures: SignatureEntity[]): OrderTest {
   const declSig = signatures.find(
     (s) => s.purpose === 'declination' && s.orderTestId === t.id,
@@ -72,6 +86,7 @@ function testDto(t: OrderTestEntity, signatures: SignatureEntity[]): OrderTest {
   return {
     id: t.id,
     testId: t.testId,
+    test: testInfo(t),
     status: t.status,
     notes: t.notes,
     insurance: {
@@ -128,7 +143,7 @@ export function reportDto(
   };
 }
 
-/** OrderEntity (with ORDER_RELATIONS loaded) -> the web app's Order, field for field. */
+/** An order loaded by `OrderStore` -> the web app's Order, field for field. */
 export function toOrderDto(o: OrderEntity): OrderDto {
   const sigs = o.signatures ?? [];
   const bySigned = (a: SignatureEntity, b: SignatureEntity) =>
@@ -224,6 +239,7 @@ export function toOrderDto(o: OrderEntity): OrderDto {
       })),
     ...(o.insuranceProvider ? { insuranceProvider: o.insuranceProvider } : {}),
     ...(o.testCode ? { testCode: o.testCode } : {}),
+    ...(o.historyForm ? { historyForm: o.historyForm } : {}),
     ...(o.medicalHistoryDraft
       ? { medicalHistoryDraft: o.medicalHistoryDraft }
       : {}),

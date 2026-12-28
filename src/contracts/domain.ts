@@ -339,9 +339,19 @@ export interface Declination {
   signature: Signature;
 }
 
+/** A test's details as this order uses them: fixed when it is submitted, the latest ones on a draft. */
+export interface OrderTestInfo {
+  code: string;
+  name: string;
+  cpt: string;
+  testingPrompt: string;
+  versionNo: number;
+}
+
 export interface OrderTest {
   id: string;
   testId: string;
+  test: OrderTestInfo;
   status: OrderTestStatus;
   notes: string;
   insurance: TestInsurance;
@@ -510,6 +520,8 @@ export interface Order {
   notes?: OrderNote[];
   insuranceProvider?: string;
   testCode?: string;
+  /** The medical history questions for this order's tests, fixed on submit. Not sent in lists. */
+  historyForm?: HistoryForm;
   medicalHistoryDraft?: QuestionnaireResponse;
   historySignatures?: Signature[];
   testingSignatures?: Signature[];

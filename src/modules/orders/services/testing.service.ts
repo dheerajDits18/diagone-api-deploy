@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, type EntityManager } from 'typeorm';
 import type {
+  HistoryForm,
   Question,
   QuestionnaireResponse,
 } from '../../../contracts/domain';
@@ -25,7 +26,6 @@ import {
   OrderTestEntity,
   ReportEntity,
   ResultFileEntity,
-  QuestionSetEntity,
   SignatureEntity,
   type DiagnosisForm,
 } from '../../../database/entities';
@@ -89,22 +89,11 @@ export class TestingService {
     return s.signerRole === 'technician' ? { ...s, signerName: user.name } : s;
   }
 
-  /** B7: every visible required question of the question set must be answered. Returns the missing ids. */
-  private async missingAnswers(
-    m: EntityManager,
+  /** B7: every visible required question of the order's form must be answered. Returns the missing ids. */
+  private missingAnswers(
+    form: HistoryForm,
     history: QuestionnaireResponse,
-  ): Promise<string[]> {
-    const set = await m.getRepository(QuestionSetEntity).findOne({
-      where: {
-        id: history.questionSetId,
-        version: history.questionSetVersion,
-      },
-    });
-    if (!set)
-      throw badRequest(
-        'VALIDATION_FAILED',
-        'The medical history question set was not found.',
-      );
+  ): string[] {
     const answers = new Map(
       history.answers.map((a) => [a.questionId, a.value]),
     );
@@ -114,9 +103,19 @@ export class TestingService {
       (answers.get(q.showIf.questionId) ?? '')
         .split('|')
         .includes(q.showIf.value);
-    return (set.questions as Question[])
+    return form.questions
       .filter((q) => q.required && holds(q) && !has(q))
       .map((q) => q.id);
+  }
+
+  /** The order's own medical history form. It never changes to a newer list (TB3). */
+  private historyForm(o: OrderEntity): HistoryForm {
+    if (!o.historyForm)
+      throw conflict(
+        'ORDER_INVALID_STATE',
+        'This order has no medical history questions.',
+      );
+    return o.historyForm;
   }
 
   async start(user: AuthUser, id: string): Promise<OrderDto> {
@@ -186,6 +185,19 @@ export class TestingService {
   ): Promise<OrderDto> {
     return this.mutate(user, id, async (m, o) => {
       this.assertInSession(o);
+      const form = this.historyForm(o);
+      const known = new Set(form.questions.map((q) => q.id));
+      const answered = response.answers.map((a) => a.questionId);
+      if (
+        response.questionSetId !== form.questionSetId ||
+        response.questionSetVersion !== form.questionSetVersion ||
+        new Set(answered).size !== answered.length ||
+        answered.some((q) => !known.has(q))
+      )
+        throw badRequest(
+          'VALIDATION_FAILED',
+          "These are not this order's medical history questions. Reload the page and try again.",
+        );
       const value: QuestionnaireResponse = {
         questionSetId: response.questionSetId,
         questionSetVersion: response.questionSetVersion,
@@ -279,8 +291,7 @@ export class TestingService {
           'VALIDATION_FAILED',
           'A declined test needs a reason, explanation and the patient’s signature.',
         );
-      const code =
-        (await this.store.testCodes(m)).get(t.testId)?.code ?? t.testId;
+      const { code } = t.test;
       await m.getRepository(SignatureEntity).delete({
         orderId: o.id,
         orderTestId: t.id,
@@ -474,7 +485,7 @@ export class TestingService {
           'SIGNATURES_MISSING',
           'Record the medical history before submitting.',
         );
-      const unanswered = await this.missingAnswers(m, history);
+      const unanswered = this.missingAnswers(this.historyForm(o), history);
       if (unanswered.length)
         throw badRequest(
           'VALIDATION_FAILED',
@@ -545,7 +556,6 @@ export class TestingService {
           signatureId: null,
         });
       }
-      const codes = await this.store.testCodes(m);
       const docs: Partial<DocumentEntity>[] = [
         {
           kind: 'testing_information',
@@ -558,7 +568,7 @@ export class TestingService {
           .filter((t) => t.status === 'declined' || t.declineReason)
           .map((t) => ({
             kind: 'declination_report' as const,
-            fileName: `Declination_${codes.get(t.testId)?.code ?? t.testId}_${o.orderNumber}_v1.pdf`,
+            fileName: `Declination_${t.test.code}_${o.orderNumber}_v1.pdf`,
             sizeKb: 96,
             locked: true,
             version: 1,

@@ -79,20 +79,6 @@ export class TestCatalogService {
       .sort((a, b) => Number(!!a.test.companyId) - Number(!!b.test.companyId));
   }
 
-  /** Whether the company can put every one of these tests on a new order. */
-  async allOffered(
-    m: EntityManager,
-    companyId: string,
-    testIds: string[],
-  ): Promise<boolean> {
-    const on = new Set(
-      (await this.list(m, companyId))
-        .filter((t) => t.isOn)
-        .map((t) => t.test.id),
-    );
-    return testIds.every((id) => on.has(id));
-  }
-
   /** Whether every id is a standard test or one of the company's own. */
   async allVisible(
     m: EntityManager,

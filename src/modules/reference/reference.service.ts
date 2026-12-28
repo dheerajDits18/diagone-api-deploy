@@ -408,14 +408,62 @@ export class ReferenceService {
       questions: dto.questions as never,
       publishedAt: new Date(),
     });
-    await this.ds.getRepository(QuestionSetEntity).insert(row);
-    await this.audit.log(user, {
-      category: 'admin',
-      action: 'Question set published',
-      detail: `${dto.name} v${version}, ${dto.questions.length} questions.`,
-      entityId: row.id,
+    await this.ds.transaction(async (m) => {
+      const before = await this.catalog.historySet(m, null);
+      await m.getRepository(QuestionSetEntity).insert(row);
+      if ((await this.catalog.historySet(m, null))?.id === row.id)
+        await this.askInStandardTests(
+          m,
+          user,
+          row.questions
+            .map((q) => q.id)
+            .filter((id) => !before?.questions.some((q) => q.id === id)),
+        );
+      await this.audit.log(
+        user,
+        {
+          category: 'admin',
+          action: 'Question set published',
+          detail: `${dto.name} v${version}, ${dto.questions.length} questions.`,
+          entityId: row.id,
+        },
+        m,
+      );
     });
     return qsDto(row);
+  }
+
+  /** New medical history questions are asked for every standard test, through a new version of each. */
+  private async askInStandardTests(
+    m: EntityManager,
+    user: AuthUser,
+    questionIds: string[],
+  ): Promise<void> {
+    if (!questionIds.length) return;
+    const tests = await m.getRepository(TestTypeEntity).find({
+      where: { companyId: IsNull() },
+      order: { id: 'ASC' },
+      lock: { mode: 'pessimistic_write' },
+    });
+    for (const { id } of tests) {
+      const { versionNo, name, cpt, description, testingPrompt, profile } =
+        await m.getRepository(TestVersionEntity).findOneOrFail({
+          where: { testId: id, companyId: IsNull(), status: 'published' },
+          order: { versionNo: 'DESC' },
+        });
+      await this.publishStandard(m, user, id, versionNo + 1, {
+        name,
+        cpt,
+        description,
+        testingPrompt,
+        profile: {
+          ...profile,
+          historyQuestionIds: [
+            ...new Set([...profile.historyQuestionIds, ...questionIds]),
+          ],
+        },
+      });
+    }
   }
 
   async createLocation(user: AuthUser, dto: DiagoneLocationDto) {
