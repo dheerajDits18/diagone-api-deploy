@@ -17,6 +17,7 @@ import {
 } from '../../common/decorators';
 import {
   DiagoneLocationDto,
+  ReportSignerDto,
   IcdCodeDto,
   LeaveDto,
   QuestionSetDto,
@@ -83,6 +84,20 @@ export class ReferenceController {
     @Body() dto: DiagoneLocationDto,
   ) {
     return this.ref.createLocation(user, dto);
+  }
+
+  @Patch('diagone-locations/:id/report-signer')
+  @RequirePermissions('practice:admin')
+  @ApiOperation({
+    summary:
+      "Choose who signs this location's test reports: the referring doctor (default) or the lab's specialist (L1). Applies to results submitted from now on.",
+  })
+  setReportSigner(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Body() dto: ReportSignerDto,
+  ) {
+    return this.ref.setReportSigner(user, id, dto.reportSigner);
   }
 
   @Put('technicians/:id/skills')

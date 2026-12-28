@@ -157,6 +157,34 @@ describe('buildReportPdf', () => {
     expect(shown).not.toContain('Content hash');
   });
 
+  it("labels the lab specialist's signature and shows their licence (L3)", async () => {
+    const base = data();
+    const shown = shownText(
+      await buildReportPdf({
+        ...base,
+        signer: {
+          ...base.signer,
+          name: 'Rachel Stein',
+          licence: {
+            profession: 'audiologist',
+            number: 'AUD-0000-DEMO',
+            state: 'TX',
+            expiresOn: '2028-06-30',
+          },
+        },
+      }),
+    );
+    for (const needle of [
+      'LAB SPECIALIST',
+      'Rachel Stein',
+      // The narrow column may wrap the licence number at its hyphen.
+      'Audiologist, licence TX AUD-0000-',
+      'valid to 2028-06-30.',
+    ])
+      expect(shown, needle).toContain(needle);
+    expect(shown).not.toContain('DOCTOR');
+  });
+
   it('leaves out empty contact lines and still builds with a logo or an unreadable one', async () => {
     const bare = shownText(
       await buildReportPdf(

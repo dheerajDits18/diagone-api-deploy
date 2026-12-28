@@ -92,6 +92,11 @@ export const PERMISSION_INFO: Record<
     'Diagnose',
     "Write, attest and finalize the doctor's diagnosis.",
   ],
+  'report:sign_lab': [
+    'Reports',
+    'Sign as the lab specialist',
+    'Read results and sign test reports at locations where the lab signs, or send results back to the technician.',
+  ],
   'report:view_final': [
     'Reports',
     'View final reports',
@@ -225,6 +230,22 @@ export const BUILT_IN_ROLES: BuiltInRole[] = [
       'order:view_own_practice',
       'results:view',
       'report:diagnose',
+      'report:view_final',
+      'phi:reveal',
+    ],
+  },
+  {
+    key: 'lab_specialist',
+    label: 'Lab Specialist',
+    shortLabel: 'Specialist',
+    description:
+      'Reads test results and signs the test reports at their locations, where the lab signs.',
+    scope: 'location',
+    kind: 'operator',
+    permissions: [
+      'order:view_assigned',
+      'results:view',
+      'report:sign_lab',
       'report:view_final',
       'phi:reveal',
     ],

@@ -69,17 +69,24 @@ export function hideTechniciansFromPractice(value: unknown): unknown {
 }
 
 /**
- * A4 / B8: a draft diagnosis is visible only to people who can diagnose. Everyone else gets the order
+ * A4 / B8: a draft report is visible only to people who may write it: the lab's specialist for a
+ * report the lab signs (L2), someone who can diagnose for any other. Everyone else gets the order
  * without `report` until the report is finalized.
  */
-export function hideDraftReport(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(hideDraftReport);
+export function hideDraftReport(
+  value: unknown,
+  may: { diagnose: boolean; signLab: boolean },
+): unknown {
+  if (Array.isArray(value)) return value.map((v) => hideDraftReport(v, may));
   if (!isObject(value)) return value;
   const out: Json = {};
   for (const [k, v] of Object.entries(value)) {
-    if (k === 'report' && isObject(v) && 'attested' in v && !v.finalizedAt)
-      continue;
-    out[k] = hideDraftReport(v);
+    if (k === 'report' && isObject(v) && 'attested' in v && !v.finalizedAt) {
+      const writer =
+        v.signerKind === 'lab_specialist' ? may.signLab : may.diagnose;
+      if (!writer) continue;
+    }
+    out[k] = hideDraftReport(v, may);
   }
   return out;
 }
@@ -114,12 +121,15 @@ export class ResponseInterceptor implements NestInterceptor {
   ): Observable<ApiEnvelope<unknown>> {
     const user = context.switchToHttp().getRequest<{ user?: AuthUser }>().user;
     const practiceUser = !!user?.practiceId;
-    const mayDiagnose = !!user?.permissions?.has('report:diagnose');
+    const may = {
+      diagnose: !!user?.permissions?.has('report:diagnose'),
+      signLab: !!user?.permissions?.has('report:sign_lab'),
+    };
     const redact = (data: unknown) => {
       let out = data;
       if (practiceUser) out = hideTechniciansFromPractice(out);
-      if (user && !mayDiagnose) out = hideDraftReport(out);
-      if (practiceUser && !mayDiagnose) out = hideUnsignedRecords(out);
+      if (user) out = hideDraftReport(out, may);
+      if (practiceUser && !may.diagnose) out = hideUnsignedRecords(out);
       return out;
     };
     const message = this.reflector.get<string | undefined>(

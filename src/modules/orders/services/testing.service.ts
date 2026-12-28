@@ -20,6 +20,7 @@ import { NotifyService } from '../../../core/notify.service';
 import { StorageService } from '../../../core/storage.service';
 import {
   AppointmentEntity,
+  DiagoneLocationEntity,
   DocumentEntity,
   OrderEntity,
   OrderTestEntity,
@@ -607,11 +608,21 @@ export class TestingService {
         resultsMedicalHistory: history,
         reportDueDate: due,
       });
+      // L1: the location's setting, read now, decides who signs this report. A report sent back and
+      // resubmitted keeps its signer.
+      const signerKind =
+        o.report?.signerKind ??
+        (
+          await m
+            .getRepository(DiagoneLocationEntity)
+            .findOneByOrFail({ id: o.diagoneLocationId })
+        ).reportSigner;
       if (!o.report) {
         await m.getRepository(ReportEntity).insert({
           id: newId(),
           orderId: o.id,
           reportVersion: 1,
+          signerKind,
           form: { ...EMPTY_DIAGNOSIS },
           attested: false,
           savedAt: null,
@@ -680,18 +691,24 @@ export class TestingService {
         m,
       );
       await this.notify.completeTasks(m, o.id, { kind: 'correct' });
+      const signer =
+        signerKind === 'lab_specialist' ? 'lab_specialist' : 'doctor';
       await this.notify.notify(
         m,
-        ['doctor'],
-        correction ? 'Corrected results ready' : 'Results ready for diagnosis',
+        [signer],
+        correction
+          ? 'Corrected results ready'
+          : signerKind === 'lab_specialist'
+            ? 'Results ready to read and sign'
+            : 'Results ready for diagnosis',
         `${o.orderNumber} results submitted. Due ${due}.`,
         `diagnosis-${o.id}`,
         o.id,
       );
       await this.notify.addTask(
         m,
-        ['doctor'],
-        `Diagnose ${o.orderNumber}`,
+        [signer],
+        `${signerKind === 'lab_specialist' ? 'Sign' : 'Diagnose'} ${o.orderNumber}`,
         due,
         o.id,
         'diagnose',

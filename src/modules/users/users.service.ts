@@ -30,6 +30,18 @@ import { AuthService } from '../auth/auth.service';
 import { issueInvitation } from '../auth/invitation';
 import { lockUser } from '../auth/user-lock';
 import { userLocations } from './user-locations';
+import { licenceOf } from '../orders/services/report-signer';
+import type { LicenceDto } from './users.dto';
+
+/** The licence columns for a request's licence; null clears them (L3). */
+function licenceColumns(l: LicenceDto | null) {
+  return {
+    licenceProfession: l?.profession ?? null,
+    licenceNumber: l?.number.trim() ?? null,
+    licenceState: l?.state ?? null,
+    licenceExpiresOn: l?.expiresOn ?? null,
+  };
+}
 import type {
   CreateUserDto,
   ListUsersQueryDto,
@@ -64,6 +76,7 @@ export function userDto(u: UserEntity): AppUserDto {
     ...(u.referringProviderId
       ? { referringProviderId: u.referringProviderId }
       : {}),
+    ...(licenceOf(u) ? { licence: licenceOf(u)! } : {}),
   };
 }
 
@@ -183,6 +196,7 @@ export class UsersService {
         referringProviderId: dto.referringProviderId ?? null,
         technicianId: dto.technicianId ?? null,
         mfaRequired: role.scope !== 'practice' || role.kind === 'platform',
+        ...licenceColumns(dto.licence ?? null),
       });
       await this.setLocations(
         m,
@@ -270,6 +284,8 @@ export class UsersService {
         if (dto[k] !== undefined)
           (patch as Record<string, unknown>)[k] = dto[k];
       }
+      if (dto.licence !== undefined)
+        Object.assign(patch, licenceColumns(dto.licence));
       if (dto.status === 'inactive' && u.role.kind === 'platform')
         await this.assertNotLastSuperAdmin(m, u.id);
       if (Object.keys(patch).length)

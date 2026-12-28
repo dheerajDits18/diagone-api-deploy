@@ -34,6 +34,7 @@ import {
   PracticeEntity,
   PracticeLocationEntity,
   ReferringProviderEntity,
+  UserEntity,
   type DocumentKind,
 } from '../../../database/entities';
 import type {
@@ -50,6 +51,7 @@ import { CANCELLABLE, assertTransition } from '../order-state';
 import { AvailabilityService } from './availability.service';
 import { OrderStore } from './order-store.service';
 import { OrderVersionsService } from './order-versions.service';
+import { licenceOf, ranTheTest, signerCheck } from './report-signer';
 
 const EDITABLE_BY_PRACTICE = new Set([
   'draft',
@@ -139,7 +141,26 @@ export class OrdersService {
       entityId: id,
       sensitive: true,
     });
-    return toOrderDto(order);
+    const dto = toOrderDto(order);
+    // L3, L4: tell a lab specialist up front why they cannot write or sign this report.
+    const r = order.report;
+    if (
+      r &&
+      !r.finalizedAt &&
+      r.signerKind === 'lab_specialist' &&
+      hasPermission(user, 'report:sign_lab')
+    ) {
+      const me = await this.ds.manager
+        .getRepository(UserEntity)
+        .findOneByOrFail({ id: user.id });
+      const check = signerCheck(user, r.signerKind, {
+        ranTest: ranTheTest(user, order),
+        licence: licenceOf(me),
+        today: todayISO(),
+      });
+      if (check) dto.signerCheck = check;
+    }
+    return dto;
   }
 
   async create(user: AuthUser, dto: CreateOrderDto): Promise<OrderDto> {

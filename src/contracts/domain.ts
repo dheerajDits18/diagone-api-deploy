@@ -30,6 +30,23 @@ export interface DiagoneLocation {
   address: Address;
   geo: GeoPoint;
   phone: string;
+  /** Who signs the test reports of orders at this location (L1). Default: the referring doctor. */
+  reportSigner: ReportSigner;
+}
+
+/** Who signs a location's test reports: the order's referring doctor, or the lab's own specialist. */
+export type ReportSigner = 'referring_doctor' | 'lab_specialist';
+
+/** The licensed profession of someone who signs reports as the lab's specialist. */
+export type LicenceProfession = 'audiologist' | 'physician';
+
+/** A signer's licence. Valid while every field is filled and it has not expired (UTC dates). */
+export interface SignerLicence {
+  profession: LicenceProfession;
+  number: string;
+  /** Two-letter state that issued it. */
+  state: string;
+  expiresOn: ISODate;
 }
 
 export interface PracticeLocation {
@@ -453,7 +470,7 @@ export interface TestInsurance {
 export interface Signature {
   id: string;
   signerName: string;
-  signerRole: 'patient' | 'technician' | 'doctor';
+  signerRole: 'patient' | 'technician' | 'doctor' | 'specialist';
   /** PNG data URL of the drawn signature (or null for click-to-attest signatures). */
   image: string | null;
   signedAt: ISODateTime;
@@ -650,7 +667,26 @@ export interface DiagnosisReport {
   finalizedAt?: ISODateTime;
   finalizedBy?: string;
   signature?: Signature;
+  /** Who signs this report, fixed from the location's setting when results were submitted. */
+  signerKind: ReportSigner;
+  /** The specialist's licence as it was when they signed (lab specialist reports only). */
+  signerLicence?: SignerLicence;
+  /** The referring doctor's own diagnoses, added after a lab specialist signed. Never edited. */
+  clinicianDiagnoses: ClinicianDiagnosis[];
   deliveries: ReportDelivery[];
+}
+
+/** L3, L4: why the signed-in lab specialist cannot write or sign a report. */
+export interface SignerCheck {
+  code: 'SIGNER_NOT_ALLOWED' | 'LICENCE_INVALID';
+  message: string;
+}
+
+export interface ClinicianDiagnosis {
+  id: string;
+  text: string;
+  authorName: string;
+  createdAt: ISODateTime;
 }
 
 export interface ResultsSubmission {
@@ -721,6 +757,14 @@ export interface Order {
   /** Oldest first. */
   corrections?: ResultCorrection[];
   reportForm?: OrderReportForm;
+  /** L1: who signs this order's report, once results are submitted. Shown even while the draft is hidden. */
+  reportSigner?: ReportSigner;
+  /**
+   * L3, L4: sent only to a lab specialist opening an unsigned lab report. SIGNER_NOT_ALLOWED: they may
+   * not write it (they ran the test and are not an audiologist). LICENCE_INVALID: they may save a draft
+   * but not sign until their licence is fixed. Absent when they may sign.
+   */
+  signerCheck?: SignerCheck;
   report?: DiagnosisReport;
   invoiceId?: string;
   cancelReason?: string;
@@ -788,7 +832,9 @@ export type AuditCategory =
   | 'intake'
   | 'billing'
   | 'session'
-  | 'admin';
+  | 'admin'
+  /** A refused attempt: a screen, a route, a record outside the caller's scope, or a signature. */
+  | 'access_refused';
 
 export interface AuditEvent {
   id: string;
@@ -800,6 +846,8 @@ export interface AuditEvent {
   entityId?: string;
   detail: string;
   sensitive: boolean;
+  /** The company the event belongs to, by name. Absent for platform events. */
+  companyName?: string;
 }
 
 export interface AppNotification {
@@ -832,6 +880,8 @@ export interface AppUser {
   primaryLocationId?: string;
   status: 'active' | 'inactive';
   technicianId?: string;
+  /** Needed to sign reports as the lab's specialist. */
+  licence?: SignerLicence;
   /** Portal role (see RoleDefinition) that drives permissions and data scope. */
   roleKey?: import('./rbac').RoleKey;
 }

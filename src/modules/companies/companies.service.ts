@@ -561,7 +561,7 @@ export class CompaniesService {
       },
       ownerInvitationsPending: counts.pending,
       recentCompanies: recent.map(toCompany),
-      activity: events.map(AuditService.toDto),
+      activity: await this.audit.toDtos(events, null),
     };
   }
 
