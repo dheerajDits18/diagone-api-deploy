@@ -4,6 +4,7 @@ import { CompanyProfilePermission1799200000000 } from './1799200000000-CompanyPr
 import { TestBuilder1799300000000 } from './1799300000000-TestBuilder';
 import { AuditAccessRefused1799400000000 } from './1799400000000-AuditAccessRefused';
 import { LabSpecialistSigning1799500000000 } from './1799500000000-LabSpecialistSigning';
+import { RegrantRolePermissions1799600000000 } from './1799600000000-RegrantRolePermissions';
 
 /** Registered migrations, in order. Applied on each start of the Docker image. */
 export const MIGRATIONS = [
@@ -13,4 +14,5 @@ export const MIGRATIONS = [
   TestBuilder1799300000000,
   AuditAccessRefused1799400000000,
   LabSpecialistSigning1799500000000,
+  RegrantRolePermissions1799600000000,
 ];
