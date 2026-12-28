@@ -1,4 +1,8 @@
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import {
+  ApiProperty,
+  ApiPropertyOptional,
+  IntersectionType,
+} from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
@@ -10,6 +14,7 @@ import {
   IsInt,
   IsISO8601,
   IsNumber,
+  IsOptional,
   IsString,
   IsUUID,
   Matches,
@@ -19,6 +24,8 @@ import {
   ValidateIf,
   ValidateNested,
 } from 'class-validator';
+import { BUILT_IN_PARTS, OWN_PARTS } from '../../common/utils/report-parts';
+import type { ReportPartKind } from '../../contracts/domain';
 import { ITEM_ID_RE, QuestionDto } from '../reference/reference.dto';
 
 const orNull = (_: unknown, value: unknown) => value !== null;
@@ -61,6 +68,62 @@ export class MeasuredValueDto {
   limits!: AgeLimitDto[];
 }
 
+const PART_KINDS: ReportPartKind[] = [...BUILT_IN_PARTS, ...OWN_PARTS];
+
+export class ReportPartStyleDto {
+  @ApiPropertyOptional({ enum: ['left', 'center', 'right'] })
+  @IsOptional()
+  @IsIn(['left', 'center', 'right'])
+  align?: 'left' | 'center' | 'right';
+  @ApiPropertyOptional({
+    description: "Letter size or a spacer's height, in points.",
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(6)
+  @Max(72)
+  size?: number;
+  @ApiPropertyOptional() @IsOptional() @IsBoolean() bold?: boolean;
+  @ApiPropertyOptional({ example: '#0b6a9a' })
+  @IsOptional()
+  @Matches(/^#[0-9a-f]{6}$/i)
+  color?: string;
+  @ApiPropertyOptional({ description: "An image's width in percent." })
+  @IsOptional()
+  @IsInt()
+  @Min(5)
+  @Max(100)
+  width?: number;
+}
+
+export class ReportPartDto {
+  @ApiProperty() @Matches(ITEM_ID_RE) id!: string;
+  @ApiProperty({ enum: PART_KINDS }) @IsIn(PART_KINDS) kind!: ReportPartKind;
+  @ApiProperty({ description: 'Empty: the standard name.' })
+  @IsString()
+  @MaxLength(120)
+  title!: string;
+  @ApiProperty({
+    description:
+      'What a "text" or "heading" says, or the code of an "html" part.',
+  })
+  @IsString()
+  @MaxLength(10_000)
+  text!: string;
+  @ApiPropertyOptional({
+    description: 'For the kind "image": from `POST /company/report-images`.',
+  })
+  @IsOptional()
+  @IsUUID('all')
+  imageId?: string;
+  @ApiPropertyOptional({ type: ReportPartStyleDto })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => ReportPartStyleDto)
+  style?: ReportPartStyleDto;
+  @ApiProperty() @IsBoolean() isOn!: boolean;
+}
+
 export class ReportWordingDto {
   @ApiProperty() @IsString() @MaxLength(160) heading!: string;
   @ApiProperty() @IsString() @MaxLength(4000) text!: string;
@@ -71,6 +134,16 @@ export class ReportWordingDto {
   @MaxLength(1000, { each: true })
   phrases!: string[];
   @ApiProperty() @IsBoolean() resultRequired!: boolean;
+  @ApiPropertyOptional({
+    type: [ReportPartDto],
+    description: 'In print order. Left out: the standard layout.',
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(30)
+  @ValidateNested({ each: true })
+  @Type(() => ReportPartDto)
+  parts?: ReportPartDto[];
 }
 
 export class TestProfileDto {
@@ -112,7 +185,7 @@ export class DraftSeenDto {
   savedAt!: string | null;
 }
 
-export class SaveTestDraftDto extends DraftSeenDto {
+export class TestContentDto {
   @ApiProperty() @IsString() @MaxLength(160) name!: string;
   @ApiProperty({ example: '92540' }) @IsString() @MaxLength(5) cpt!: string;
   @ApiProperty() @IsString() @MaxLength(1000) description!: string;
@@ -123,6 +196,11 @@ export class SaveTestDraftDto extends DraftSeenDto {
   @Type(() => TestProfileDto)
   profile!: TestProfileDto;
 }
+
+export class SaveTestDraftDto extends IntersectionType(
+  DraftSeenDto,
+  TestContentDto,
+) {}
 
 export class NewTestDto {
   @ApiProperty({ example: 'VHIT', description: 'Fixed once the test exists.' })

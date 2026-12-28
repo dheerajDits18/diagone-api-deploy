@@ -1,3 +1,4 @@
+import { hasPart } from '../../common/utils/report-parts';
 import type { TestFinding } from '../../contracts/domain';
 import type {
   DiagnosisForm,
@@ -86,12 +87,15 @@ export function mergeFindings(
   const ids = new Set(given.map((f) => f.orderTestId));
   const isKnown = (id: string) => tests.some((t) => t.id === id);
   if (ids.size !== given.length || ![...ids].every(isKnown)) return null;
-  return tests.map(({ id }) => {
+  return tests.map(({ id, testVersion }) => {
     const f = [...given, ...saved].find((x) => x.orderTestId === id);
+    // An impression the report does not print must not be signed unseen.
+    const wording = testVersion?.profile?.report;
+    const isPrinted = !wording || hasPart(wording, 'impression');
     return {
       orderTestId: id,
       result: f?.result ?? null,
-      impression: f?.impression ?? '',
+      impression: (isPrinted && f?.impression) || '',
     };
   });
 }

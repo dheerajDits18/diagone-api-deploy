@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { reportParts } from '../../../common/utils/report-parts';
+import type { ReportPart } from '../../../contracts/domain';
 import {
   buildReportPdf,
   formatSignedAt,
@@ -305,6 +307,151 @@ describe('buildReportPdf', () => {
     expect(shown).not.toContain('Never chosen.');
     expect(shown).not.toMatch(/normal(?! limits)/i);
     expect(shown).not.toContain('CTSIB');
+  });
+
+  const part = (kind: ReportPart['kind'], over: Partial<ReportPart> = {}) => ({
+    id: kind,
+    kind,
+    title: '',
+    text: '',
+    isOn: true,
+    ...over,
+  });
+  const arranged = (parts: ReportPart[]) =>
+    byTest({
+      tests: [
+        {
+          ...own,
+          finding: { result: 'abnormal', impression: 'Loss' },
+          record: {
+            ...own.record!,
+            wording: { ...own.record!.wording, parts },
+          },
+        },
+      ],
+    });
+
+  it('prints the parts in the order, with the names, that the company chose', async () => {
+    const shown = shownText(
+      await buildReportPdf(
+        arranged([
+          part('result', { title: 'Conclusion' }),
+          part('text', { title: 'Method', text: 'Goggles were used.' }),
+          part('text', { id: 't2', title: 'Hidden', text: 'x', isOn: false }),
+          part('values', { title: 'Measurements' }),
+          part('about', { isOn: false }),
+          part('answers', { isOn: false }),
+          part('notes', { isOn: false }),
+          part('files', { isOn: false }),
+          part('impression', { isOn: false }),
+        ]),
+      ),
+    );
+    const at = [
+      'Conclusion',
+      'Abnormal',
+      'Method',
+      'Goggles were used.',
+    ].concat(['Measurements', 'Left: -400']);
+    const found = at.map((x) => shown.indexOf(x));
+    expect(found).not.toContain(-1);
+    expect(found).toEqual([...found].sort((a, b) => a - b));
+    for (const gone of [
+      'Hidden',
+      'Six canals were tested.',
+      'Neck pain?',
+      'Goggles slipped',
+      'result.pdf',
+      'Loss',
+    ])
+      expect(shown, gone).not.toContain(gone);
+  });
+
+  const IMAGE = '01a2bc1f-fa71-7fc3-a5f4-da42c3417ddf';
+  /** The standard parts with some of the company's own in front. */
+  const withOwn = (...own: ReportPart[]) =>
+    arranged([...own, ...reportParts()]);
+
+  it("prints the company's own headings, images, lines and HTML", async () => {
+    const d = withOwn(
+      part('heading', { text: 'Our method', style: { align: 'center' } }),
+      part('text', { text: 'Large text', style: { size: 14 } }),
+      part('divider'),
+      part('spacer', { style: { size: 20 } }),
+      part('image', { imageId: IMAGE, style: { width: 20 } }),
+      part('html', {
+        text: '<p>One <b>two</b> &ge; 5</p><table border="1"><tr><td>Left cell</td><td>Right cell</td></tr></table><script>steal()</script>',
+      }),
+    );
+    const images = { [IMAGE]: Buffer.from(PNG.split(',')[1], 'base64') };
+    const pdf = await buildReportPdf({ ...d, images });
+    const shown = shownText(pdf);
+    for (const x of ['Our method', 'Large text', 'two', '>= 5', 'Right cell'])
+      expect(shown, x).toContain(x);
+    expect(shown).not.toContain('steal');
+    expect(shown).not.toContain('Image not available');
+    const count = (b: Buffer) =>
+      b.toString('latin1').split('/Subtype /Image').length;
+    expect(count(pdf)).toBeGreaterThan(count(await buildReportPdf(withOwn())));
+  });
+
+  it('says so when an image is missing or damaged, and is still made', async () => {
+    const d = withOwn(part('image', { imageId: IMAGE }));
+    const damaged = { [IMAGE]: Buffer.from('not an image') };
+    for (const images of [undefined, damaged])
+      expect(shownText(await buildReportPdf({ ...d, images }))).toContain(
+        'Image not available',
+      );
+  });
+
+  it('continues long HTML on the next page, also inside one table row', async () => {
+    const lines = Array.from({ length: 90 }, (_, i) => `<p>Line ${i}.</p>`);
+    for (const html of [
+      lines.join(''),
+      `<table><tr><td>${lines.join('')}</td><td>Beside</td></tr></table>`,
+      `<p>${'W'.repeat(3000)}Line 89.</p>`,
+    ]) {
+      const pdf = await buildReportPdf(
+        withOwn(part('html', { text: html }), part('text', { text: 'After' })),
+      );
+      const shown = shownText(pdf);
+      expect(shown).toContain('89.');
+      expect(shown.indexOf('After')).toBeGreaterThan(shown.indexOf('89.'));
+      // No page is wasted: the report without it has 2.
+      expect(shown).toMatch(/Page 1 of [345]\b/);
+    }
+  });
+
+  it('is the same report when the standard layout is saved', async () => {
+    const words = async (d: ReportPdfData) =>
+      shownText(await buildReportPdf(d));
+    const tests = [{ ...own, finding: { result: 'normal', impression: 'x' } }];
+    const wording = own.record!.wording;
+    const saved = [
+      {
+        ...tests[0],
+        record: {
+          ...own.record!,
+          wording: { ...wording, parts: reportParts(wording) },
+        },
+      },
+    ];
+    expect(await words(byTest({ tests: saved }))).toBe(
+      await words(byTest({ tests })),
+    );
+  });
+
+  it('prints a stored result as a word', async () => {
+    const form = { ...data().form, cstResult: 'normal' };
+    const shown = shownText(await buildReportPdf(byTest({ form })));
+    expect(shown).toMatch(/CST result\s+Normal/);
+  });
+
+  it('a preview says that its data is made up', async () => {
+    const shown = shownText(await buildReportPdf(byTest({ isSample: true })));
+    expect(shown).toContain('Not a patient record');
+    expect(shown).not.toContain('Confidential medical record');
+    expect(shown).not.toContain('Signed Dec');
   });
 
   it('leaves out CST when the order does not have it', async () => {

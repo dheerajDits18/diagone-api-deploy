@@ -1,4 +1,5 @@
-import { seedId as S } from '../src/common/utils/ids';
+import { newId, seedId as S } from '../src/common/utils/ids';
+import { reportParts } from '../src/common/utils/report-parts';
 import type { TestFinding, TestProfile } from '../src/contracts/domain';
 import {
   AuditEventEntity,
@@ -10,6 +11,7 @@ import {
   TaskEntity,
   UserEntity,
 } from '../src/database/entities';
+import { reportImageKey } from '../src/modules/orders/services/report-images';
 import { ok, Visits, type ApiOrder, type Who } from './visit';
 
 const limit = { fromAge: 0, toAge: null, low: 0.8, high: 1.2, note: '' };
@@ -177,6 +179,62 @@ describe("The doctor's report and Send back (e2e, TB5, TB6)", () => {
       expect((await v.reportFile(later)).equals(before)).toBe(true);
       expect(v.testOf(later).record!.wording.text).toBe(report.text);
       await v.publish(PROFILE);
+    });
+
+    it("prints the order's own layout, and drops an impression it leaves out", async () => {
+      const { report } = PROFILE;
+      const arranged = reportParts(report)
+        .reverse()
+        .map((p) => ({ ...p, isOn: p.kind !== 'impression' }));
+      const method = {
+        id: 'm',
+        kind: 'text' as const,
+        title: 'Method',
+        text: 'Goggles were used.',
+        isOn: true,
+      };
+      const imageId = newId();
+      const data = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+        'base64',
+      );
+      const key = reportImageKey(S('co_default'), imageId);
+      await v.ds
+        .getRepository(StoredFileEntity)
+        .insert({ key, data, sizeBytes: data.length });
+      const html = {
+        ...method,
+        id: 'h',
+        kind: 'html' as const,
+        text: `<p>See <b>chart</b></p><img src="image:${imageId}">`,
+      };
+      await v.publish({
+        ...PROFILE,
+        report: { ...report, parts: [...arranged, method, html] },
+      });
+      const o = await submitted();
+      await v.publish(PROFILE);
+      const later = await submitted();
+      const given = (x: ApiOrder) => ({
+        findings: [
+          finding(x, v.test.id, 'abnormal', 'Not printed'),
+          finding(x, cal, 'normal'),
+        ],
+      });
+      const signed = ok(await v.finalize(o, given(o)));
+      expect(found(signed, v.test.id)?.impression).toBe('');
+      const text = await v.reportText(signed);
+      expect(text).toContain('Goggles were used.');
+      expect(text).toContain('chart');
+      expect(text).not.toContain('Image not available');
+      expect(text).not.toContain('Not printed');
+      // The layout was turned round, so the result comes before the values.
+      expect(text.indexOf('Abnormal')).toBeLessThan(text.indexOf('0.8 to 1.2'));
+
+      const standard = ok(await v.finalize(later, given(later)));
+      const usual = await v.reportText(standard);
+      expect(usual).toContain('Not printed');
+      expect(usual).not.toContain('Goggles were used.');
     });
 
     it('a declined test needs no result, and takes none', async () => {
@@ -427,9 +485,11 @@ describe("The doctor's report and Send back (e2e, TB5, TB6)", () => {
     it('keeps the reason and the numbers out of the audit log', async () => {
       const o = await submitted();
       ok(await sendBack(o, correct(o)));
-      const log = JSON.stringify(
-        await v.ds.getRepository(AuditEventEntity).findBy({ entityId: o.id }),
-      );
+      const events = await v.ds
+        .getRepository(AuditEventEntity)
+        .findBy({ entityId: o.id });
+      // Only the texts: a random request id can contain "-500".
+      const log = events.map((e) => `${e.action}: ${e.detail}`).join(' ');
       expect(log).toContain('Results sent back');
       expect(log).not.toContain('swapped');
       expect(log).not.toContain('-500');
