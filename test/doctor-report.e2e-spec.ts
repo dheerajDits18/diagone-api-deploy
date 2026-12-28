@@ -135,8 +135,18 @@ describe("The doctor's report and Send back (e2e, TB5, TB6)", () => {
       const signed = ok(await v.finalize(o, {}));
       expect(signed.report!.findings).toHaveLength(2);
       const text = await v.reportText(signed);
-      expect(text).toContain('Head Impulse result');
-      expect(text).toContain('Reduced gain');
+      for (const needle of [
+        'HEAD IMPULSE',
+        'Head impulse findings',
+        'Tested in six canals.',
+        '-500',
+        '0.8 to 1.2',
+        'Neck pain?',
+        'first.pdf',
+        'Reduced gain',
+      ])
+        expect(text, needle).toContain(needle);
+      expect(text).not.toContain('Gain reduced on the left.');
       expect(text).toContain('CST result');
       expect(text).not.toContain('CTSIB');
       await refused(save(o, { findings: both(o) }), 409);
@@ -152,6 +162,21 @@ describe("The doctor's report and Send back (e2e, TB5, TB6)", () => {
       await bad([{ ...finding(o, cal, null), result: 'maybe' }]);
       await bad([{ orderTestId: 'x', result: null, impression: '' }]);
       expect((await v.get(o, 'doctor')).report!.findings).toEqual([]);
+    });
+
+    it('a signed report stays the same file after the test and the company change', async () => {
+      const o = await submitted();
+      const signed = ok(await v.finalize(o, { findings: both(o) }));
+      const before = await v.reportFile(signed);
+      const { report } = PROFILE;
+      await v.publish({ ...PROFILE, report: { ...report, text: 'New text.' } });
+      await v.ds
+        .getRepository(CompanyEntity)
+        .update(S('co_default'), { phone: '(512) 555-0199' });
+      const later = await v.get(o, 'clinic');
+      expect((await v.reportFile(later)).equals(before)).toBe(true);
+      expect(v.testOf(later).record!.wording.text).toBe(report.text);
+      await v.publish(PROFILE);
     });
 
     it('a declined test needs no result, and takes none', async () => {
@@ -207,7 +232,7 @@ describe("The doctor's report and Send back (e2e, TB5, TB6)", () => {
       const text = await v.reportText(signed);
       expect(text).toContain('CTSIB result');
       expect(text).toContain('Electrocochleography');
-      expect(text).not.toContain('Head Impulse result');
+      expect(text).not.toContain('HEAD IMPULSE');
     });
 
     it("move to the per-test form when a company's own test is added", async () => {

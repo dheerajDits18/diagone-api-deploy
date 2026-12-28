@@ -4,6 +4,7 @@ import type {
   OrderEntity,
   OrderTestEntity,
 } from '../../database/entities';
+import { testingContent } from './test-record';
 
 /**
  * The doctor's report form. An order placed before the test builder keeps the fixed form, with fields
@@ -106,4 +107,26 @@ export function missingResults(
       return !f.result && t.testVersion!.profile.report.resultRequired;
     })
     .map((f) => f.orderTestId);
+}
+
+/**
+ * What the doctor's signature covers. On the per-test form that is also what was recorded for each test,
+ * on which version of it, and the limits the doctor saw.
+ */
+export function signedReport(
+  o: Pick<OrderEntity, 'reportFormat' | 'tests' | 'corrections'>,
+  version: number,
+  form: DiagnosisForm,
+  findings: TestFinding[],
+) {
+  if (o.reportFormat === 'fixed') return { form, version };
+  const tests = [...o.tests].sort((a, b) => a.position - b.position);
+  return {
+    form,
+    version,
+    findings,
+    tests: testingContent(tests).tests,
+    limits: tests.map((t) => t.measuredValues.map((v) => v.limit)),
+    correction: o.corrections.at(-1)?.id ?? null,
+  };
 }

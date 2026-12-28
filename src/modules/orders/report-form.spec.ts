@@ -6,6 +6,7 @@ import {
   missingFields,
   missingResults,
   pickForm,
+  signedReport,
 } from './report-form';
 
 const test = (id: string, status = 'performed', resultRequired = true) => ({
@@ -79,5 +80,39 @@ describe('the per-test report form', () => {
     expect(
       missingResults(order(), [finding('a'), finding('b', 'abnormal')]),
     ).toEqual([]);
+  });
+
+  it('the signature covers values, limits, test versions, findings and corrections', () => {
+    const limit = { fromAge: 0, toAge: null, low: 1, high: 2, note: '' };
+    const value = { valueId: 'v', side: null, value: 1, limit };
+    const signed = (
+      { versionId = 'v1', values = [value], corrections = [] as object[] } = {},
+      result: 'normal' | 'abnormal' = 'normal',
+      reportFormat = 'by_test',
+    ) => {
+      const t = { ...test('a'), testVersionId: versionId, answers: [] };
+      const o = order({
+        reportFormat,
+        corrections,
+        tests: [{ ...t, measuredValues: values }],
+      });
+      return JSON.stringify(
+        signedReport(o, 1, EMPTY_DIAGNOSIS, [finding('a', result)]),
+      );
+    };
+    const all = [
+      signed(),
+      signed({ versionId: 'v2' }),
+      signed({ values: [{ ...value, value: 2 }] }),
+      signed({ values: [{ ...value, limit: { ...limit, high: 3 } }] }),
+      signed({ corrections: [{ id: 'c' }] }),
+      signed({}, 'abnormal'),
+    ];
+    expect(new Set(all).size).toBe(all.length);
+    // The fixed form signs what it always did.
+    expect(JSON.parse(signed({}, 'normal', 'fixed'))).toEqual({
+      form: EMPTY_DIAGNOSIS,
+      version: 1,
+    });
   });
 });
