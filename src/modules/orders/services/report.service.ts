@@ -42,6 +42,7 @@ import {
 } from '../report-form';
 import { DeliveryGateway } from './delivery.gateway';
 import { OrderStore } from './order-store.service';
+import { loadReportImages } from './report-images';
 import { buildReportPdf, type PdfSignature } from './report-pdf';
 
 const SEX_LABEL = { F: 'Female', M: 'Male', X: 'Not specified' } as const;
@@ -184,6 +185,11 @@ export class ReportService {
       const logo = company.logoKey
         ? await this.storage.get(company.logoKey).catch(() => null)
         : null;
+      const images = await loadReportImages(
+        this.storage,
+        o.companyId,
+        tests.map((t) => recordOf(t)?.wording),
+      );
       const window = TIME_WINDOWS.find((w) => w.id === o.appointment?.windowId);
       const sigs = (o.signatures ?? [])
         .slice()
@@ -259,6 +265,7 @@ export class ReportService {
             ? { questions: o.historyForm.questions, answers: history.answers }
             : null,
         form,
+        images,
         byTest:
           o.reportFormat === 'by_test' ? { cstSection: o.cstSection } : null,
         patientSignature: latest('patient'),

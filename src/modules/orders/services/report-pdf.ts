@@ -4,8 +4,9 @@ import type {
   QuestionAnswer,
   TestRecord,
 } from '../../../contracts/domain';
-import { reportParts } from '../../../common/utils/report-parts';
+import { ownBlocks, reportParts } from '../../../common/utils/report-parts';
 import type { DiagnosisForm } from '../../../database/entities';
+import { printBlocks, type PdfImages } from './pdf-blocks';
 import { C, drawPdf, type PdfCompany } from './pdf-layout';
 import { pdfSafe } from './pdf-text';
 
@@ -51,6 +52,8 @@ export interface ReportPdfData {
     answers: { questionId: string; value: string; explanation?: string }[];
   } | null;
   form: DiagnosisForm;
+  /** The uploaded images the tests' sections show, by id. */
+  images?: PdfImages;
   /** An order on the per-test form: whether it has the CST section. Null: the fixed form. */
   byTest: { cstSection: boolean } | null;
   /** Shown side by side with the doctor's at the end of the report; null when missing. */
@@ -127,7 +130,8 @@ export function buildReportPdf(data: ReportPdfData): Promise<Buffer> {
         ? `${d.company.name}  |  Sample report with made-up data`
         : `${d.company.name}  |  Order ${d.orderNumber}  |  Confidential medical record`,
     },
-    ({ doc, left, width, ensure, heading }) => {
+    (page) => {
+      const { doc, left, width, ensure, heading } = page;
       // Order line under the letterhead.
       doc
         .font('Helvetica-Bold')
@@ -375,10 +379,9 @@ export function buildReportPdf(data: ReportPdfData): Promise<Buffer> {
             .font('Helvetica')
             .text(value, left, doc.y, { width })
             .moveDown(0.6);
-        for (const { kind, title, text: own, isOn } of reportParts(
-          r?.wording,
-        )) {
-          if (!isOn) continue;
+        for (const part of reportParts(r?.wording)) {
+          const { kind, title } = part;
+          if (!part.isOn) continue;
           /** A renamed or added part has its name above it. Kept with the first lines that follow. */
           const named = () => {
             if (!title) return;
@@ -393,10 +396,6 @@ export function buildReportPdf(data: ReportPdfData): Promise<Buffer> {
           if (kind === 'about' && r?.wording.text) {
             named();
             paragraph(r.wording.text);
-          } else if (kind === 'text' && own) {
-            named();
-            doc.fontSize(9.5).fillColor(C.ink);
-            paragraph(own);
           } else if (kind === 'values' && r?.valueFields.length) {
             named();
             valueTable(r);
@@ -414,6 +413,12 @@ export function buildReportPdf(data: ReportPdfData): Promise<Buffer> {
             );
           else if (kind === 'impression')
             row(title || 'Impression', text(finding.impression));
+          else {
+            const blocks = ownBlocks(part);
+            if (!blocks.length) continue;
+            if (kind === 'text') named();
+            printBlocks(page, blocks, d.images ?? {});
+          }
         }
       };
       if (d.byTest) d.tests.forEach(testSection);

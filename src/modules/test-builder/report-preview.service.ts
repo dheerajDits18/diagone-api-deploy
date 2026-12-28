@@ -5,6 +5,7 @@ import type { TestContent } from '../../contracts/domain';
 import { companyOf, type AuthUser } from '../../common/auth-user';
 import { StorageService } from '../../core/storage.service';
 import { CompanyEntity } from '../../database/entities';
+import { loadReportImages } from '../orders/services/report-images';
 import { buildReportPdf } from '../orders/services/report-pdf';
 import { CompanyFormsService } from './company-forms.service';
 import { CompanyTestsService } from './company-tests.service';
@@ -34,14 +35,18 @@ export class ReportPreviewService {
     const logo = logoKey
       ? await this.storage.get(logoKey).catch(() => null)
       : null;
-    return buildReportPdf(
-      sampleReport(
+    const images = await loadReportImages(this.storage, company.id, [
+      t.profile.report,
+    ]);
+    return buildReportPdf({
+      ...sampleReport(
         code,
         t,
         questions,
         { name, phone, fax, email, website, logo },
         cstSection,
       ),
-    );
+      images,
+    });
   }
 }

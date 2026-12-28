@@ -339,6 +339,61 @@ describe('buildReportPdf', () => {
       expect(shown, gone).not.toContain(gone);
   });
 
+  const IMAGE = '01a2bc1f-fa71-7fc3-a5f4-da42c3417ddf';
+  /** The standard parts with some of the company's own in front. */
+  const withOwn = (...own: ReportPart[]) =>
+    arranged([...own, ...reportParts()]);
+
+  it("prints the company's own headings, images, lines and HTML", async () => {
+    const d = withOwn(
+      part('heading', { text: 'Our method', style: { align: 'center' } }),
+      part('text', { text: 'Large text', style: { size: 14 } }),
+      part('divider'),
+      part('spacer', { style: { size: 20 } }),
+      part('image', { imageId: IMAGE, style: { width: 20 } }),
+      part('html', {
+        text: '<p>One <b>two</b> &ge; 5</p><table border="1"><tr><td>Left cell</td><td>Right cell</td></tr></table><script>steal()</script>',
+      }),
+    );
+    const images = { [IMAGE]: Buffer.from(PNG.split(',')[1], 'base64') };
+    const pdf = await buildReportPdf({ ...d, images });
+    const shown = shownText(pdf);
+    for (const x of ['Our method', 'Large text', 'two', '>= 5', 'Right cell'])
+      expect(shown, x).toContain(x);
+    expect(shown).not.toContain('steal');
+    expect(shown).not.toContain('Image not available');
+    const count = (b: Buffer) =>
+      b.toString('latin1').split('/Subtype /Image').length;
+    expect(count(pdf)).toBeGreaterThan(count(await buildReportPdf(withOwn())));
+  });
+
+  it('says so when an image is missing or damaged, and is still made', async () => {
+    const d = withOwn(part('image', { imageId: IMAGE }));
+    const damaged = { [IMAGE]: Buffer.from('not an image') };
+    for (const images of [undefined, damaged])
+      expect(shownText(await buildReportPdf({ ...d, images }))).toContain(
+        'Image not available',
+      );
+  });
+
+  it('continues long HTML on the next page, also inside one table row', async () => {
+    const lines = Array.from({ length: 90 }, (_, i) => `<p>Line ${i}.</p>`);
+    for (const html of [
+      lines.join(''),
+      `<table><tr><td>${lines.join('')}</td><td>Beside</td></tr></table>`,
+      `<p>${'W'.repeat(3000)}Line 89.</p>`,
+    ]) {
+      const pdf = await buildReportPdf(
+        withOwn(part('html', { text: html }), part('text', { text: 'After' })),
+      );
+      const shown = shownText(pdf);
+      expect(shown).toContain('89.');
+      expect(shown.indexOf('After')).toBeGreaterThan(shown.indexOf('89.'));
+      // No page is wasted: the report without it has 2.
+      expect(shown).toMatch(/Page 1 of [345]\b/);
+    }
+  });
+
   it('is the same report when the standard layout is saved', async () => {
     const words = async (d: ReportPdfData) =>
       shownText(await buildReportPdf(d));

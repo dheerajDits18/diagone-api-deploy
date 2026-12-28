@@ -198,6 +198,21 @@ describe('the report layout', () => {
     );
   });
   it.each<[string, (p: ReportPart[]) => ReportPart[], RegExp]>([
+    [
+      'an empty heading',
+      (p) => [...p, own({ kind: 'heading', text: ' ' })],
+      /heading/,
+    ],
+    [
+      'an image without a file',
+      (p) => [...p, own({ kind: 'image' })],
+      /Upload/,
+    ],
+    [
+      'HTML that prints nothing',
+      (p) => [...p, own({ kind: 'html', text: '<script>x</script>' })],
+      /prints nothing/,
+    ],
     ['an empty text part', (p) => [...p, own({ text: ' ' })], /is empty/],
     [
       'the result turned off',

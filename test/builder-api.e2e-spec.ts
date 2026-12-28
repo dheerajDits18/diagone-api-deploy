@@ -226,6 +226,57 @@ describe('Test builder API (e2e, TB4)', () => {
     expect(refused.status).toBe(400);
   });
 
+  it('report images are checked, private to the company, and shown in the preview', async () => {
+    const IMAGES = '/company/report-images';
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+      'base64',
+    );
+    const send = (who: string, data = png, name = 'chart.png') =>
+      as(who).post(IMAGES).attach('file', data, name);
+    const { id } = ok<{ id: string }>(await send('owner'));
+    const mine = await as('owner').get(`${IMAGES}/${id}`);
+    expect(mine.status).toBe(200);
+    expect(mine.headers['content-type']).toContain('image/png');
+    expect((await as('ownerB').get(`${IMAGES}/${id}`)).status).toBe(404);
+    for (const who of ['ops', 'clinic', 'super']) {
+      expect((await send(who)).status, who).toBe(403);
+      expect((await as(who).get(`${IMAGES}/${id}`)).status, who).toBe(403);
+    }
+    // Checked by content: a page named .png, a cut-off image, and one over 1 MB.
+    const page = Buffer.from('<html></html>');
+    expect((await send('owner', page)).status).toBe(415);
+    expect((await send('owner', png.subarray(0, 40))).status).toBe(400);
+    const large = Buffer.concat([png, Buffer.alloc(1024 * 1024)]);
+    expect((await send('owner', large)).status).toBe(413);
+
+    // Another company that names the image does not get it.
+    const text = async (who: string) => {
+      const t = await add('IMAGES', who);
+      const c = contentOf(t);
+      const part = { title: '', isOn: true };
+      const parts = [
+        { ...part, id: 'i', kind: 'image', text: '', imageId: id },
+        { ...part, id: 'h', kind: 'html', text: `<img src="image:${id}">` },
+        ...reportParts(c.profile.report),
+      ];
+      const report = { ...c.profile.report, parts };
+      const r = await as(who)
+        .post(`${T}/${t.id}/report-preview`)
+        .send({ ...c, profile: { ...c.profile, report } })
+        .buffer(true)
+        .parse((res, cb) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (x: Buffer) => chunks.push(x));
+          res.on('end', () => cb(null, Buffer.concat(chunks)));
+        });
+      expect(r.status).toBe(200);
+      return shownText(r.body as Buffer);
+    };
+    expect(await text('owner')).not.toContain('Image not available');
+    expect((await text('ownerB')).split('Image not available')).toHaveLength(3);
+  });
+
   it('a new test goes from draft to published to a chosen clinic', async () => {
     let t = await add('VHIT');
     expect(t).toMatchObject({

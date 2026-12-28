@@ -1,4 +1,4 @@
-import { seedId as S } from '../src/common/utils/ids';
+import { newId, seedId as S } from '../src/common/utils/ids';
 import { reportParts } from '../src/common/utils/report-parts';
 import type { TestFinding, TestProfile } from '../src/contracts/domain';
 import {
@@ -11,6 +11,7 @@ import {
   TaskEntity,
   UserEntity,
 } from '../src/database/entities';
+import { reportImageKey } from '../src/modules/orders/services/report-images';
 import { ok, Visits, type ApiOrder, type Who } from './visit';
 
 const limit = { fromAge: 0, toAge: null, low: 0.8, high: 1.2, note: '' };
@@ -192,9 +193,24 @@ describe("The doctor's report and Send back (e2e, TB5, TB6)", () => {
         text: 'Goggles were used.',
         isOn: true,
       };
+      const imageId = newId();
+      const data = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+        'base64',
+      );
+      const key = reportImageKey(S('co_default'), imageId);
+      await v.ds
+        .getRepository(StoredFileEntity)
+        .insert({ key, data, sizeBytes: data.length });
+      const html = {
+        ...method,
+        id: 'h',
+        kind: 'html' as const,
+        text: `<p>See <b>chart</b></p><img src="image:${imageId}">`,
+      };
       await v.publish({
         ...PROFILE,
-        report: { ...report, parts: [...arranged, method] },
+        report: { ...report, parts: [...arranged, method, html] },
       });
       const o = await submitted();
       await v.publish(PROFILE);
@@ -209,6 +225,8 @@ describe("The doctor's report and Send back (e2e, TB5, TB6)", () => {
       expect(found(signed, v.test.id)?.impression).toBe('');
       const text = await v.reportText(signed);
       expect(text).toContain('Goggles were used.');
+      expect(text).toContain('chart');
+      expect(text).not.toContain('Image not available');
       expect(text).not.toContain('Not printed');
       // The layout was turned round, so the result comes before the values.
       expect(text.indexOf('Abnormal')).toBeLessThan(text.indexOf('0.8 to 1.2'));
@@ -467,9 +485,11 @@ describe("The doctor's report and Send back (e2e, TB5, TB6)", () => {
     it('keeps the reason and the numbers out of the audit log', async () => {
       const o = await submitted();
       ok(await sendBack(o, correct(o)));
-      const log = JSON.stringify(
-        await v.ds.getRepository(AuditEventEntity).findBy({ entityId: o.id }),
-      );
+      const events = await v.ds
+        .getRepository(AuditEventEntity)
+        .findBy({ entityId: o.id });
+      // Only the texts: a random request id can contain "-500".
+      const log = events.map((e) => `${e.action}: ${e.detail}`).join(' ');
       expect(log).toContain('Results sent back');
       expect(log).not.toContain('swapped');
       expect(log).not.toContain('-500');

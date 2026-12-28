@@ -6,7 +6,11 @@ import type {
   ReportPart,
   TestContent,
 } from '../../contracts/domain';
-import { BUILT_IN_PARTS } from '../../common/utils/report-parts';
+import {
+  BUILT_IN_PARTS,
+  OWN_PARTS,
+  ownBlocks,
+} from '../../common/utils/report-parts';
 
 const blank = (s: string) => !s.trim();
 const hasRepeat = (items: string[]) =>
@@ -100,6 +104,15 @@ function valueProblems(values: MeasuredValue[]): DraftProblem[] {
   return out;
 }
 
+const EMPTY_PART: Record<(typeof OWN_PARTS)[number], string> = {
+  text: 'A text in the report is empty. Fill it in or remove it.',
+  heading: 'A heading in the report is empty. Fill it in or remove it.',
+  image: 'An image in the report has no picture. Upload one or remove it.',
+  html: 'An HTML part of the report prints nothing. Fill it in or remove it.',
+  divider: '',
+  spacer: '',
+};
+
 function partProblems(parts?: ReportPart[]): DraftProblem[] {
   if (!parts) return [];
   const out: DraftProblem[] = [];
@@ -111,8 +124,9 @@ function partProblems(parts?: ReportPart[]): DraftProblem[] {
     add('The report layout is not complete. Go back to the standard layout.');
   if (parts.some((p) => p.kind === 'result' && !p.isOn))
     add('The report must show the result.');
-  if (parts.some((p) => p.kind === 'text' && p.isOn && blank(p.text)))
-    add('A text part of the report is empty. Fill it in or remove it.');
+  for (const kind of OWN_PARTS)
+    if (parts.some((p) => p.kind === kind && p.isOn && !ownBlocks(p).length))
+      add(EMPTY_PART[kind]);
   return out;
 }
 

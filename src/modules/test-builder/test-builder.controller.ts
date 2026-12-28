@@ -9,13 +9,24 @@ import {
   Put,
   Res,
   StreamableFile,
+  UploadedFile,
+  UseInterceptors,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { FileInterceptor } from '@nestjs/platform-express';
+import {
+  ApiBearerAuth,
+  ApiBody,
+  ApiConsumes,
+  ApiOperation,
+  ApiTags,
+} from '@nestjs/swagger';
 import type { Response } from 'express';
 import type { AuthUser } from '../../common/auth-user';
 import { CurrentUser, RequirePermissions } from '../../common/decorators';
+import { FileTypePipe, uploadOptions } from '../../common/upload';
 import { CompanyFormsService } from './company-forms.service';
 import { CompanyTestsService } from './company-tests.service';
+import { ReportImagesService } from './report-images.service';
 import { ReportPreviewService } from './report-preview.service';
 import {
   AvailabilityDto,
@@ -27,6 +38,8 @@ import {
   TestContentDto,
   TurnTestDto,
 } from './test-builder.dto';
+
+const IMAGE_TYPES = new FileTypePipe(['image/png', 'image/jpeg']);
 
 /**
  * The test builder (TB4). Always the caller's own company, never one named in the request. A Super
@@ -41,6 +54,7 @@ export class TestBuilderController {
     private readonly tests: CompanyTestsService,
     private readonly forms: CompanyFormsService,
     private readonly preview: ReportPreviewService,
+    private readonly images: ReportImagesService,
   ) {}
 
   @Get('tests')
@@ -122,6 +136,40 @@ export class TestBuilderController {
     );
     res.setHeader('Cache-Control', 'no-store');
     return new StreamableFile(data);
+  }
+
+  @Post('report-images')
+  @UseInterceptors(FileInterceptor('file', uploadOptions))
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['file'],
+      properties: { file: { type: 'string', format: 'binary' } },
+    },
+  })
+  @ApiOperation({
+    summary:
+      'Upload an image for a report template (PNG or JPEG, checked by content, up to 1 MB). Returns its id.',
+  })
+  addImage(
+    @CurrentUser() user: AuthUser,
+    @UploadedFile(IMAGE_TYPES) file: Express.Multer.File,
+  ) {
+    return this.images.add(user, file);
+  }
+
+  @Get('report-images/:id')
+  @ApiOperation({ summary: 'One of your report images.' })
+  async image(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const f = await this.images.get(user, id);
+    res.setHeader('Content-Type', f.contentType);
+    res.setHeader('Cache-Control', 'no-store');
+    return new StreamableFile(f.data);
   }
 
   @Put('tests/:id/availability')
