@@ -218,6 +218,92 @@ export interface TestProfile {
 
 export type TestVersionStatus = 'draft' | 'published';
 
+/** What one version of a test says. */
+export interface TestContent {
+  name: string;
+  cpt: string;
+  description: string;
+  testingPrompt: string;
+  profile: TestProfile;
+}
+
+/** Something to correct before a draft can be published. `field` is a path such as `values.0.limits`. */
+export interface DraftProblem {
+  field: string;
+  message: string;
+}
+
+export interface PublishedTestVersion extends TestContent {
+  id: string;
+  versionNo: number;
+  /** Diagone's version, not one of the company's. */
+  isStandard: boolean;
+  publishedAt: ISODateTime;
+  publishedBy: string;
+}
+
+export interface TestDraft extends TestContent {
+  /** Send it back when saving or publishing, so nobody overwrites a draft they have not seen. */
+  savedAt: ISODateTime;
+  problems: DraftProblem[];
+}
+
+/** A test in the test builder's list. */
+export interface CompanyTestSummary {
+  id: string;
+  code: string;
+  name: string;
+  cpt: string;
+  /** A Diagone test, not one of the company's own. */
+  isStandard: boolean;
+  isOn: boolean;
+  /** Diagone no longer offers this standard test to anyone. */
+  isRetired: boolean;
+  /** The published version new orders use. Null: never published, so nobody can order it. */
+  versionNo: number | null;
+  hasDraft: boolean;
+  /** Clinics with the test on their list, and technicians who can perform it. */
+  clinicCount: number;
+  technicianCount: number;
+}
+
+export interface TestAvailability {
+  /** Price in cents. */
+  clinics: {
+    practiceId: string;
+    name: string;
+    isListed: boolean;
+    price: number;
+  }[];
+  technicians: { technicianId: string; name: string; canPerform: boolean }[];
+}
+
+/** A test opened in the test builder. `versions` starts with the one new orders use. */
+export interface CompanyTest extends CompanyTestSummary {
+  draft: TestDraft | null;
+  versions: PublishedTestVersion[];
+  availability: TestAvailability;
+}
+
+/** The company's medical history questions. Each test ticks the ones it needs. */
+export interface HistoryQuestions {
+  versionNo: number;
+  isStandard: boolean;
+  questions: Question[];
+  /** For each question in use, the names of the tests that need it. It can't be removed. */
+  usedBy: Record<string, string[]>;
+  draft: {
+    questions: Question[];
+    savedAt: ISODateTime;
+    problems: DraftProblem[];
+  } | null;
+}
+
+export interface ReportSettings {
+  /** Whether new orders have the cervical screening (CST) section in their report. */
+  cstSection: boolean;
+}
+
 /** The medical history questions of one order, fixed when it is submitted. */
 export interface HistoryForm {
   questionSetId: string;

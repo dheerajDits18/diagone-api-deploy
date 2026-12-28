@@ -30,6 +30,7 @@ import {
   TestVersionEntity,
 } from '../../database/entities';
 import { locationDto } from '../orders/services/availability.service';
+import { questionProblems } from '../test-builder/draft-rules';
 import type {
   DiagoneLocationDto,
   IcdCodeDto,
@@ -390,6 +391,10 @@ export class ReferenceService {
         'VALIDATION_FAILED',
         'A test question set needs testId.',
       );
+    const problems =
+      dto.scope === 'medical_history' ? questionProblems(dto.questions) : [];
+    if (problems.length)
+      throw badRequest('VALIDATION_FAILED', problems[0].message, { problems });
     // A shared set may only point at a standard test, never at a company's own.
     if (
       dto.testId &&
