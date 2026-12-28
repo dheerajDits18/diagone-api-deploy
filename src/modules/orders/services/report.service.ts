@@ -31,13 +31,14 @@ import type {
   FinalizeReportDto,
   SendBackDto,
 } from '../dto/testing.dto';
-import { testInfo, toOrderDto, type OrderDto } from '../order.mapper';
+import { recordOf, testInfo, toOrderDto, type OrderDto } from '../order.mapper';
 import { assertTransition } from '../order-state';
 import {
   mergeFindings,
   missingFields,
   missingResults,
   pickForm,
+  signedReport,
 } from '../report-form';
 import { DeliveryGateway } from './delivery.gateway';
 import { OrderStore } from './order-store.service';
@@ -132,6 +133,7 @@ export class ReportService {
       const practice = await m
         .getRepository(PracticeEntity)
         .findOneByOrFail({ id: o.practiceId });
+      const tests = [...o.tests].sort((a, b) => a.position - b.position);
       const form = pickForm(o, dto, o.report.form);
       const findings = await this.saveFindings(m, o, dto);
       const fields = missingFields(o, form);
@@ -154,11 +156,7 @@ export class ReportService {
           signerRole: 'doctor',
           device: dto.signature.device ?? 'Web portal',
         },
-        {
-          form,
-          version: o.report.reportVersion,
-          ...(o.reportFormat === 'by_test' ? { findings } : {}),
-        },
+        signedReport(o, o.report.reportVersion, form, findings),
         { locked: true },
       );
       const now = new Date();
@@ -242,8 +240,14 @@ export class ReportService {
         },
         provider: provider?.name ?? '',
         technician: technician?.name ?? '',
-        tests: o.tests.map((t) => ({
+        tests: tests.map((t) => ({
           ...testInfo(t),
+          ...(o.reportFormat === 'by_test'
+            ? {
+                record: recordOf(t),
+                finding: findings.find((f) => f.orderTestId === t.id),
+              }
+            : {}),
           status: t.status,
           notes: t.notes,
           declineReason: t.declineReason,
@@ -256,16 +260,7 @@ export class ReportService {
             : null,
         form,
         byTest:
-          o.reportFormat === 'by_test'
-            ? {
-                cstSection: o.cstSection,
-                findings: findings.map((f) => ({
-                  ...f,
-                  name: o.tests.find((t) => t.id === f.orderTestId)!
-                    .testVersion!.name,
-                })),
-              }
-            : null,
+          o.reportFormat === 'by_test' ? { cstSection: o.cstSection } : null,
         patientSignature: latest('patient'),
         technicianSignature: latest('technician'),
         signer: {

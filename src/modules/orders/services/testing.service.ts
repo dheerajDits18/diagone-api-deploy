@@ -41,6 +41,7 @@ import {
   cleanAnswers,
   hasMissingValues,
   missingAnswers,
+  testingContent,
   withLimits,
 } from '../test-record';
 import { OrderStore } from './order-store.service';
@@ -48,25 +49,6 @@ import { OrderStore } from './order-store.service';
 const RESOLVED = ['performed', 'declined', 'skipped'];
 
 type Recorded = Pick<OrderTestEntity, 'status' | 'answers' | 'measuredValues'>;
-
-/** What the patient and the technician sign on the testing information. */
-const testingContent = (tests: OrderTestEntity[]) => ({
-  tests: tests.map((t) => ({
-    id: t.id,
-    versionId: t.testVersionId,
-    status: t.status,
-    answers: t.answers.map((a) => ({
-      questionId: a.questionId,
-      value: a.value,
-      explanation: a.explanation ?? null,
-    })),
-    values: t.measuredValues.map((v) => ({
-      valueId: v.valueId,
-      side: v.side,
-      value: v.value,
-    })),
-  })),
-});
 
 /** Technician workspace (LLD §5.4): session start, history, outcomes, result PDFs, submit. */
 @Injectable()

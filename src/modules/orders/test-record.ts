@@ -5,6 +5,7 @@ import type {
   QuestionAnswer,
   RecordedValue,
 } from '../../contracts/domain';
+import type { OrderTestEntity } from '../../database/entities';
 
 /**
  * What the technician records for one test: answers to its own questions, and measured values. Nothing
@@ -135,3 +136,27 @@ export function hasMissingValues(
       ),
   );
 }
+
+/** What the patient and the technician sign on the testing information. */
+export const testingContent = (
+  tests: Pick<
+    OrderTestEntity,
+    'id' | 'testVersionId' | 'status' | 'answers' | 'measuredValues'
+  >[],
+) => ({
+  tests: tests.map((t) => ({
+    id: t.id,
+    versionId: t.testVersionId,
+    status: t.status,
+    answers: t.answers.map((a) => ({
+      questionId: a.questionId,
+      value: a.value,
+      explanation: a.explanation ?? null,
+    })),
+    values: t.measuredValues.map((v) => ({
+      valueId: v.valueId,
+      side: v.side,
+      value: v.value,
+    })),
+  })),
+});

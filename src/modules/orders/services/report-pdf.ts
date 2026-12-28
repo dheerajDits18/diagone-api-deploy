@@ -1,6 +1,13 @@
 import PDFDocument from 'pdfkit';
-import type { Question } from '../../../contracts/domain';
+import type {
+  AgeLimit,
+  Question,
+  QuestionAnswer,
+  TestFinding,
+  TestRecord,
+} from '../../../contracts/domain';
 import type { DiagnosisForm } from '../../../database/entities';
+import { pdfSafe } from './pdf-text';
 
 export interface PdfSignature {
   /** Who signed, e.g. "Patient". */
@@ -40,6 +47,9 @@ export interface ReportPdfData {
     declineReason?: string | null;
     declineExplanation?: string | null;
     files: string[];
+    /** The per-test form only: what was recorded, and the doctor's finding when it was performed. */
+    record?: TestRecord;
+    finding?: Pick<TestFinding, 'result' | 'impression'>;
   }[];
   /** The questions as published in the set the patient answered, and their answers. */
   medicalHistory: {
@@ -47,11 +57,8 @@ export interface ReportPdfData {
     answers: { questionId: string; value: string; explanation?: string }[];
   } | null;
   form: DiagnosisForm;
-  /** The findings of an order on the per-test form. Null: the fixed form. */
-  byTest: {
-    cstSection: boolean;
-    findings: { name: string; result: string | null; impression: string }[];
-  } | null;
+  /** An order on the per-test form: whether it has the CST section. Null: the fixed form. */
+  byTest: { cstSection: boolean } | null;
   /** Shown side by side with the doctor's at the end of the report; null when missing. */
   patientSignature: PdfSignature | null;
   technicianSignature: PdfSignature | null;
@@ -95,6 +102,20 @@ export function formatSignedAt(at: Date, timeZone: string): string {
   }
 }
 
+/** As the doctor's screen words them. Nothing here compares them with a value (TB6). */
+function limitText(l: AgeLimit, unit: string): string {
+  const u = unit ? ` ${unit}` : '';
+  const range =
+    l.low !== null && l.high !== null
+      ? `${l.low} to ${l.high}${u}`
+      : l.low !== null
+        ? `${l.low}${u} or more`
+        : l.high !== null
+          ? `${l.high}${u} or less`
+          : 'Not set';
+  return l.note ? `${range}\n${l.note}` : range;
+}
+
 /** "1966-07-30" -> "07/30/1966"; anything else is shown as it is. */
 const usDate = (d: string) => {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(d);
@@ -108,7 +129,8 @@ const imageOf = (dataUrl?: string | null): Buffer | null => {
 };
 
 /** The signed report as a PDF. Built only from saved data. */
-export function buildReportPdf(d: ReportPdfData): Promise<Buffer> {
+export function buildReportPdf(data: ReportPdfData): Promise<Buffer> {
+  const d = pdfSafe(data);
   return new Promise((resolve, reject) => {
     const doc = new PDFDocument({
       size: 'LETTER',
@@ -254,6 +276,7 @@ export function buildReportPdf(d: ReportPdfData): Promise<Buffer> {
     ) => {
       ensure(16);
       const y = doc.y;
+      const page = doc.page;
       doc
         .font('Helvetica-Bold')
         .fontSize(9.5)
@@ -264,7 +287,8 @@ export function buildReportPdf(d: ReportPdfData): Promise<Buffer> {
         .font('Helvetica')
         .fillColor(C.ink)
         .text(value, x + lw, y, { width: w - lw });
-      doc.y = Math.max(after, doc.y) + 3;
+      // A long value may have ended on a later page.
+      doc.y = (doc.page === page ? Math.max(after, doc.y) : doc.y) + 3;
     };
     /** Two label/value columns side by side, like the app's Patient Information card. */
     const twoColumns = (rows: [string, string][]) => {
@@ -300,15 +324,18 @@ export function buildReportPdf(d: ReportPdfData): Promise<Buffer> {
 
     /* ---------------------------------------------------------------- tests */
     heading('Tests', 50);
-    const cols = [
+    const testCols = [
       { t: 'Code', w: 70 },
       { t: 'Test', w: width - 70 - 60 - 90 },
       { t: 'CPT', w: 60 },
       { t: 'Outcome', w: 90 },
     ];
-    const tableRow = (cells: string[], bold = false, fill?: string) => {
-      ensure(20);
-      const y = doc.y;
+    const tableRow = (
+      cells: string[],
+      bold = false,
+      fill?: string,
+      cols = testCols,
+    ) => {
       doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(9.5);
       const h =
         Math.max(
@@ -316,6 +343,8 @@ export function buildReportPdf(d: ReportPdfData): Promise<Buffer> {
             doc.heightOfString(c, { width: cols[i].w - 8 }),
           ),
         ) + 8;
+      ensure(Math.max(20, h));
+      const y = doc.y;
       if (fill) doc.rect(left, y, width, h).fill(fill);
       let x = left;
       cells.forEach((c, i) => {
@@ -333,12 +362,13 @@ export function buildReportPdf(d: ReportPdfData): Promise<Buffer> {
       doc.y = y + h;
     };
     tableRow(
-      cols.map((c) => c.t),
+      testCols.map((c) => c.t),
       true,
       C.soft,
     );
     for (const t of d.tests) {
       tableRow([t.code, t.name, t.cpt, titleCase(t.status)]);
+      if (d.byTest) continue; // Each test has its own section below.
       const extra: string[] = [];
       if (t.status === 'declined')
         extra.push(
@@ -357,16 +387,10 @@ export function buildReportPdf(d: ReportPdfData): Promise<Buffer> {
     }
 
     /* ---------------------------------------------------------------- history */
-    heading('Medical history');
-    const mh = d.medicalHistory;
-    if (!mh || !mh.answers.length) {
-      doc
-        .fillColor(C.muted)
-        .text('No medical history was recorded.', left, doc.y);
-    } else {
-      const byId = new Map(mh.answers.map((a) => [a.questionId, a]));
+    const questionList = (questions: Question[], answers: QuestionAnswer[]) => {
+      const byId = new Map(answers.map((a) => [a.questionId, a]));
       let n = 0;
-      for (const q of mh.questions) {
+      for (const q of questions) {
         const a = byId.get(q.id);
         if (!a) continue; // Not shown to the patient (a follow-up whose condition was not met).
         n += 1;
@@ -394,22 +418,90 @@ export function buildReportPdf(d: ReportPdfData): Promise<Buffer> {
               `${q.explainPrompt ?? 'Details'}: ${a.explanation}`,
               left + 14,
               doc.y,
-              {
-                width: width - 14,
-              },
+              { width: width - 14 },
             );
         doc.y += 5;
       }
-    }
+    };
+    heading('Medical history');
+    const mh = d.medicalHistory;
+    if (!mh || !mh.answers.length) {
+      doc
+        .fillColor(C.muted)
+        .text('No medical history was recorded.', left, doc.y);
+    } else questionList(mh.questions, mh.answers);
+
+    /* ---------------------------------------------------------------- one section per test */
+    const valueCols = [
+      { t: 'Value', w: width - 150 - 190 },
+      { t: 'Measured', w: 150 },
+      { t: 'Normal limits', w: 190 },
+    ];
+    const valueTable = ({ valueFields, values }: TestRecord) => {
+      tableRow(
+        valueCols.map((c) => c.t),
+        true,
+        C.soft,
+        valueCols,
+      );
+      for (const f of valueFields) {
+        const rows = values.filter((v) => v.valueId === f.id);
+        const measured = rows.map(
+          (v) =>
+            `${v.side ? `${titleCase(v.side)}: ` : ''}${v.value}${f.unit ? ` ${f.unit}` : ''}`,
+        );
+        const limit = rows[0]?.limit;
+        tableRow(
+          [
+            f.label,
+            measured.join('\n') || 'Not recorded',
+            limit
+              ? limitText(limit, f.unit)
+              : rows.length
+                ? 'No limits set for this age'
+                : '-',
+          ],
+          false,
+          undefined,
+          valueCols,
+        );
+      }
+      doc.y += 8;
+    };
+    const testSection = (t: ReportPdfData['tests'][number]) => {
+      const { record: r, finding } = t;
+      heading(t.name, 50);
+      if (!finding) {
+        row(
+          titleCase(t.status),
+          [t.declineReason, t.declineExplanation].filter(Boolean).join('. ') ||
+            'This test was not performed.',
+        );
+        return;
+      }
+      if (r?.wording.heading && r.wording.heading !== t.name)
+        doc
+          .font('Helvetica-Bold')
+          .text(r.wording.heading, left, doc.y, { width })
+          .moveDown(0.4);
+      if (r?.wording.text)
+        doc
+          .font('Helvetica')
+          .text(r.wording.text, left, doc.y, { width })
+          .moveDown(0.6);
+      if (r?.valueFields.length) valueTable(r);
+      if (r?.answers.length) questionList(r.questions, r.answers);
+      if (t.notes) row('Technician notes', t.notes);
+      if (t.files.length) row('Result files', t.files.join(', '));
+      row('Result', titleCase(finding.result ?? '') || 'Not entered');
+      row('Impression', text(finding.impression));
+    };
+    if (d.byTest) d.tests.forEach(testSection);
 
     /* ---------------------------------------------------------------- diagnosis */
     const f = d.form;
-    heading('Diagnosis');
+    heading(d.byTest ? 'Summary' : 'Diagnosis');
     row('Medical history', text(f.medicalHistory));
-    for (const t of d.byTest?.findings ?? []) {
-      row(`${t.name} result`, text(t.result ?? ''));
-      row(`${t.name} impression`, text(t.impression));
-    }
     if (d.byTest?.cstSection ?? true) {
       row('CST option', text(f.cstOption));
       row('CST impression', text(f.cstImpression));

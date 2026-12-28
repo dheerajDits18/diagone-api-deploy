@@ -184,4 +184,117 @@ describe('buildReportPdf', () => {
       ).length,
     ).toBeGreaterThan(1000);
   });
+
+  const limit = { fromAge: 0, toAge: null, low: 0.8, high: 1.2, note: '' };
+  const own: ReportPdfData['tests'][number] = {
+    code: 'VHIT',
+    name: 'Head Impulse',
+    cpt: '92700',
+    status: 'performed',
+    notes: 'Goggles slipped',
+    files: ['result.pdf'],
+    record: {
+      questions: [
+        { id: 'pain', prompt: 'Neck pain?', type: 'yes_no', required: true },
+      ],
+      answers: [{ questionId: 'pain', value: 'no' }],
+      valueFields: [
+        {
+          id: 'gain',
+          label: 'Gain',
+          unit: '',
+          sides: 'left_right',
+          required: true,
+        },
+        {
+          id: 'noise',
+          label: 'Noise',
+          unit: 'dB',
+          sides: 'single',
+          required: false,
+        },
+        {
+          id: 'time',
+          label: 'Latency',
+          unit: 'ms',
+          sides: 'single',
+          required: false,
+        },
+      ],
+      values: [
+        { valueId: 'gain', side: 'left', value: -400, limit },
+        { valueId: 'gain', side: 'right', value: 1.05, limit },
+        { valueId: 'noise', side: null, value: 3, limit: null },
+      ],
+      wording: {
+        heading: 'Head impulse findings',
+        text: 'Six canals were tested.',
+        phrases: ['Never chosen.'],
+        resultRequired: true,
+      },
+    },
+    finding: { result: null, impression: 'Gain ≥ 1 on the right' },
+  };
+  const byTest = (over: Partial<ReportPdfData> = {}) =>
+    data({
+      byTest: { cstSection: true },
+      tests: [
+        own,
+        {
+          ...own,
+          name: 'Calorics',
+          status: 'declined',
+          declineReason: 'Patient unwell',
+          declineExplanation: 'Felt sick',
+          finding: undefined,
+        },
+      ],
+      ...over,
+    });
+
+  it('has a section for each test, with its values beside their limits', async () => {
+    const shown = shownText(await buildReportPdf(byTest()));
+    for (const needle of [
+      'HEAD IMPULSE',
+      'Head impulse findings',
+      'Six canals were tested.',
+      'Left: -400',
+      'Right: 1.05',
+      '0.8 to 1.2',
+      '3 dB',
+      'No limits set for this age',
+      'Not recorded',
+      'Neck pain?',
+      'Goggles slipped',
+      'result.pdf',
+      'Gain >= 1 on the right',
+      'CALORICS',
+      'Patient unwell. Felt sick',
+      'CST result',
+    ])
+      expect(shown, needle).toContain(needle);
+    // Only what the doctor picked is printed, and nothing judges a value (TB6).
+    expect(shown).not.toContain('Never chosen.');
+    expect(shown).not.toMatch(/normal(?! limits)/i);
+    expect(shown).not.toContain('CTSIB');
+  });
+
+  it('leaves out CST when the order does not have it', async () => {
+    const shown = shownText(
+      await buildReportPdf(byTest({ byTest: { cstSection: false } })),
+    );
+    expect(shown).not.toContain('CST result');
+  });
+
+  it('a text that runs over a page is complete, and the rest follows it', async () => {
+    const impression = `${'word '.repeat(450)}END`;
+    const pdf = await buildReportPdf(
+      byTest({
+        tests: [{ ...own, finding: { result: 'normal', impression } }],
+      }),
+    );
+    expect(shownText(pdf)).toContain('END');
+    // Without the page check in `row`, the text after it would leave most of a page empty.
+    expect(shownText(pdf)).toContain('Page 1 of 2');
+  });
 });

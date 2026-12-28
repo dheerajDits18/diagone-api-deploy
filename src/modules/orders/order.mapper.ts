@@ -83,7 +83,7 @@ export function testInfo(t: OrderTestEntity): OrderTestInfo {
 }
 
 /** Only for a submitted order loaded on its own: a list does not load the profile, a draft has no fixed one. */
-function recordOf(t: OrderTestEntity): TestRecord | undefined {
+export function recordOf(t: OrderTestEntity): TestRecord | undefined {
   const profile = t.testVersionId ? t.testVersion?.profile : undefined;
   return (
     profile && {

@@ -243,8 +243,8 @@ export class Visits {
       });
   }
 
-  /** The words of the signed report. */
-  async reportText(o: ApiOrder): Promise<string> {
+  /** The signed report as the clinic downloads it. */
+  async reportFile(o: ApiOrder): Promise<Buffer> {
     const doc = o.documents.find((d) => d.kind === 'final_report')!;
     const pdf = await this.as('clinic')
       .get(`/orders/${o.id}/documents/${doc.id}/download`)
@@ -254,7 +254,13 @@ export class Visits {
         res.on('data', (c: Buffer) => chunks.push(c));
         res.on('end', () => cb(null, Buffer.concat(chunks)));
       });
-    return shownText(pdf.body as Buffer);
+    expect(pdf.status).toBe(200);
+    return pdf.body as Buffer;
+  }
+
+  /** Its words. */
+  async reportText(o: ApiOrder): Promise<string> {
+    return shownText(await this.reportFile(o));
   }
 }
 
