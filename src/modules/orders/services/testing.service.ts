@@ -34,7 +34,7 @@ import type {
 } from '../dto/common.dto';
 import type { TestOutcomeDto } from '../dto/testing.dto';
 import { toOrderDto, type OrderDto } from '../order.mapper';
-import { assertTransition } from '../order-state';
+import { assertTransition, openCorrection } from '../order-state';
 import { EMPTY_DIAGNOSIS } from '../report-form';
 import {
   ageOn,
@@ -174,7 +174,7 @@ export class TestingService {
     signatures?: SignatureInputDto[],
   ): Promise<OrderDto> {
     return this.mutate(user, id, async (m, o) => {
-      this.assertInSession(o);
+      this.assertFirstVisit(o);
       const form = this.historyForm(o);
       const known = new Set(form.questions.map((q) => q.id));
       const answered = response.answers.map((a) => a.questionId);
@@ -234,7 +234,9 @@ export class TestingService {
   ): Promise<OrderDto> {
     return this.mutate(user, id, async (m, o) => {
       this.assertInSession(o);
-      const checked = signatures.map((s) => this.checkedSignature(user, s));
+      const checked = signatures.map((s) =>
+        this.checkedSignature(user, s, this.signers(o)),
+      );
       await m.getRepository(SignatureEntity).delete({
         orderId: o.id,
         purpose: 'testing_information',
@@ -271,9 +273,12 @@ export class TestingService {
     dto: TestOutcomeDto,
   ): Promise<OrderDto> {
     return this.mutate(user, id, async (m, o) => {
-      this.assertInSession(o);
-      const t = o.tests.find((x) => x.id === orderTestId);
-      if (!t) throw notFound('Order test');
+      const t = this.openTest(o, orderTestId);
+      if (openCorrection(o) && dto.status !== 'performed')
+        throw conflict(
+          'ORDER_INVALID_STATE',
+          'A test that was sent back stays performed. Correct what was recorded.',
+        );
       if (dto.status === 'declined' && !dto.declination)
         throw badRequest(
           'VALIDATION_FAILED',
@@ -402,9 +407,7 @@ export class TestingService {
   ): Promise<OrderDto> {
     const order = await this.store.load(this.ds.manager, user, id);
     this.assertTechnicianOwns(user, order);
-    this.assertInSession(order);
-    const t = order.tests.find((x) => x.id === orderTestId);
-    if (!t) throw notFound('Order test');
+    const t = this.openTest(order, orderTestId);
     if (t.status !== 'performed')
       throw conflict(
         'TESTS_NOT_RESOLVED',
@@ -416,6 +419,8 @@ export class TestingService {
       file.buffer,
     );
     return this.mutate(user, id, async (m, o) => {
+      // The results may have been submitted while the file was being stored.
+      this.openTest(o, orderTestId);
       await m.getRepository(ResultFileEntity).insert({
         id: newId(),
         orderTestId: t.id,
@@ -449,9 +454,8 @@ export class TestingService {
     fileId: string,
   ): Promise<OrderDto> {
     return this.mutate(user, id, async (m, o) => {
-      this.assertInSession(o);
-      const t = o.tests.find((x) => x.id === orderTestId);
-      const f = t?.resultFiles.find((x) => x.id === fileId);
+      const t = this.openTest(o, orderTestId);
+      const f = t.resultFiles.find((x) => x.id === fileId);
       if (!f) throw notFound('Result file');
       await m.getRepository(ResultFileEntity).delete(f.id);
       await this.store.touch(m, o);
@@ -471,6 +475,7 @@ export class TestingService {
   /** FR-14: declined tests will not be rebooked. */
   async skipUndone(user: AuthUser, id: string): Promise<OrderDto> {
     return this.mutate(user, id, async (m, o) => {
+      this.assertFirstVisit(o);
       for (const t of o.tests.filter((x) => x.status === 'declined'))
         await m
           .getRepository(OrderTestEntity)
@@ -502,6 +507,7 @@ export class TestingService {
           'Start the session before submitting results.',
           { from: o.status },
         );
+      const correction = openCorrection(o);
       const unresolved = o.tests.filter((t) => !RESOLVED.includes(t.status));
       if (unresolved.length)
         throw conflict(
@@ -562,18 +568,23 @@ export class TestingService {
             user,
             o.id,
             'testing_information',
-            this.checkedSignature(user, s),
+            this.checkedSignature(user, s, this.signers(o)),
             content,
           );
       }
       const testingSigs = await m
         .getRepository(SignatureEntity)
         .find({ where: { orderId: o.id, purpose: 'testing_information' } });
-      const roles = new Set(testingSigs.map((s) => s.signerRole));
-      if (!roles.has('patient') || !roles.has('technician'))
+      // Submitting locks the signatures, so after "Send back" the technician's has to be a new one.
+      const roles = new Set(
+        testingSigs.filter((s) => !s.locked).map((s) => s.signerRole),
+      );
+      if (!this.signers(o).every((role) => roles.has(role)))
         throw conflict(
           'SIGNATURES_MISSING',
-          'The patient and the technician must both sign the testing information.',
+          correction
+            ? 'Sign the corrected testing information before submitting.'
+            : 'The patient and the technician must both sign the testing information.',
         );
 
       // test_in_progress -> test_performed -> pending_result in one transaction.
@@ -582,7 +593,7 @@ export class TestingService {
       // The date of birth may have been corrected since the values were entered.
       const age = await this.ageAtVisit(m, o);
       for (const t of o.tests)
-        if (t.measuredValues.length)
+        if (t.measuredValues.length && this.isOpen(o, t.id))
           await m.getRepository(OrderTestEntity).update(t.id, {
             measuredValues: withLimits(
               t.testVersion!.profile.values,
@@ -591,15 +602,21 @@ export class TestingService {
             )!,
           } as never);
       const now = new Date();
-      const due = addBusinessDays(todayISO(), HOLD_RULES.reportDueBusinessDays);
+      // A correction does not give the report a later due date.
+      const due =
+        (correction && o.reportDueDate) ??
+        addBusinessDays(todayISO(), HOLD_RULES.reportDueBusinessDays);
+      const packageNo = o.corrections.length + 1;
       await m
         .getRepository(SignatureEntity)
         .update({ orderId: o.id }, { locked: true });
-      if (o.appointment)
-        await m
-          .getRepository(AppointmentEntity)
-          .update(o.appointment.id, { status: 'completed' });
-      await this.store.pushHistory(m, o, 'done', user);
+      if (!correction) {
+        if (o.appointment)
+          await m
+            .getRepository(AppointmentEntity)
+            .update(o.appointment.id, { status: 'completed' });
+        await this.store.pushHistory(m, o, 'done', user);
+      }
       await this.store.touch(m, o, {
         status: 'pending_result',
         resultsSubmittedAt: now,
@@ -624,13 +641,15 @@ export class TestingService {
       const docs: Partial<DocumentEntity>[] = [
         {
           kind: 'testing_information',
-          fileName: `Testing_information_${o.orderNumber}_v1.pdf`,
+          fileName: `Testing_information_${o.orderNumber}_v${packageNo}.pdf`,
           sizeKb: 210,
           locked: true,
-          version: 1,
+          version: packageNo,
         },
         ...o.tests
-          .filter((t) => t.status === 'declined' || t.declineReason)
+          .filter(
+            (t) => !correction && (t.status === 'declined' || t.declineReason),
+          )
           .map((t) => ({
             kind: 'declination_report' as const,
             fileName: `Declination_${t.test.code}_${o.orderNumber}_v1.pdf`,
@@ -658,8 +677,7 @@ export class TestingService {
         {
           category: 'signature',
           action: 'Testing information signed',
-          detail:
-            'Patient and technician signatures captured. Document v1 locked.',
+          detail: `${correction ? 'Technician signature' : 'Patient and technician signatures'} captured. Document v${packageNo} locked.`,
           entityId: o.id,
           sensitive: true,
         },
@@ -669,16 +687,21 @@ export class TestingService {
         user,
         {
           category: 'testing',
-          action: 'Results submitted',
-          detail: `${performed} of ${o.tests.length} tests performed.`,
+          action: correction
+            ? 'Corrected results submitted'
+            : 'Results submitted',
+          detail: correction
+            ? `${correction.before.length} of ${o.tests.length} tests corrected.`
+            : `${performed} of ${o.tests.length} tests performed.`,
           entityId: o.id,
         },
         m,
       );
+      await this.notify.completeTasks(m, o.id, { kind: 'correct' });
       await this.notify.notify(
         m,
         ['doctor'],
-        'Results ready for diagnosis',
+        correction ? 'Corrected results ready' : 'Results ready for diagnosis',
         `${o.orderNumber} results submitted. Due ${due}.`,
         `diagnosis-${o.id}`,
         o.id,
@@ -702,6 +725,42 @@ export class TestingService {
         { from: o.status },
       );
     }
+  }
+
+  private isOpen(o: OrderEntity, orderTestId: string): boolean {
+    const correction = openCorrection(o);
+    return (
+      !correction ||
+      correction.before.some((b) => b.orderTestId === orderTestId)
+    );
+  }
+
+  /** The test, if the technician may record it now: after "Send back", only the tests the doctor chose. */
+  private openTest(o: OrderEntity, orderTestId: string): OrderTestEntity {
+    this.assertInSession(o);
+    const t = o.tests.find((x) => x.id === orderTestId);
+    if (!t) throw notFound('Order test');
+    if (!this.isOpen(o, t.id))
+      throw conflict(
+        'ORDER_INVALID_STATE',
+        'The doctor did not send this test back, so it stays as it was.',
+      );
+    return t;
+  }
+
+  /** For what the patient takes part in, which a correction leaves as it was. */
+  private assertFirstVisit(o: OrderEntity): void {
+    this.assertInSession(o);
+    if (openCorrection(o))
+      throw conflict(
+        'ORDER_INVALID_STATE',
+        'Only the tests the doctor sent back can be corrected.',
+      );
+  }
+
+  /** The patient does not sign again after a correction. */
+  private signers(o: OrderEntity): ('patient' | 'technician')[] {
+    return openCorrection(o) ? ['technician'] : ['patient', 'technician'];
   }
 
   /** Technicians only work on sessions assigned to them; staff with wider scope may help. */

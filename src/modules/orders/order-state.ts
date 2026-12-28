@@ -1,5 +1,9 @@
 import type { OrderStatus } from '../../contracts/domain';
 import { conflict } from '../../common/errors';
+import type {
+  OrderEntity,
+  ResultRevisionEntity,
+} from '../../database/entities';
 
 /** Allowed order status transitions (LLD §5.6), checked centrally. */
 const TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
@@ -19,8 +23,17 @@ const TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
   no_show: ['scheduled', 'new', 'insurance_verified', 'cancelled'],
   test_in_progress: ['test_performed', 'pending_result'],
   test_performed: ['pending_result'],
-  pending_result: ['report_in_progress', 'result_finalized'],
-  report_in_progress: ['report_in_progress', 'result_finalized'],
+  // Back to test_in_progress: the doctor sent results back to be corrected.
+  pending_result: [
+    'report_in_progress',
+    'result_finalized',
+    'test_in_progress',
+  ],
+  report_in_progress: [
+    'report_in_progress',
+    'result_finalized',
+    'test_in_progress',
+  ],
   result_finalized: ['delivered', 'delivery_failed'],
   delivery_failed: ['delivered', 'delivery_failed'],
   delivered: ['closed'],
@@ -40,6 +53,13 @@ export function assertTransition(from: OrderStatus, to: OrderStatus): void {
       { from, to },
     );
   }
+}
+
+/** The "Send back" the technician is correcting now, if any. A first visit has none. */
+export function openCorrection(
+  o: Pick<OrderEntity, 'status' | 'corrections'>,
+): ResultRevisionEntity | undefined {
+  return o.status === 'test_in_progress' ? o.corrections.at(-1) : undefined;
 }
 
 /** Orders that still occupy a technician session or hold. */

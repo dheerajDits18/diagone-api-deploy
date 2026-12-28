@@ -1,10 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { DataSource, type EntityManager } from 'typeorm';
+import { DataSource, In, type EntityManager } from 'typeorm';
 import type { TestFinding } from '../../../contracts/domain';
 import type { AuthUser } from '../../../common/auth-user';
 import { badRequest, conflict, notFound } from '../../../common/errors';
+import { todayISO } from '../../../common/utils/dates';
 import { newId } from '../../../common/utils/ids';
 import { AuditService } from '../../../core/audit.service';
 import type { Env } from '../../../config/env';
@@ -22,9 +23,14 @@ import {
   ReportDeliveryEntity,
   ReportEntity,
   ReportFindingEntity,
+  ResultRevisionEntity,
   TechnicianEntity,
 } from '../../../database/entities';
-import type { DiagnosisFormDto, FinalizeReportDto } from '../dto/testing.dto';
+import type {
+  DiagnosisFormDto,
+  FinalizeReportDto,
+  SendBackDto,
+} from '../dto/testing.dto';
 import { testInfo, toOrderDto, type OrderDto } from '../order.mapper';
 import { assertTransition } from '../order-state';
 import {
@@ -365,12 +371,109 @@ export class ReportService {
     return toOrderDto(await this.store.load(this.ds.manager, user, id));
   }
 
+  /**
+   * TB5: before signing, the doctor returns performed tests to the technician with a reason. What was
+   * recorded is kept, and the doctor's result for those tests is cleared so that it is chosen again.
+   */
+  async sendBack(
+    user: AuthUser,
+    id: string,
+    dto: SendBackDto,
+  ): Promise<OrderDto> {
+    await this.ds.transaction(async (m) => {
+      const o = await this.store.load(m, user, id, { lock: true });
+      if (
+        !o.report ||
+        !['pending_result', 'report_in_progress'].includes(o.status)
+      )
+        throw conflict(
+          'ORDER_INVALID_STATE',
+          'Results can be sent back only while the report is waiting for the doctor.',
+          { from: o.status },
+        );
+      if (o.reportFormat !== 'by_test')
+        throw conflict(
+          'ORDER_INVALID_STATE',
+          'This order uses the earlier report form, which has no "Send back".',
+        );
+      assertTransition(o.status, 'test_in_progress');
+      const tests = o.tests.filter((t) => dto.orderTestIds.includes(t.id));
+      if (
+        tests.length !== dto.orderTestIds.length ||
+        tests.some((t) => t.status !== 'performed')
+      )
+        throw badRequest(
+          'VALIDATION_FAILED',
+          "Choose from this order's performed tests.",
+        );
+      await m.getRepository(ResultRevisionEntity).insert({
+        id: newId(),
+        orderId: o.id,
+        reason: dto.reason.trim(),
+        before: tests.map((t) => ({
+          orderTestId: t.id,
+          notes: t.notes,
+          answers: t.answers,
+          measuredValues: t.measuredValues,
+          files: t.resultFiles.map((f) => ({
+            fileName: f.fileName,
+            storageKey: f.storageKey,
+            sha256: f.sha256,
+          })),
+        })),
+        sentBackBy: user.name,
+        sentBackById: user.id,
+        sentBackAt: new Date(),
+      });
+      await m
+        .getRepository(ReportFindingEntity)
+        .update(
+          { reportId: o.report.id, orderTestId: In(tests.map((t) => t.id)) },
+          { result: null },
+        );
+      await this.store.touch(m, o, { status: 'test_in_progress' });
+      await this.notify.completeTasks(m, o.id, { audience: 'doctor' });
+      await this.notify.notify(
+        m,
+        ['technician'],
+        'Results sent back',
+        `${o.orderNumber}: the doctor asked for a correction.`,
+        `test-${o.id}`,
+        o.id,
+      );
+      await this.notify.addTask(
+        m,
+        ['technician'],
+        `Correct results ${o.orderNumber}`,
+        todayISO(),
+        o.id,
+        'correct',
+      );
+      await this.audit.log(
+        user,
+        {
+          category: 'report',
+          action: 'Results sent back',
+          detail: `${tests.map((t) => t.test.code).join(', ')} returned to the technician.`,
+          entityId: o.id,
+        },
+        m,
+      );
+    });
+    return toOrderDto(await this.store.load(this.ds.manager, user, id));
+  }
+
   /** Saves the given findings and returns the finding of every performed test. */
   private async saveFindings(
     m: EntityManager,
     o: OrderEntity,
     dto: DiagnosisFormDto,
   ): Promise<TestFinding[]> {
+    if ((dto.correctionsSeen ?? o.corrections.length) !== o.corrections.length)
+      throw conflict(
+        'VERSION_CONFLICT',
+        'The technician corrected these results after you opened them. Reload the page to see the new values.',
+      );
     const saved = o.report!.findings;
     const findings = mergeFindings(o, saved, dto.findings ?? []);
     if (!findings)

@@ -86,7 +86,7 @@ export function hideDraftReport(value: unknown): unknown {
 
 /**
  * A6: clinic staff see what the technician recorded for a test (its answers and measured values) only
- * once the report is signed.
+ * once the report is signed. They never see what the doctor sent back to be corrected.
  */
 export function hideUnsignedRecords(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(hideUnsignedRecords);
@@ -94,6 +94,7 @@ export function hideUnsignedRecords(value: unknown): unknown {
   const isSigned = isObject(value.report) && !!value.report.finalizedAt;
   const out: Json = {};
   for (const [k, v] of Object.entries(value)) {
+    if (k === 'corrections' && 'orderNumber' in value) continue;
     out[k] =
       k === 'tests' && 'orderNumber' in value && Array.isArray(v) && !isSigned
         ? v.map(({ record: _hidden, ...test }: Json) => test)

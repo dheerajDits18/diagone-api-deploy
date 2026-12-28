@@ -2,9 +2,12 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
+  ArrayNotEmpty,
+  ArrayUnique,
   IsArray,
   IsBoolean,
   IsIn,
+  IsInt,
   IsNumber,
   IsOptional,
   IsString,
@@ -137,6 +140,14 @@ export class DiagnosisFormDto {
   @ValidateNested({ each: true })
   @Type(() => TestFindingDto)
   findings?: TestFindingDto[];
+  @ApiPropertyOptional({
+    description:
+      'How often the order had been sent back when the doctor opened it. Refused if it was corrected since.',
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  correctionsSeen?: number;
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
@@ -202,6 +213,24 @@ export class DiagnosisFormDto {
   @IsString()
   @MaxLength(8000)
   recommendation?: string;
+}
+
+export class SendBackDto {
+  @ApiProperty({
+    type: [String],
+    description: 'The performed tests to correct. The others stay as they are.',
+  })
+  @IsArray()
+  @ArrayNotEmpty()
+  @ArrayMaxSize(60)
+  @ArrayUnique()
+  @IsUUID(undefined, { each: true })
+  orderTestIds!: string[];
+  @ApiProperty({ description: 'What to correct, for the technician.' })
+  @IsString()
+  @Matches(/\S/, { message: 'Say what the technician should correct.' })
+  @MaxLength(2000)
+  reason!: string;
 }
 
 export class FinalizeReportDto extends DiagnosisFormDto {
