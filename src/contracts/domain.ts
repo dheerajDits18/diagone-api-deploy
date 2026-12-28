@@ -196,7 +196,10 @@ export interface RecordedValue {
   limit: AgeLimit | null;
 }
 
-/** What one part of a test's section in the report shows. `text` is the company's own; there can be several. */
+/**
+ * What one part of a test's section in the report shows. The first seven are filled from the order, once
+ * each. The others are the company's own, and there can be several of each.
+ */
 export type ReportPartKind =
   | 'about'
   | 'values'
@@ -205,15 +208,38 @@ export type ReportPartKind =
   | 'files'
   | 'result'
   | 'impression'
-  | 'text';
+  | 'text'
+  | 'heading'
+  | 'image'
+  | 'divider'
+  | 'spacer'
+  | 'html';
+
+/** How one of the company's own parts looks. What is left out has the report's standard look. */
+export interface ReportPartStyle {
+  align?: 'left' | 'center' | 'right';
+  /** Letter size, or a spacer's height, in points. */
+  size?: number;
+  bold?: boolean;
+  /** Such as "#0b6a9a". */
+  color?: string;
+  /** An image's width, as a percentage of the page's. */
+  width?: number;
+}
 
 export interface ReportPart {
   id: string;
   kind: ReportPartKind;
   /** The company's own name for the part. Empty: the standard one. */
   title: string;
-  /** Only for the kind `text`: what it says. The text of `about` is the wording's own `text`. */
+  /**
+   * What a `text` or `heading` says, or an `html` part's code (see `report-html.ts`). The text of `about`
+   * is the wording's own `text`.
+   */
   text: string;
+  /** Only for the kind `image`: an uploaded report image. */
+  imageId?: string;
+  style?: ReportPartStyle;
   /** Off: not in the report. The result is always on. */
   isOn: boolean;
 }
