@@ -66,7 +66,7 @@ export class OrderVersionsService {
     return tests;
   }
 
-  /** Fixes the latest version of every test, the medical history form and the CST setting. */
+  /** Fixes the latest version of every test, the medical history form, the CST setting and the report form. */
   async fix(m: EntityManager, order: OrderEntity): Promise<void> {
     const tests = await this.orderable(
       m,
@@ -86,6 +86,7 @@ export class OrderVersionsService {
           tests.map((t) => needs(t.version)),
         ),
       cstSection: company.cstSection,
+      reportFormat: 'by_test',
     } as never);
   }
 
@@ -100,6 +101,11 @@ export class OrderVersionsService {
     added: CatalogTest[],
   ): Promise<void> {
     await this.setVersions(m, before.id, added);
+    // The fixed form has no place for a test a company added itself.
+    if (added.some((t) => t.test.companyId))
+      await m
+        .getRepository(OrderEntity)
+        .update(before.id, { reportFormat: 'by_test' });
     const list = await this.catalog.historySet(m, before.companyId);
     if (!before.historyForm || !list) return;
     const versions = await m.getRepository(TestVersionEntity).find({

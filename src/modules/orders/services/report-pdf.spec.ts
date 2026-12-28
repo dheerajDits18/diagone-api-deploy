@@ -76,6 +76,7 @@ const data = (over: Partial<ReportPdfData> = {}): ReportPdfData => ({
     ],
   },
   form: new Proxy({}, { get: () => '' }) as never,
+  byTest: null,
   patientSignature: {
     role: 'patient',
     name: 'Synthetic Patient',

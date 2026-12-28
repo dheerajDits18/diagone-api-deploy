@@ -8,7 +8,14 @@ const TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
   needs_information: ['received', 'new', 'scheduled', 'cancelled'],
   new: ['new', 'insurance_verified', 'scheduled', 'cancelled'],
   insurance_verified: ['new', 'insurance_verified', 'scheduled', 'cancelled'],
-  scheduled: ['new', 'insurance_verified', 'scheduled', 'no_show', 'test_in_progress', 'cancelled'],
+  scheduled: [
+    'new',
+    'insurance_verified',
+    'scheduled',
+    'no_show',
+    'test_in_progress',
+    'cancelled',
+  ],
   no_show: ['scheduled', 'new', 'insurance_verified', 'cancelled'],
   test_in_progress: ['test_performed', 'pending_result'],
   test_performed: ['pending_result'],
@@ -27,10 +34,27 @@ export function canTransition(from: OrderStatus, to: OrderStatus): boolean {
 
 export function assertTransition(from: OrderStatus, to: OrderStatus): void {
   if (!canTransition(from, to)) {
-    throw conflict('ORDER_INVALID_STATE', `An order that is ${from.replace(/_/g, ' ')} cannot move to ${to.replace(/_/g, ' ')}.`, { from, to });
+    throw conflict(
+      'ORDER_INVALID_STATE',
+      `An order that is ${from.replace(/_/g, ' ')} cannot move to ${to.replace(/_/g, ' ')}.`,
+      { from, to },
+    );
   }
 }
 
 /** Orders that still occupy a technician session or hold. */
-export const OPEN_BOOKING_STATUSES: OrderStatus[] = ['new', 'insurance_verified', 'scheduled', 'test_in_progress'];
-export const CANCELLABLE: OrderStatus[] = ['draft', 'received', 'needs_information', 'new', 'insurance_verified', 'scheduled', 'no_show'];
+export const OPEN_BOOKING_STATUSES: OrderStatus[] = [
+  'new',
+  'insurance_verified',
+  'scheduled',
+  'test_in_progress',
+];
+export const CANCELLABLE: OrderStatus[] = [
+  'draft',
+  'received',
+  'needs_information',
+  'new',
+  'insurance_verified',
+  'scheduled',
+  'no_show',
+];

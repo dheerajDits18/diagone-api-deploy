@@ -47,6 +47,11 @@ export interface ReportPdfData {
     answers: { questionId: string; value: string; explanation?: string }[];
   } | null;
   form: DiagnosisForm;
+  /** The findings of an order on the per-test form. Null: the fixed form. */
+  byTest: {
+    cstSection: boolean;
+    findings: { name: string; result: string | null; impression: string }[];
+  } | null;
   /** Shown side by side with the doctor's at the end of the report; null when missing. */
   patientSignature: PdfSignature | null;
   technicianSignature: PdfSignature | null;
@@ -401,20 +406,28 @@ export function buildReportPdf(d: ReportPdfData): Promise<Buffer> {
     const f = d.form;
     heading('Diagnosis');
     row('Medical history', text(f.medicalHistory));
-    row('CST option', text(f.cstOption));
-    row('CST impression', text(f.cstImpression));
-    row('CST result', text(f.cstResult));
-    row('CTSIB interpretation', yn(f.ctsibInterpretation));
-    row('CTSIB result', text(f.ctsibResult));
-    row('Tympanometry interpretation', yn(f.tympInterpretation));
-    row('Tympanometry result', text(f.tympResult));
-    row('OAE interpretation', yn(f.oaeInterpretation));
-    row('ABR interpretation', yn(f.abrInterpretation));
-    row('ABR result', text(f.abrResult));
-    row('oVEMP result', text(f.ovempResult));
-    row('Right amplitude', text(f.rightAmplitude));
-    row('Left amplitude', text(f.leftAmplitude));
-    row('Electrocochleography impression', text(f.ecochgImpression));
+    for (const t of d.byTest?.findings ?? []) {
+      row(`${t.name} result`, text(t.result ?? ''));
+      row(`${t.name} impression`, text(t.impression));
+    }
+    if (d.byTest?.cstSection ?? true) {
+      row('CST option', text(f.cstOption));
+      row('CST impression', text(f.cstImpression));
+      row('CST result', text(f.cstResult));
+    }
+    if (!d.byTest) {
+      row('CTSIB interpretation', yn(f.ctsibInterpretation));
+      row('CTSIB result', text(f.ctsibResult));
+      row('Tympanometry interpretation', yn(f.tympInterpretation));
+      row('Tympanometry result', text(f.tympResult));
+      row('OAE interpretation', yn(f.oaeInterpretation));
+      row('ABR interpretation', yn(f.abrInterpretation));
+      row('ABR result', text(f.abrResult));
+      row('oVEMP result', text(f.ovempResult));
+      row('Right amplitude', text(f.rightAmplitude));
+      row('Left amplitude', text(f.leftAmplitude));
+      row('Electrocochleography impression', text(f.ecochgImpression));
+    }
     row('Recommendation', text(f.recommendation));
 
     /* ---------------------------------------------------------------- signatures */

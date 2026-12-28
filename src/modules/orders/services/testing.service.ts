@@ -27,7 +27,6 @@ import {
   ReportEntity,
   ResultFileEntity,
   SignatureEntity,
-  type DiagnosisForm,
 } from '../../../database/entities';
 import type {
   QuestionnaireResponseDto,
@@ -36,6 +35,7 @@ import type {
 import type { TestOutcomeDto } from '../dto/testing.dto';
 import { toOrderDto, type OrderDto } from '../order.mapper';
 import { assertTransition } from '../order-state';
+import { EMPTY_DIAGNOSIS } from '../report-form';
 import {
   ageOn,
   cleanAnswers,
@@ -44,25 +44,6 @@ import {
   withLimits,
 } from '../test-record';
 import { OrderStore } from './order-store.service';
-
-export const EMPTY_DIAGNOSIS: DiagnosisForm = {
-  medicalHistory: '',
-  cstOption: '',
-  cstImpression: '',
-  cstResult: '',
-  ctsibInterpretation: false,
-  ctsibResult: '',
-  tympInterpretation: false,
-  tympResult: '',
-  oaeInterpretation: false,
-  abrInterpretation: false,
-  abrResult: '',
-  ovempResult: '',
-  rightAmplitude: '',
-  leftAmplitude: '',
-  ecochgImpression: '',
-  recommendation: '',
-};
 
 const RESOLVED = ['performed', 'declined', 'skipped'];
 

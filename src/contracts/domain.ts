@@ -446,6 +446,8 @@ export interface TestRecord {
   valueFields: ValueField[];
   answers: QuestionAnswer[];
   values: RecordedValue[];
+  /** What the report says about the test, and the sentences the doctor may pick. */
+  wording: TestReportWording;
 }
 
 export interface OrderTest {
@@ -537,7 +539,20 @@ export interface ReportDelivery {
 
 export type NormalAbnormal = 'normal' | 'abnormal' | '';
 
-/** Doctor's diagnosis form, field for field with the design. */
+/** The doctor's own finding for one performed test. The app never fills in the result. */
+export interface TestFinding {
+  orderTestId: string;
+  result: Exclude<NormalAbnormal, ''> | null;
+  impression: string;
+}
+
+/** Which report form a submitted order uses, and whether it has the CST section. Fixed on submit. */
+export interface OrderReportForm {
+  format: ReportFormat;
+  cstSection: boolean;
+}
+
+/** Doctor's diagnosis form. An order on the `by_test` form uses `findings`, not the fields named after a test. */
 export interface DiagnosisReport {
   version: number;
   medicalHistory: string;
@@ -556,6 +571,8 @@ export interface DiagnosisReport {
   leftAmplitude: string;
   ecochgImpression: string;
   recommendation: string;
+  /** `by_test` only. Not sent in lists. */
+  findings?: TestFinding[];
   attested: boolean;
   savedAt?: ISODateTime;
   finalizedAt?: ISODateTime;
@@ -627,6 +644,7 @@ export interface Order {
   historySignatures?: Signature[];
   testingSignatures?: Signature[];
   results?: ResultsSubmission;
+  reportForm?: OrderReportForm;
   report?: DiagnosisReport;
   invoiceId?: string;
   cancelReason?: string;
