@@ -115,7 +115,10 @@ describe("The lab's own specialist sends back and signs (e2e, L1 to L5)", () => 
 
     ok(await v.outcome(o, v.test.id, { status: 'performed', notes: 'Second' }));
     ok(await v.sign(o, [v.signatures()[1]]));
-    ok(await v.submit(o));
+    const sent = await v.submit(o);
+    ok(sent);
+    // L1: the technician is told who signs here.
+    expect(sent.body.message).toContain("The lab's specialist can now");
     const again = ok<ApiOrder>(await rachel().get(`/orders/${o.id}`));
     expect(again.status).toBe('pending_result');
     // A resubmitted report keeps its signer.

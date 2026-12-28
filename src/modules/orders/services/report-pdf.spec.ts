@@ -395,6 +395,32 @@ describe('buildReportPdf', () => {
     expect(count(pdf)).toBeGreaterThan(count(await buildReportPdf(withOwn())));
   });
 
+  it('keeps a heading on the page of what follows it, wherever it falls', async () => {
+    const images = { [IMAGE]: Buffer.from(PNG.split(',')[1], 'base64') };
+    const pages = (pdf: Buffer) =>
+      pdf
+        .toString('latin1')
+        .split('endstream')
+        .filter((s) => s.includes(' TJ'));
+    for (let size = 1; size < 700; size += 23) {
+      const image = part('image', { imageId: IMAGE, style: { width: 40 } });
+      const heading = part('heading', { text: 'How we measured' });
+      for (const parts of [
+        [part('spacer', { style: { size } }), heading, image],
+        [part('spacer', { style: { size } }), heading, part('divider'), image],
+      ]) {
+        const all = pages(await buildReportPdf({ ...arranged(parts), images }));
+        const page = all.filter((s) =>
+          shownText(Buffer.from(s, 'latin1')).includes('How we measured'),
+        );
+        expect(page, `space ${size}`).toHaveLength(1);
+        // The picture is the first image drawn after the history, before the signatures.
+        const first = all.find((s) => /\/I\d+ Do/.test(s));
+        expect(first === page[0], `space ${size}`).toBe(true);
+      }
+    }
+  });
+
   it('says so when an image is missing or damaged, and is still made', async () => {
     const d = withOwn(part('image', { imageId: IMAGE }));
     const damaged = { [IMAGE]: Buffer.from('not an image') };

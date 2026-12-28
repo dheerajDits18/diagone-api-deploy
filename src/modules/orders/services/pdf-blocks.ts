@@ -337,6 +337,25 @@ function boxesOf(
   });
 }
 
+/**
+ * The height of the start of these blocks: up to and with the first text, image or table row. Lines
+ * and spaces alone are not a start, so `isOpen` says that what follows them belongs to it too.
+ */
+export function startOf(
+  { doc, width }: PdfPage,
+  blocks: Block[],
+  images: PdfImages,
+): { height: number; isOpen: boolean } {
+  let height = 0;
+  for (const b of blocks) {
+    const boxes = boxesOf(doc, [b], width, images);
+    height += boxes[0]?.height ?? 0;
+    if (boxes.length && b.kind !== 'space' && b.kind !== 'rule')
+      return { height, isOpen: false };
+  }
+  return { height, isOpen: true };
+}
+
 /** Prints a company's own blocks from where the page is now. */
 export function printBlocks(
   { doc, left, width, ensure }: PdfPage,
