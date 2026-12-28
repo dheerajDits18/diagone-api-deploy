@@ -6,6 +6,7 @@ import type {
 } from '../../../contracts/domain';
 import { hasPermission, type AuthUser } from '../../../common/auth-user';
 import { AppException, conflict } from '../../../common/errors';
+import { usDate } from '../../../common/utils/dates';
 
 /** Who may sign a report, and with what licence (L1 to L4). Pure, so the rules are tested alone. */
 
@@ -39,7 +40,7 @@ export function licenceProblem(
   if (!licence)
     return 'Your licence details are missing. Ask an administrator to add your profession, licence number, state and expiry date before you sign.';
   if (licence.expiresOn < today)
-    return `Your licence expired on ${licence.expiresOn}. Ask an administrator to update it before you sign.`;
+    return `Your licence expired on ${usDate(licence.expiresOn)}. Ask an administrator to update it before you sign.`;
   return null;
 }
 

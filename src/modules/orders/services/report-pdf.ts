@@ -2,15 +2,19 @@ import type {
   AgeLimit,
   Question,
   QuestionAnswer,
+  ReportPartKind,
   SignerLicence,
   TestFinding,
   TestRecord,
 } from '../../../contracts/domain';
 import { ownBlocks, reportParts } from '../../../common/utils/report-parts';
 import type { DiagnosisForm } from '../../../database/entities';
-import { printBlocks, type PdfImages } from './pdf-blocks';
+import { printBlocks, startOf, type PdfImages } from './pdf-blocks';
 import { C, drawPdf, type PdfCompany } from './pdf-layout';
 import { pdfSafe } from './pdf-text';
+
+/** What is kept together with a heading always fits on one page, below a section heading. */
+const MAX_KEEP = 580;
 
 export interface PdfSignature {
   /** Who signed, e.g. "Patient". */
@@ -373,8 +377,8 @@ export function buildReportPdf(data: ReportPdfData): Promise<Buffer> {
       };
       const testSection = (t: ReportPdfData['tests'][number]) => {
         const { record: r, finding } = t;
-        heading(t.name, 50);
         if (!finding) {
+          heading(t.name, 50);
           row(
             titleCase(t.status),
             [t.declineReason, t.declineExplanation]
@@ -383,6 +387,35 @@ export function buildReportPdf(data: ReportPdfData): Promise<Buffer> {
           );
           return;
         }
+        const has: Partial<Record<ReportPartKind, unknown>> = {
+          about: r?.wording.text,
+          values: r?.valueFields.length,
+          answers: r?.answers.length,
+          notes: t.notes,
+          files: t.files.length,
+          result: true,
+          impression: true,
+        };
+        const parts = reportParts(r?.wording)
+          .filter((p) => p.isOn)
+          .map((part) => ({ part, blocks: ownBlocks(part) }))
+          .filter(({ part, blocks }) => blocks.length || has[part.kind]);
+        /** The height a heading needs below it, so that it is never the last thing on a page. */
+        const startFrom = (i: number): number => {
+          let height = 0;
+          for (const { part, blocks } of parts.slice(i)) {
+            if (!blocks.length) {
+              height += 40;
+              break;
+            }
+            if (part.kind === 'text' && part.title) height += 20;
+            const start = startOf(page, blocks, d.images ?? {});
+            height += start.height;
+            if (!start.isOpen && part.kind !== 'heading') break;
+          }
+          return Math.min(height, MAX_KEEP);
+        };
+        heading(t.name, Math.max(50, startFrom(0)));
         if (r?.wording.heading && r.wording.heading !== t.name)
           doc
             .font('Helvetica-Bold')
@@ -393,9 +426,8 @@ export function buildReportPdf(data: ReportPdfData): Promise<Buffer> {
             .font('Helvetica')
             .text(value, left, doc.y, { width })
             .moveDown(0.6);
-        for (const part of reportParts(r?.wording)) {
+        for (const [i, { part, blocks }] of parts.entries()) {
           const { kind, title } = part;
-          if (!part.isOn) continue;
           /** A renamed or added part has its name above it. Kept with the first lines that follow. */
           const named = () => {
             if (!title) return;
@@ -428,9 +460,8 @@ export function buildReportPdf(data: ReportPdfData): Promise<Buffer> {
           else if (kind === 'impression')
             row(title || 'Impression', text(finding.impression));
           else {
-            const blocks = ownBlocks(part);
-            if (!blocks.length) continue;
             if (kind === 'text') named();
+            if (kind === 'heading') ensure(startFrom(i));
             printBlocks(page, blocks, d.images ?? {});
           }
         }

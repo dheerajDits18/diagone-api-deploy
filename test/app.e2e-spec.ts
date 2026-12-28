@@ -2301,6 +2301,7 @@ describe('Diagone API (e2e)', () => {
         .post(`/orders/${orderId}/submit-results`)
         .send({});
       expectOk(sub);
+      expect(sub.body.message).toContain('The referring doctor can now');
       expect(['pending_result', 'report_in_progress']).toContain(
         sub.body.data.status,
       );
@@ -2771,7 +2772,7 @@ describe('Diagone API (e2e)', () => {
       );
       const warned = (await rachel.get(`/orders/${id}`)).body.data;
       expect(warned.signerCheck.code).toBe('LICENCE_INVALID');
-      expect(warned.signerCheck.message).toContain('expired on 2020-01-31');
+      expect(warned.signerCheck.message).toContain('expired on 01/31/2020');
       // Only a lab specialist is told; the referring doctor is not.
       expect(
         (await as('doctor').get(`/orders/${id}`)).body.data.signerCheck,

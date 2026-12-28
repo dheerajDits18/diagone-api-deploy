@@ -46,12 +46,19 @@ export function addBusinessDays(date: ISODate, n: number): ISODate {
 
 export function businessDaysBetween(from: ISODate, to: ISODate): ISODate[] {
   const out: ISODate[] = [];
-  for (let cur = from; cur <= to; cur = addDays(cur, 1)) if (isBusinessDay(cur)) out.push(cur);
+  for (let cur = from; cur <= to; cur = addDays(cur, 1))
+    if (isBusinessDay(cur)) out.push(cur);
   return out;
 }
 
 export function todayISO(now = new Date()): ISODate {
   return now.toISOString().slice(0, 10);
+}
+
+/** A `YYYY-MM-DD` date as the web app shows it, for a message a person reads: MM/DD/YYYY. */
+export function usDate(date: ISODate): string {
+  const [y, m, d] = date.split('-');
+  return `${m}/${d}/${y}`;
 }
 
 /** ISO-8601 string or undefined (the web app's optional ISODateTime fields). */

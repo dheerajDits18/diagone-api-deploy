@@ -211,6 +211,6 @@ describe('signerCheck (what the screen is told up front)', () => {
         licence: { ...audiologist, expiresOn: '2026-01-31' },
         today: TODAY,
       })?.message,
-    ).toContain('expired on 2026-01-31');
+    ).toContain('expired on 01/31/2026');
   });
 });
