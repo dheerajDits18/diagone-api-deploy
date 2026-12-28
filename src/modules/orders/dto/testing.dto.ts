@@ -7,6 +7,7 @@ import {
   IsArray,
   IsBoolean,
   IsIn,
+  IsInt,
   IsNumber,
   IsOptional,
   IsString,
@@ -139,6 +140,14 @@ export class DiagnosisFormDto {
   @ValidateNested({ each: true })
   @Type(() => TestFindingDto)
   findings?: TestFindingDto[];
+  @ApiPropertyOptional({
+    description:
+      'How often the order had been sent back when the doctor opened it. Refused if it was corrected since.',
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  correctionsSeen?: number;
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()

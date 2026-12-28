@@ -332,8 +332,15 @@ describe("The doctor's report and Send back (e2e, TB5, TB6)", () => {
       expect(await refused(v.finalize(o, { findings: [] }), 400)).toMatchObject(
         { orderTestIds: [v.testOf(o).id] },
       );
+      // A page opened before the correction still shows the old numbers.
+      const stale = { findings: both(o), correctionsSeen: 0 };
+      await refused(save(o, stale), 409, 'corrected these results');
+      await refused(v.finalize(o, stale), 409, 'corrected these results');
       const signed = ok(
-        await v.finalize(o, { findings: [finding(o, v.test.id, 'normal')] }),
+        await v.finalize(o, {
+          findings: [finding(o, v.test.id, 'normal')],
+          correctionsSeen: 1,
+        }),
       );
       expect(signed.report!.findings).toHaveLength(2);
       expect((await v.get(o, 'clinic')).corrections).toBeUndefined();

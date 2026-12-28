@@ -469,6 +469,11 @@ export class ReportService {
     o: OrderEntity,
     dto: DiagnosisFormDto,
   ): Promise<TestFinding[]> {
+    if ((dto.correctionsSeen ?? o.corrections.length) !== o.corrections.length)
+      throw conflict(
+        'VERSION_CONFLICT',
+        'The technician corrected these results after you opened them. Reload the page to see the new values.',
+      );
     const saved = o.report!.findings;
     const findings = mergeFindings(o, saved, dto.findings ?? []);
     if (!findings)
