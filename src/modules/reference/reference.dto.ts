@@ -36,7 +36,6 @@ export class TestTypeDto {
 }
 
 export class UpdateTestTypeDto {
-  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(20) code?: string;
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()

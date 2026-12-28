@@ -19,13 +19,12 @@ import {
   PracticeEntity,
   ReferringProviderEntity,
   ReportDeliveryEntity,
-  QuestionSetEntity,
   ReportEntity,
   TechnicianEntity,
   type DiagnosisForm,
 } from '../../../database/entities';
 import type { DiagnosisFormDto, FinalizeReportDto } from '../dto/testing.dto';
-import { toOrderDto, type OrderDto } from '../order.mapper';
+import { testInfo, toOrderDto, type OrderDto } from '../order.mapper';
 import { assertTransition } from '../order-state';
 import { DeliveryGateway } from './delivery.gateway';
 import { OrderStore } from './order-store.service';
@@ -162,7 +161,7 @@ export class ReportService {
 
       // B3: the PDF is made from the saved data and stored first. If that fails, the transaction rolls
       // back, so a report is never signed without its PDF.
-      const [patient, location, provider, codes, company, technician] =
+      const [patient, location, provider, company, technician] =
         await Promise.all([
           m.getRepository(PatientEntity).findOneByOrFail({ id: o.patientId }),
           m
@@ -171,7 +170,6 @@ export class ReportService {
           m
             .getRepository(ReferringProviderEntity)
             .findOneBy({ id: o.referringProviderId }),
-          this.store.testCodes(m),
           m.getRepository(CompanyEntity).findOneByOrFail({ id: o.companyId }),
           o.appointment?.technicianId
             ? m
@@ -180,11 +178,6 @@ export class ReportService {
             : null,
         ]);
       const history = o.resultsMedicalHistory ?? o.medicalHistoryDraft;
-      const questionSet = history
-        ? await m
-            .getRepository(QuestionSetEntity)
-            .findOneBy({ id: history.questionSetId })
-        : null;
       // A missing logo file must not stop the doctor signing: the PDF draws the mark instead.
       const logo = company.logoKey
         ? await this.storage.get(company.logoKey).catch(() => null)
@@ -246,9 +239,7 @@ export class ReportService {
         provider: provider?.name ?? '',
         technician: technician?.name ?? '',
         tests: o.tests.map((t) => ({
-          code: codes.get(t.testId)?.code ?? t.testId,
-          name: codes.get(t.testId)?.name ?? '',
-          cpt: codes.get(t.testId)?.cpt ?? '',
+          ...testInfo(t),
           status: t.status,
           notes: t.notes,
           declineReason: t.declineReason,
@@ -256,8 +247,8 @@ export class ReportService {
           files: t.resultFiles.map((f) => f.fileName),
         })),
         medicalHistory:
-          history && questionSet
-            ? { questions: questionSet.questions, answers: history.answers }
+          history && o.historyForm
+            ? { questions: o.historyForm.questions, answers: history.answers }
             : null,
         form,
         patientSignature: latest('patient'),

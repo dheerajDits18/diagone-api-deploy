@@ -1,7 +1,6 @@
 import 'reflect-metadata';
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { Client } from 'pg';
 import request from 'supertest';
 import { DataSource, IsNull, Not } from 'typeorm';
 import { AppModule } from '../src/app.module';
@@ -20,6 +19,7 @@ import {
 import { seed } from '../src/database/seed';
 import { SECOND_COMPANY_USERS } from '../src/database/seed-data/second-company';
 import { AuthService } from '../src/modules/auth/auth.service';
+import { ensureDatabase } from './support';
 
 const API = '/api/v1';
 const A = S('co_default');
@@ -30,22 +30,6 @@ interface CatalogRow {
   code: string;
   name: string;
   isActive: boolean;
-}
-
-async function ensureDatabase(url: string): Promise<void> {
-  const u = new URL(url);
-  const name = u.pathname.slice(1).replace(/"/g, '');
-  u.pathname = '/postgres';
-  const c = new Client({ connectionString: u.toString() });
-  await c.connect();
-  try {
-    const r = await c.query('SELECT 1 FROM pg_database WHERE datname = $1', [
-      name,
-    ]);
-    if (!r.rowCount) await c.query(`CREATE DATABASE "${name}"`);
-  } finally {
-    await c.end();
-  }
 }
 
 describe('Test builder (e2e)', () => {

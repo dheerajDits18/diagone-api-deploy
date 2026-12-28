@@ -8,6 +8,7 @@ import type {
   QuestionnaireResponse,
   Signature,
 } from '../../contracts/domain';
+import { orderTestInfo } from './tests';
 
 /* Builders keep the dataset readable. */
 
@@ -47,6 +48,7 @@ function test(
   return {
     id,
     testId,
+    test: orderTestInfo(testId),
     status: opts.status ?? 'pending',
     notes: opts.notes ?? '',
     insurance: {

@@ -52,11 +52,12 @@ Order code is in `src/modules/orders/`:
 | Result upload      | `services/testing.service.ts`                                                                           |
 | Report             | `services/report.service.ts`, `services/delivery.gateway.ts`                                            |
 | Status rules       | `order-state.ts`                                                                                        |
+| Tests on an order  | `services/order-versions.service.ts`, `history-form.ts` (versions fixed on submit, TB3)                 |
 | Order response     | `order.mapper.ts`                                                                                       |
 
 ## Patterns to follow
 
-- **Reading an order:** use `OrderStore.load(m, user, id)`. It applies the caller's scope and returns 404 outside it. Never query orders by ID directly.
+- **Reading an order:** use `OrderStore.load(m, user, id)`. It applies the caller's scope and returns 404 outside it. Never query orders by ID directly. It also adds each test's details at the order's own version: use `testInfo(t)`, never the live catalog, for a test on an order.
 - **Changing an order:** open a transaction, load with `{ lock: true }`, check status with `assertTransition`, call `store.touch` (raises `version`), then write an audit entry. Take the slot lock with `availability.lockWindow` before checking capacity.
 - **Errors:** throw the helpers in `common/errors.ts` with a code from `ErrorCode`. Do not throw plain `Error` or Nest exceptions.
 - **Permissions:** put `@RequirePermissions` or `@RequireAnyPermission` on every route. Permissions decide what a role can do; scope decides which records.

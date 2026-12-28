@@ -9,6 +9,7 @@ import { BookingService } from './services/booking.service';
 import { DeliveryGateway } from './services/delivery.gateway';
 import { IntakeService } from './services/intake.service';
 import { OrderStore } from './services/order-store.service';
+import { OrderVersionsService } from './services/order-versions.service';
 import { OrdersService } from './services/orders.service';
 import { ReportService } from './services/report.service';
 import { TestingService } from './services/testing.service';
@@ -24,6 +25,7 @@ import { TestingService } from './services/testing.service';
   ],
   providers: [
     OrderStore,
+    OrderVersionsService,
     OrdersService,
     AvailabilityService,
     BookingService,
