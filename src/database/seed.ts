@@ -21,6 +21,8 @@ import {
 } from 'typeorm';
 import type { Order, Signature } from '../contracts/domain';
 import { newId, seedId } from '../common/utils/ids';
+import { emptyProfile } from '../core/test-catalog.service';
+import { PIN_ORDERS_SQL } from './migrations/1799300000000-TestBuilder';
 import { syncCatalog } from '../modules/rbac/catalog';
 import { parseDateTime } from '../common/utils/dates';
 import dataSource from './data-source';
@@ -131,6 +133,25 @@ async function seedCatalog(m: EntityManager) {
     questions: medicalHistorySet.questions,
     publishedAt: new Date('2026-09-01T00:00:00Z'),
   });
+  await m.getRepository(E.TestVersionEntity).insert(
+    testCatalog.map((t) => ({
+      id: `tv_${t.id}_1`,
+      testId: t.id,
+      companyId: null,
+      versionNo: 1,
+      status: 'published' as const,
+      name: t.name,
+      cpt: t.cpt,
+      description: t.description,
+      testingPrompt: t.testingPrompt,
+      profile: emptyProfile(
+        t.name,
+        medicalHistorySet.questions.map((q) => q.id),
+      ) as never,
+      publishedAt: new Date('2026-09-01T00:00:00Z'),
+      publishedBy: 'Diagone',
+    })),
+  );
   await m.getRepository(E.IcdCodeEntity).insert(
     icd10Library.map((c) => ({
       code: c.code,
@@ -816,6 +837,7 @@ export async function seed(opts: { reset?: boolean } = {}): Promise<void> {
         12,
       ),
     );
+    for (const sql of PIN_ORDERS_SQL) await tx.query(sql);
   });
   console.log(
     local

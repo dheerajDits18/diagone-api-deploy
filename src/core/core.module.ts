@@ -8,11 +8,30 @@ import { EmailService } from './email.service';
 import { NotifyService } from './notify.service';
 import { SettingsService } from './settings.service';
 import { StorageService } from './storage.service';
+import { TestCatalogService } from './test-catalog.service';
 
 @Global()
 @Module({
   imports: [TypeOrmModule.forFeature([AuditEventEntity, AppSettingEntity])],
-  providers: [AuditService, NotifyService, CounterService, StorageService, AccessPolicyService, SettingsService, EmailService],
-  exports: [AuditService, NotifyService, CounterService, StorageService, AccessPolicyService, SettingsService, EmailService],
+  providers: [
+    AuditService,
+    NotifyService,
+    CounterService,
+    StorageService,
+    AccessPolicyService,
+    SettingsService,
+    EmailService,
+    TestCatalogService,
+  ],
+  exports: [
+    AuditService,
+    NotifyService,
+    CounterService,
+    StorageService,
+    AccessPolicyService,
+    SettingsService,
+    EmailService,
+    TestCatalogService,
+  ],
 })
 export class CoreModule {}

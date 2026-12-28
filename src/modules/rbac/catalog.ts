@@ -147,6 +147,11 @@ export const PERMISSION_INFO: Record<
     'Edit company profile',
     "Change the company's logo and contact details shown on its reports.",
   ],
+  'test:manage': [
+    'Tests',
+    'Manage tests',
+    "Turn tests on or off, add the company's own, and set their questions, limits, preparation and report wording.",
+  ],
   'company:manage': [
     'Platform',
     'Manage companies',
@@ -284,6 +289,7 @@ BUILT_IN_ROLES.push({
       'role:manage',
       'practice:admin',
       'company:profile',
+      'test:manage',
     ]),
   ],
 });

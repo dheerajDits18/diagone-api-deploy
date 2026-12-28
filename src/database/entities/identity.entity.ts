@@ -50,6 +50,8 @@ export class CompanyEntity {
   /** StorageService key of the letterhead logo (PNG or JPEG), or null for none. */
   @Column({ type: 'varchar', length: 300, nullable: true }) logoKey!:
     string | null;
+  /** Whether new reports have the cervical screening (CST) section. */
+  @Column({ type: 'boolean', default: true }) cstSection!: boolean;
   /** The Super Admin who created it. */
   @UuidColumn({ nullable: true }) createdBy!: string | null;
   @ManyToOne(() => UserEntity, { onDelete: 'SET NULL' })
