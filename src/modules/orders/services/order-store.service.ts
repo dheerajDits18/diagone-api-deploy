@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { createHash } from 'node:crypto';
-import type { EntityManager } from 'typeorm';
+import { In, type EntityManager } from 'typeorm';
 import type { AppointmentRecord } from '../../../contracts/domain';
 import type { AuthUser } from '../../../common/auth-user';
 import { conflict, notFound } from '../../../common/errors';
@@ -8,10 +8,17 @@ import { todayISO } from '../../../common/utils/dates';
 import { newId } from '../../../common/utils/ids';
 import { AccessPolicyService } from '../../../core/access-policy.service';
 import {
+  TestCatalogService,
+  type CatalogTest,
+} from '../../../core/test-catalog.service';
+import {
   AppointmentRecordEntity,
   OrderEntity,
+  ReportFindingEntity,
+  ResultRevisionEntity,
   SignatureEntity,
   TestTypeEntity,
+  TestVersionEntity,
   type SignaturePurpose,
 } from '../../../database/entities';
 import type { SignatureInputDto } from '../dto/common.dto';
@@ -20,7 +27,10 @@ import { ORDER_RELATIONS } from '../order.mapper';
 /** Shared loading, locking and history helpers for every order workflow. */
 @Injectable()
 export class OrderStore {
-  constructor(private readonly access: AccessPolicyService) {}
+  constructor(
+    private readonly access: AccessPolicyService,
+    private readonly catalog: TestCatalogService,
+  ) {}
 
   /** Loads an order with all children, enforcing the caller's scope (404 outside it). */
   async load(
@@ -44,6 +54,14 @@ export class OrderStore {
       .findOne({ where: { id }, relations: ORDER_RELATIONS });
     if (!order) throw notFound('Order');
     if (user) this.access.assertOrder(user, order);
+    await this.addTestDetails(m, [order], true);
+    order.corrections = await m
+      .getRepository(ResultRevisionEntity)
+      .find({ where: { orderId: id }, order: { sentBackAt: 'ASC' } });
+    if (order.report)
+      order.report.findings = await m
+        .getRepository(ReportFindingEntity)
+        .findBy({ reportId: order.report.id });
     return order;
   }
 
@@ -63,13 +81,11 @@ export class OrderStore {
     order: OrderEntity,
     patch: Partial<OrderEntity> = {},
   ): Promise<void> {
-    await m
-      .getRepository(OrderEntity)
-      .update(order.id, {
-        ...patch,
-        version: order.version + 1,
-        updatedAt: new Date(),
-      } as never);
+    await m.getRepository(OrderEntity).update(order.id, {
+      ...patch,
+      version: order.version + 1,
+      updatedAt: new Date(),
+    } as never);
   }
 
   async pushHistory(
@@ -96,9 +112,60 @@ export class OrderStore {
     });
   }
 
-  async testCodes(m: EntityManager): Promise<Map<string, TestTypeEntity>> {
-    const tests = await m.getRepository(TestTypeEntity).find();
-    return new Map(tests.map((t) => [t.id, t]));
+  /** Orders by id with all children, for a list the caller has already limited to its scope. */
+  async loadMany(m: EntityManager, ids: string[]): Promise<OrderEntity[]> {
+    if (!ids.length) return [];
+    const orders = await m
+      .getRepository(OrderEntity)
+      .find({ where: { id: In(ids) }, relations: ORDER_RELATIONS });
+    await this.addTestDetails(m, orders);
+    return orders;
+  }
+
+  /**
+   * Puts the test and its version on every ordered test: the version the order keeps, or the latest
+   * one while it has none (`testVersionId` stays null). Loaded apart from the order, because joining
+   * them would repeat each version's content on every row. The version's profile (its questions and
+   * values) comes only when asked for.
+   */
+  private async addTestDetails(
+    m: EntityManager,
+    orders: OrderEntity[],
+    withProfile = false,
+  ): Promise<void> {
+    const all = orders.flatMap((o) => o.tests);
+    if (!all.length) return;
+    const fixed = all.flatMap((t) => t.testVersionId ?? []);
+    const [tests, versions] = await Promise.all([
+      m
+        .getRepository(TestTypeEntity)
+        .find({ where: { id: In(all.map((t) => t.testId)) } }),
+      m.getRepository(TestVersionEntity).find({
+        where: { id: In(fixed) },
+        select: {
+          id: true,
+          versionNo: true,
+          name: true,
+          cpt: true,
+          testingPrompt: true,
+          profile: withProfile,
+        },
+      }),
+    ]);
+    const testById = new Map(tests.map((t) => [t.id, t]));
+    const versionById = new Map(versions.map((v) => [v.id, v]));
+    const latest = new Map<string, CatalogTest[]>();
+    for (const o of orders) {
+      const { companyId } = o;
+      if (!latest.has(companyId) && o.tests.some((t) => !t.testVersionId))
+        latest.set(companyId, await this.catalog.list(m, companyId));
+      for (const t of o.tests) {
+        t.test = testById.get(t.testId)!;
+        t.testVersion = t.testVersionId
+          ? versionById.get(t.testVersionId)!
+          : latest.get(companyId)!.find((c) => c.test.id === t.testId)!.version;
+      }
+    }
   }
 
   /** Stores a pad signature with server-side time, IP and a content hash over what was signed. */

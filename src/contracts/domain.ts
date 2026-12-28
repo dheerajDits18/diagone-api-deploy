@@ -218,6 +218,92 @@ export interface TestProfile {
 
 export type TestVersionStatus = 'draft' | 'published';
 
+/** What one version of a test says. */
+export interface TestContent {
+  name: string;
+  cpt: string;
+  description: string;
+  testingPrompt: string;
+  profile: TestProfile;
+}
+
+/** Something to correct before a draft can be published. `field` is a path such as `values.0.limits`. */
+export interface DraftProblem {
+  field: string;
+  message: string;
+}
+
+export interface PublishedTestVersion extends TestContent {
+  id: string;
+  versionNo: number;
+  /** Diagone's version, not one of the company's. */
+  isStandard: boolean;
+  publishedAt: ISODateTime;
+  publishedBy: string;
+}
+
+export interface TestDraft extends TestContent {
+  /** Send it back when saving or publishing, so nobody overwrites a draft they have not seen. */
+  savedAt: ISODateTime;
+  problems: DraftProblem[];
+}
+
+/** A test in the test builder's list. */
+export interface CompanyTestSummary {
+  id: string;
+  code: string;
+  name: string;
+  cpt: string;
+  /** A Diagone test, not one of the company's own. */
+  isStandard: boolean;
+  isOn: boolean;
+  /** Diagone no longer offers this standard test to anyone. */
+  isRetired: boolean;
+  /** The published version new orders use. Null: never published, so nobody can order it. */
+  versionNo: number | null;
+  hasDraft: boolean;
+  /** Clinics with the test on their list, and technicians who can perform it. */
+  clinicCount: number;
+  technicianCount: number;
+}
+
+export interface TestAvailability {
+  /** Price in cents. */
+  clinics: {
+    practiceId: string;
+    name: string;
+    isListed: boolean;
+    price: number;
+  }[];
+  technicians: { technicianId: string; name: string; canPerform: boolean }[];
+}
+
+/** A test opened in the test builder. `versions` starts with the one new orders use. */
+export interface CompanyTest extends CompanyTestSummary {
+  draft: TestDraft | null;
+  versions: PublishedTestVersion[];
+  availability: TestAvailability;
+}
+
+/** The company's medical history questions. Each test ticks the ones it needs. */
+export interface HistoryQuestions {
+  versionNo: number;
+  isStandard: boolean;
+  questions: Question[];
+  /** For each question in use, the names of the tests that need it. It can't be removed. */
+  usedBy: Record<string, string[]>;
+  draft: {
+    questions: Question[];
+    savedAt: ISODateTime;
+    problems: DraftProblem[];
+  } | null;
+}
+
+export interface ReportSettings {
+  /** Whether new orders have the cervical screening (CST) section in their report. */
+  cstSection: boolean;
+}
+
 /** The medical history questions of one order, fixed when it is submitted. */
 export interface HistoryForm {
   questionSetId: string;
@@ -339,9 +425,36 @@ export interface Declination {
   signature: Signature;
 }
 
+/** A test's details as this order uses them: fixed when it is submitted, the latest ones on a draft. */
+export interface OrderTestInfo {
+  code: string;
+  name: string;
+  cpt: string;
+  testingPrompt: string;
+  versionNo: number;
+}
+
+/** A number the technician fills in. Its limits come with the recorded value, never before it. */
+export type ValueField = Omit<MeasuredValue, 'limits'>;
+
+/**
+ * What the technician records for a test, on the order's own version of it. Not sent in lists, for a
+ * draft, or to clinic staff before the report is signed.
+ */
+export interface TestRecord {
+  questions: Question[];
+  valueFields: ValueField[];
+  answers: QuestionAnswer[];
+  values: RecordedValue[];
+  /** What the report says about the test, and the sentences the doctor may pick. */
+  wording: TestReportWording;
+}
+
 export interface OrderTest {
   id: string;
   testId: string;
+  test: OrderTestInfo;
+  record?: TestRecord;
   status: OrderTestStatus;
   notes: string;
   insurance: TestInsurance;
@@ -426,7 +539,42 @@ export interface ReportDelivery {
 
 export type NormalAbnormal = 'normal' | 'abnormal' | '';
 
-/** Doctor's diagnosis form, field for field with the design. */
+/** The doctor's own finding for one performed test. The app never fills in the result. */
+export interface TestFinding {
+  orderTestId: string;
+  result: Exclude<NormalAbnormal, ''> | null;
+  impression: string;
+}
+
+/** What was recorded for a test when the doctor sent it back. */
+export interface EarlierRecord {
+  orderTestId: string;
+  notes: string;
+  answers: QuestionAnswer[];
+  values: RecordedValue[];
+  /** File names. */
+  files: string[];
+}
+
+/**
+ * One "Send back": the doctor's reason, and what the technician had recorded before correcting it. The
+ * order is `test_in_progress` again until the technician submits. Not sent to clinic staff or in lists.
+ */
+export interface ResultCorrection {
+  id: string;
+  reason: string;
+  sentBackBy: string;
+  sentBackAt: ISODateTime;
+  tests: EarlierRecord[];
+}
+
+/** Which report form a submitted order uses, and whether it has the CST section. Fixed on submit. */
+export interface OrderReportForm {
+  format: ReportFormat;
+  cstSection: boolean;
+}
+
+/** Doctor's diagnosis form. An order on the `by_test` form uses `findings`, not the fields named after a test. */
 export interface DiagnosisReport {
   version: number;
   medicalHistory: string;
@@ -445,6 +593,8 @@ export interface DiagnosisReport {
   leftAmplitude: string;
   ecochgImpression: string;
   recommendation: string;
+  /** `by_test` only. Not sent in lists. */
+  findings?: TestFinding[];
   attested: boolean;
   savedAt?: ISODateTime;
   finalizedAt?: ISODateTime;
@@ -510,10 +660,17 @@ export interface Order {
   notes?: OrderNote[];
   insuranceProvider?: string;
   testCode?: string;
+  /** The medical history questions for this order's tests, fixed on submit. Not sent in lists. */
+  historyForm?: HistoryForm;
   medicalHistoryDraft?: QuestionnaireResponse;
   historySignatures?: Signature[];
   testingSignatures?: Signature[];
   results?: ResultsSubmission;
+  /** The visit is still to come and a test has instructions, so there is a sheet to print. Not sent in lists. */
+  hasPreparation?: boolean;
+  /** Oldest first. */
+  corrections?: ResultCorrection[];
+  reportForm?: OrderReportForm;
   report?: DiagnosisReport;
   invoiceId?: string;
   cancelReason?: string;

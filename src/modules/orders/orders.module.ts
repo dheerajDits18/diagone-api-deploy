@@ -9,15 +9,34 @@ import { BookingService } from './services/booking.service';
 import { DeliveryGateway } from './services/delivery.gateway';
 import { IntakeService } from './services/intake.service';
 import { OrderStore } from './services/order-store.service';
+import { OrderVersionsService } from './services/order-versions.service';
 import { OrdersService } from './services/orders.service';
+import { PreparationService } from './services/preparation.service';
 import { ReportService } from './services/report.service';
 import { TestingService } from './services/testing.service';
 
 /** Order lifecycle: portal orders, holds and booking, intake, testing, diagnosis and delivery. */
 @Module({
   // IntakeController is closed until intake is kept apart by company (D4); see app.module.ts.
-  controllers: [OrdersController, SchedulingController, TestingController, ReportsController],
-  providers: [OrderStore, OrdersService, AvailabilityService, BookingService, TestingService, ReportService, IntakeService, DeliveryGateway, HoldSweeper],
+  controllers: [
+    OrdersController,
+    SchedulingController,
+    TestingController,
+    ReportsController,
+  ],
+  providers: [
+    OrderStore,
+    OrderVersionsService,
+    OrdersService,
+    AvailabilityService,
+    BookingService,
+    TestingService,
+    ReportService,
+    PreparationService,
+    IntakeService,
+    DeliveryGateway,
+    HoldSweeper,
+  ],
   exports: [OrdersService, AvailabilityService, ReportService, HoldSweeper],
 })
 export class OrdersModule {}

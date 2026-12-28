@@ -178,6 +178,9 @@ export class OrderEntity {
   signatures!: SignatureEntity[];
   @OneToOne(() => ReportEntity, (r) => r.order, { cascade: true })
   report!: ReportEntity | null;
+  /** Oldest first. Set by `OrderStore.load`; lists leave them out. */
+  @OneToMany(() => ResultRevisionEntity, (r) => r.order)
+  corrections!: ResultRevisionEntity[];
 }
 
 @Entity('order_test')
@@ -476,6 +479,9 @@ export class ReportEntity {
   signature!: SignatureEntity | null;
   @OneToMany(() => ReportDeliveryEntity, (d) => d.report, { cascade: true })
   deliveries!: ReportDeliveryEntity[];
+  /** Set by `OrderStore.load`; lists leave them out. */
+  @OneToMany(() => ReportFindingEntity, (f) => f.report)
+  findings!: ReportFindingEntity[];
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
   @VersionColumn() version!: number;
 }
@@ -487,7 +493,7 @@ export class ReportEntity {
 export class ReportFindingEntity {
   @PrimaryUuid() id!: string;
   @UuidColumn() reportId!: string;
-  @ManyToOne(() => ReportEntity, { onDelete: 'CASCADE' })
+  @ManyToOne(() => ReportEntity, (r) => r.findings, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'report_id' })
   report!: ReportEntity;
   @Index('IDX_report_finding_order_test') @UuidColumn() orderTestId!: string;
@@ -504,14 +510,17 @@ export class ReportFindingEntity {
 export class ResultRevisionEntity {
   @PrimaryUuid() id!: string;
   @Index('IDX_result_revision_order') @UuidColumn() orderId!: string;
-  @ManyToOne(() => OrderEntity, { onDelete: 'CASCADE' })
+  @ManyToOne(() => OrderEntity, (o) => o.corrections, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'order_id' })
   order!: OrderEntity;
   @Column({ type: 'text' }) reason!: string;
   @Column({ type: 'jsonb' }) before!: {
     orderTestId: string;
+    notes: string;
     answers: QuestionAnswer[];
     measuredValues: RecordedValue[];
+    /** The stored files stay, also when the technician replaces one. */
+    files: Pick<ResultFileEntity, 'fileName' | 'storageKey' | 'sha256'>[];
   }[];
   @Column({ type: 'varchar', length: 120 }) sentBackBy!: string;
   @UuidColumn({ nullable: true }) sentBackById!: string | null;

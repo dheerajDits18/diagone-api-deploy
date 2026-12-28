@@ -7,7 +7,6 @@ import {
   IsDefined,
   IsIn,
   IsInt,
-  IsObject,
   IsOptional,
   IsString,
   IsUUID,
@@ -36,7 +35,6 @@ export class TestTypeDto {
 }
 
 export class UpdateTestTypeDto {
-  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(20) code?: string;
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
@@ -69,8 +67,16 @@ export class LeaveDto {
   @ApiProperty() @IsString() @MaxLength(200) reason!: string;
 }
 
+/** Ids of questions and measured values. They name an answer for as long as the order exists. */
+export const ITEM_ID_RE = /^[\w-]{1,40}$/;
+
+export class ShowIfDto {
+  @ApiProperty() @Matches(ITEM_ID_RE) questionId!: string;
+  @ApiProperty() @IsString() @MaxLength(200) value!: string;
+}
+
 export class QuestionDto {
-  @ApiProperty() @IsString() @MaxLength(40) id!: string;
+  @ApiProperty() @Matches(ITEM_ID_RE) id!: string;
   @ApiProperty() @IsString() @MaxLength(500) prompt!: string;
   @ApiProperty({ enum: ['yes_no', 'single_choice', 'multi_choice', 'text'] })
   @IsIn(['yes_no', 'single_choice', 'multi_choice', 'text'])
@@ -78,14 +84,21 @@ export class QuestionDto {
   @ApiPropertyOptional({ type: [String] })
   @IsOptional()
   @IsArray()
+  @ArrayMaxSize(50)
   @IsString({ each: true })
+  @MaxLength(200, { each: true })
   options?: string[];
   @ApiPropertyOptional() @IsOptional() @IsBoolean() explainWhenYes?: boolean;
-  @ApiPropertyOptional() @IsOptional() @IsString() explainPrompt?: string;
-  @ApiPropertyOptional() @IsOptional() @IsObject() showIf?: {
-    questionId: string;
-    value: string;
-  };
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  explainPrompt?: string;
+  @ApiPropertyOptional({ type: ShowIfDto })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => ShowIfDto)
+  showIf?: ShowIfDto;
   @ApiProperty() @IsBoolean() required!: boolean;
 }
 

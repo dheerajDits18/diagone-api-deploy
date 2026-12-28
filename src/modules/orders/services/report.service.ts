@@ -1,9 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { DataSource } from 'typeorm';
+import { DataSource, In, type EntityManager } from 'typeorm';
+import type { TestFinding } from '../../../contracts/domain';
 import type { AuthUser } from '../../../common/auth-user';
 import { badRequest, conflict, notFound } from '../../../common/errors';
+import { todayISO } from '../../../common/utils/dates';
 import { newId } from '../../../common/utils/ids';
 import { AuditService } from '../../../core/audit.service';
 import type { Env } from '../../../config/env';
@@ -19,41 +21,30 @@ import {
   PracticeEntity,
   ReferringProviderEntity,
   ReportDeliveryEntity,
-  QuestionSetEntity,
   ReportEntity,
+  ReportFindingEntity,
+  ResultRevisionEntity,
   TechnicianEntity,
-  type DiagnosisForm,
 } from '../../../database/entities';
-import type { DiagnosisFormDto, FinalizeReportDto } from '../dto/testing.dto';
-import { toOrderDto, type OrderDto } from '../order.mapper';
+import type {
+  DiagnosisFormDto,
+  FinalizeReportDto,
+  SendBackDto,
+} from '../dto/testing.dto';
+import { recordOf, testInfo, toOrderDto, type OrderDto } from '../order.mapper';
 import { assertTransition } from '../order-state';
+import {
+  mergeFindings,
+  missingFields,
+  missingResults,
+  pickForm,
+  signedReport,
+} from '../report-form';
 import { DeliveryGateway } from './delivery.gateway';
 import { OrderStore } from './order-store.service';
 import { buildReportPdf, type PdfSignature } from './report-pdf';
 
 const SEX_LABEL = { F: 'Female', M: 'Male', X: 'Not specified' } as const;
-import { EMPTY_DIAGNOSIS } from './testing.service';
-
-function pickForm(dto: DiagnosisFormDto, base: DiagnosisForm): DiagnosisForm {
-  const out = { ...EMPTY_DIAGNOSIS, ...base };
-  for (const k of Object.keys(EMPTY_DIAGNOSIS) as (keyof DiagnosisForm)[]) {
-    if (dto[k] !== undefined) (out as Record<string, unknown>)[k] = dto[k];
-  }
-  return out;
-}
-
-/** P1: the fields a report cannot be signed without (the same ones the screen requires). */
-export function missingRequired(f: DiagnosisForm): string[] {
-  const out: string[] = [];
-  if (!f.medicalHistory?.trim()) out.push('medicalHistory');
-  if (!f.cstResult) out.push('cstResult');
-  if (!f.recommendation?.trim()) out.push('recommendation');
-  if (f.ctsibInterpretation && !f.ctsibResult) out.push('ctsibResult');
-  if (f.tympInterpretation && !f.tympResult) out.push('tympResult');
-  if (f.abrInterpretation && !f.abrResult) out.push('abrResult');
-  return out;
-}
-
 /** Doctor's diagnosis, attestation, finalisation and report delivery (LLD §5.5). */
 @Injectable()
 export class ReportService {
@@ -87,13 +78,18 @@ export class ReportService {
           'DOCUMENT_LOCKED',
           'This report is finalized and locked.',
         );
-      await m
-        .getRepository(ReportEntity)
-        .update(o.report.id, {
-          form: pickForm(dto, o.report.form),
-          savedAt: new Date(),
-          version: o.report.version + 1,
-        });
+      if (!['pending_result', 'report_in_progress'].includes(o.status))
+        throw conflict(
+          'ORDER_INVALID_STATE',
+          'The report cannot be changed now. Reload the page.',
+          { from: o.status },
+        );
+      await this.saveFindings(m, o, dto);
+      await m.getRepository(ReportEntity).update(o.report.id, {
+        form: pickForm(o, dto, o.report.form),
+        savedAt: new Date(),
+        version: o.report.version + 1,
+      });
       if (o.status === 'pending_result') {
         assertTransition(o.status, 'report_in_progress');
         await this.store.touch(m, o, { status: 'report_in_progress' });
@@ -137,13 +133,16 @@ export class ReportService {
       const practice = await m
         .getRepository(PracticeEntity)
         .findOneByOrFail({ id: o.practiceId });
-      const form = pickForm(dto, o.report.form);
-      const missing = missingRequired(form);
-      if (missing.length)
+      const tests = [...o.tests].sort((a, b) => a.position - b.position);
+      const form = pickForm(o, dto, o.report.form);
+      const findings = await this.saveFindings(m, o, dto);
+      const fields = missingFields(o, form);
+      const orderTestIds = missingResults(o, findings);
+      if (fields.length || orderTestIds.length)
         throw badRequest(
           'VALIDATION_FAILED',
           'Complete the required fields before finalizing.',
-          { fields: missing },
+          { fields, ...(orderTestIds.length ? { orderTestIds } : {}) },
         );
       // P4: the doctor's name comes from the signed-in account, never from the request.
       const sig = await this.store.addSignature(
@@ -157,14 +156,14 @@ export class ReportService {
           signerRole: 'doctor',
           device: dto.signature.device ?? 'Web portal',
         },
-        { form, version: o.report.reportVersion },
+        signedReport(o, o.report.reportVersion, form, findings),
         { locked: true },
       );
       const now = new Date();
 
       // B3: the PDF is made from the saved data and stored first. If that fails, the transaction rolls
       // back, so a report is never signed without its PDF.
-      const [patient, location, provider, codes, company, technician] =
+      const [patient, location, provider, company, technician] =
         await Promise.all([
           m.getRepository(PatientEntity).findOneByOrFail({ id: o.patientId }),
           m
@@ -173,7 +172,6 @@ export class ReportService {
           m
             .getRepository(ReferringProviderEntity)
             .findOneBy({ id: o.referringProviderId }),
-          this.store.testCodes(m),
           m.getRepository(CompanyEntity).findOneByOrFail({ id: o.companyId }),
           o.appointment?.technicianId
             ? m
@@ -182,11 +180,6 @@ export class ReportService {
             : null,
         ]);
       const history = o.resultsMedicalHistory ?? o.medicalHistoryDraft;
-      const questionSet = history
-        ? await m
-            .getRepository(QuestionSetEntity)
-            .findOneBy({ id: history.questionSetId })
-        : null;
       // A missing logo file must not stop the doctor signing: the PDF draws the mark instead.
       const logo = company.logoKey
         ? await this.storage.get(company.logoKey).catch(() => null)
@@ -247,10 +240,14 @@ export class ReportService {
         },
         provider: provider?.name ?? '',
         technician: technician?.name ?? '',
-        tests: o.tests.map((t) => ({
-          code: codes.get(t.testId)?.code ?? t.testId,
-          name: codes.get(t.testId)?.name ?? '',
-          cpt: codes.get(t.testId)?.cpt ?? '',
+        tests: tests.map((t) => ({
+          ...testInfo(t),
+          ...(o.reportFormat === 'by_test'
+            ? {
+                record: recordOf(t),
+                finding: findings.find((f) => f.orderTestId === t.id),
+              }
+            : {}),
           status: t.status,
           notes: t.notes,
           declineReason: t.declineReason,
@@ -258,10 +255,12 @@ export class ReportService {
           files: t.resultFiles.map((f) => f.fileName),
         })),
         medicalHistory:
-          history && questionSet
-            ? { questions: questionSet.questions, answers: history.answers }
+          history && o.historyForm
+            ? { questions: o.historyForm.questions, answers: history.answers }
             : null,
         form,
+        byTest:
+          o.reportFormat === 'by_test' ? { cstSection: o.cstSection } : null,
         patientSignature: latest('patient'),
         technicianSignature: latest('technician'),
         signer: {
@@ -278,18 +277,16 @@ export class ReportService {
         pdf,
       );
 
-      await m
-        .getRepository(ReportEntity)
-        .update(o.report.id, {
-          form,
-          attested: true,
-          savedAt: now,
-          finalizedAt: now,
-          finalizedBy: user.name,
-          finalizedById: user.id,
-          signatureId: sig.id,
-          version: o.report.version + 1,
-        });
+      await m.getRepository(ReportEntity).update(o.report.id, {
+        form,
+        attested: true,
+        savedAt: now,
+        finalizedAt: now,
+        finalizedBy: user.name,
+        finalizedById: user.id,
+        signatureId: sig.id,
+        version: o.report.version + 1,
+      });
       // B10: nothing is sent unless delivery is switched on. Without it no delivery rows exist and the order stays result_finalized.
       if (this.config.get('REPORT_DELIVERY_ENABLED', { infer: true })) {
         await m.getRepository(ReportDeliveryEntity).insert([
@@ -369,6 +366,128 @@ export class ReportService {
     return toOrderDto(await this.store.load(this.ds.manager, user, id));
   }
 
+  /**
+   * TB5: before signing, the doctor returns performed tests to the technician with a reason. What was
+   * recorded is kept, and the doctor's result for those tests is cleared so that it is chosen again.
+   */
+  async sendBack(
+    user: AuthUser,
+    id: string,
+    dto: SendBackDto,
+  ): Promise<OrderDto> {
+    await this.ds.transaction(async (m) => {
+      const o = await this.store.load(m, user, id, { lock: true });
+      if (
+        !o.report ||
+        !['pending_result', 'report_in_progress'].includes(o.status)
+      )
+        throw conflict(
+          'ORDER_INVALID_STATE',
+          'Results can be sent back only while the report is waiting for the doctor.',
+          { from: o.status },
+        );
+      if (o.reportFormat !== 'by_test')
+        throw conflict(
+          'ORDER_INVALID_STATE',
+          'This order uses the earlier report form, which has no "Send back".',
+        );
+      assertTransition(o.status, 'test_in_progress');
+      const tests = o.tests.filter((t) => dto.orderTestIds.includes(t.id));
+      if (
+        tests.length !== dto.orderTestIds.length ||
+        tests.some((t) => t.status !== 'performed')
+      )
+        throw badRequest(
+          'VALIDATION_FAILED',
+          "Choose from this order's performed tests.",
+        );
+      await m.getRepository(ResultRevisionEntity).insert({
+        id: newId(),
+        orderId: o.id,
+        reason: dto.reason.trim(),
+        before: tests.map((t) => ({
+          orderTestId: t.id,
+          notes: t.notes,
+          answers: t.answers,
+          measuredValues: t.measuredValues,
+          files: t.resultFiles.map((f) => ({
+            fileName: f.fileName,
+            storageKey: f.storageKey,
+            sha256: f.sha256,
+          })),
+        })),
+        sentBackBy: user.name,
+        sentBackById: user.id,
+        sentBackAt: new Date(),
+      });
+      await m
+        .getRepository(ReportFindingEntity)
+        .update(
+          { reportId: o.report.id, orderTestId: In(tests.map((t) => t.id)) },
+          { result: null },
+        );
+      await this.store.touch(m, o, { status: 'test_in_progress' });
+      await this.notify.completeTasks(m, o.id, { audience: 'doctor' });
+      await this.notify.notify(
+        m,
+        ['technician'],
+        'Results sent back',
+        `${o.orderNumber}: the doctor asked for a correction.`,
+        `test-${o.id}`,
+        o.id,
+      );
+      await this.notify.addTask(
+        m,
+        ['technician'],
+        `Correct results ${o.orderNumber}`,
+        todayISO(),
+        o.id,
+        'correct',
+      );
+      await this.audit.log(
+        user,
+        {
+          category: 'report',
+          action: 'Results sent back',
+          detail: `${tests.map((t) => t.test.code).join(', ')} returned to the technician.`,
+          entityId: o.id,
+        },
+        m,
+      );
+    });
+    return toOrderDto(await this.store.load(this.ds.manager, user, id));
+  }
+
+  /** Saves the given findings and returns the finding of every performed test. */
+  private async saveFindings(
+    m: EntityManager,
+    o: OrderEntity,
+    dto: DiagnosisFormDto,
+  ): Promise<TestFinding[]> {
+    if ((dto.correctionsSeen ?? o.corrections.length) !== o.corrections.length)
+      throw conflict(
+        'VERSION_CONFLICT',
+        'The technician corrected these results after you opened them. Reload the page to see the new values.',
+      );
+    const saved = o.report!.findings;
+    const findings = mergeFindings(o, saved, dto.findings ?? []);
+    if (!findings)
+      throw badRequest(
+        'VALIDATION_FAILED',
+        "These are not this order's performed tests. Reload the page and try again.",
+      );
+    if (dto.findings?.length)
+      await m.getRepository(ReportFindingEntity).upsert(
+        findings.map((f) => ({
+          id: saved.find((s) => s.orderTestId === f.orderTestId)?.id ?? newId(),
+          reportId: o.report!.id,
+          ...f,
+        })),
+        ['reportId', 'orderTestId'],
+      );
+    return findings;
+  }
+
   async resend(
     user: AuthUser,
     id: string,
@@ -379,15 +498,13 @@ export class ReportService {
       const o = await this.store.load(m, user, id, { lock: true });
       const dl = o.report?.deliveries.find((d) => d.id === deliveryId);
       if (!o.report?.finalizedAt || !dl) throw notFound('Delivery');
-      await m
-        .getRepository(ReportDeliveryEntity)
-        .update(dl.id, {
-          status: 'queued',
-          destination: destination ?? dl.destination,
-          attemptNo: dl.attemptNo + 1,
-          attemptedAt: new Date(),
-          error: null,
-        });
+      await m.getRepository(ReportDeliveryEntity).update(dl.id, {
+        status: 'queued',
+        destination: destination ?? dl.destination,
+        attemptNo: dl.attemptNo + 1,
+        attemptedAt: new Date(),
+        error: null,
+      });
       await this.audit.log(
         user,
         {
@@ -417,13 +534,11 @@ export class ReportService {
         })
         .catch((e: Error) => ({ ok: false, error: e.message }));
       await this.ds.transaction(async (m) => {
-        await m
-          .getRepository(ReportDeliveryEntity)
-          .update(d.id, {
-            status: res.ok ? 'delivered' : 'failed',
-            attemptedAt: new Date(),
-            error: res.ok ? null : (res.error ?? 'Unknown error'),
-          });
+        await m.getRepository(ReportDeliveryEntity).update(d.id, {
+          status: res.ok ? 'delivered' : 'failed',
+          attemptedAt: new Date(),
+          error: res.ok ? null : (res.error ?? 'Unknown error'),
+        });
         const label = d.channel === 'email' ? 'Email' : 'Fax';
         await this.audit.log(
           { system: 'Delivery worker' },

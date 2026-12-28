@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, type EntityManager } from 'typeorm';
 import type {
-  Question,
+  HistoryForm,
   QuestionnaireResponse,
 } from '../../../contracts/domain';
 import type { AuthUser } from '../../../common/auth-user';
@@ -23,11 +23,10 @@ import {
   DocumentEntity,
   OrderEntity,
   OrderTestEntity,
+  PatientEntity,
   ReportEntity,
   ResultFileEntity,
-  QuestionSetEntity,
   SignatureEntity,
-  type DiagnosisForm,
 } from '../../../database/entities';
 import type {
   QuestionnaireResponseDto,
@@ -35,29 +34,21 @@ import type {
 } from '../dto/common.dto';
 import type { TestOutcomeDto } from '../dto/testing.dto';
 import { toOrderDto, type OrderDto } from '../order.mapper';
-import { assertTransition } from '../order-state';
+import { assertTransition, openCorrection } from '../order-state';
+import { EMPTY_DIAGNOSIS } from '../report-form';
+import {
+  ageOn,
+  cleanAnswers,
+  hasMissingValues,
+  missingAnswers,
+  testingContent,
+  withLimits,
+} from '../test-record';
 import { OrderStore } from './order-store.service';
 
-export const EMPTY_DIAGNOSIS: DiagnosisForm = {
-  medicalHistory: '',
-  cstOption: '',
-  cstImpression: '',
-  cstResult: '',
-  ctsibInterpretation: false,
-  ctsibResult: '',
-  tympInterpretation: false,
-  tympResult: '',
-  oaeInterpretation: false,
-  abrInterpretation: false,
-  abrResult: '',
-  ovempResult: '',
-  rightAmplitude: '',
-  leftAmplitude: '',
-  ecochgImpression: '',
-  recommendation: '',
-};
-
 const RESOLVED = ['performed', 'declined', 'skipped'];
+
+type Recorded = Pick<OrderTestEntity, 'status' | 'answers' | 'measuredValues'>;
 
 /** Technician workspace (LLD §5.4): session start, history, outcomes, result PDFs, submit. */
 @Injectable()
@@ -89,36 +80,14 @@ export class TestingService {
     return s.signerRole === 'technician' ? { ...s, signerName: user.name } : s;
   }
 
-  /** B7: every visible required question of the question set must be answered. Returns the missing ids. */
-  private async missingAnswers(
-    m: EntityManager,
-    history: QuestionnaireResponse,
-  ): Promise<string[]> {
-    const set = await m
-      .getRepository(QuestionSetEntity)
-      .findOne({
-        where: {
-          id: history.questionSetId,
-          version: history.questionSetVersion,
-        },
-      });
-    if (!set)
-      throw badRequest(
-        'VALIDATION_FAILED',
-        'The medical history question set was not found.',
+  /** The order's own medical history form. It never changes to a newer list (TB3). */
+  private historyForm(o: OrderEntity): HistoryForm {
+    if (!o.historyForm)
+      throw conflict(
+        'ORDER_INVALID_STATE',
+        'This order has no medical history questions.',
       );
-    const answers = new Map(
-      history.answers.map((a) => [a.questionId, a.value]),
-    );
-    const has = (q: Question) => (answers.get(q.id) ?? '').trim().length > 0;
-    const holds = (q: Question) =>
-      !q.showIf ||
-      (answers.get(q.showIf.questionId) ?? '')
-        .split('|')
-        .includes(q.showIf.value);
-    return (set.questions as Question[])
-      .filter((q) => q.required && holds(q) && !has(q))
-      .map((q) => q.id);
+    return o.historyForm;
   }
 
   async start(user: AuthUser, id: string): Promise<OrderDto> {
@@ -130,12 +99,10 @@ export class TestingService {
           'Only a scheduled session can start.',
           { from: o.status },
         );
-      await m
-        .getRepository(AppointmentEntity)
-        .update(o.appointment!.id, {
-          status: 'in_progress',
-          startedAt: new Date(),
-        });
+      await m.getRepository(AppointmentEntity).update(o.appointment!.id, {
+        status: 'in_progress',
+        startedAt: new Date(),
+      });
       await this.store.touch(m, o, { status: 'test_in_progress' });
       await this.audit.log(
         user,
@@ -189,7 +156,20 @@ export class TestingService {
     signatures?: SignatureInputDto[],
   ): Promise<OrderDto> {
     return this.mutate(user, id, async (m, o) => {
-      this.assertInSession(o);
+      this.assertFirstVisit(o);
+      const form = this.historyForm(o);
+      const known = new Set(form.questions.map((q) => q.id));
+      const answered = response.answers.map((a) => a.questionId);
+      if (
+        response.questionSetId !== form.questionSetId ||
+        response.questionSetVersion !== form.questionSetVersion ||
+        new Set(answered).size !== answered.length ||
+        answered.some((q) => !known.has(q))
+      )
+        throw badRequest(
+          'VALIDATION_FAILED',
+          "These are not this order's medical history questions. Reload the page and try again.",
+        );
       const value: QuestionnaireResponse = {
         questionSetId: response.questionSetId,
         questionSetVersion: response.questionSetVersion,
@@ -236,17 +216,15 @@ export class TestingService {
   ): Promise<OrderDto> {
     return this.mutate(user, id, async (m, o) => {
       this.assertInSession(o);
-      const checked = signatures.map((s) => this.checkedSignature(user, s));
-      await m
-        .getRepository(SignatureEntity)
-        .delete({
-          orderId: o.id,
-          purpose: 'testing_information',
-          locked: false,
-        });
-      const content = {
-        tests: o.tests.map((t) => ({ id: t.id, status: t.status })),
-      };
+      const checked = signatures.map((s) =>
+        this.checkedSignature(user, s, this.signers(o)),
+      );
+      await m.getRepository(SignatureEntity).delete({
+        orderId: o.id,
+        purpose: 'testing_information',
+        locked: false,
+      });
+      const content = testingContent(o.tests);
       for (const s of checked)
         await this.store.addSignature(
           m,
@@ -277,31 +255,45 @@ export class TestingService {
     dto: TestOutcomeDto,
   ): Promise<OrderDto> {
     return this.mutate(user, id, async (m, o) => {
-      this.assertInSession(o);
-      const t = o.tests.find((x) => x.id === orderTestId);
-      if (!t) throw notFound('Order test');
+      const t = this.openTest(o, orderTestId);
+      if (openCorrection(o) && dto.status !== 'performed')
+        throw conflict(
+          'ORDER_INVALID_STATE',
+          'A test that was sent back stays performed. Correct what was recorded.',
+        );
       if (dto.status === 'declined' && !dto.declination)
         throw badRequest(
           'VALIDATION_FAILED',
           'A declined test needs a reason, explanation and the patient’s signature.',
         );
-      const code =
-        (await this.store.testCodes(m)).get(t.testId)?.code ?? t.testId;
-      await m
-        .getRepository(SignatureEntity)
-        .delete({
-          orderId: o.id,
-          orderTestId: t.id,
-          purpose: 'declination',
-          locked: false,
-        });
+      const { code } = t.test;
+      const recorded = await this.recorded(m, o, t, dto);
+      await m.getRepository(SignatureEntity).delete({
+        orderId: o.id,
+        orderTestId: t.id,
+        purpose: 'declination',
+        locked: false,
+      });
       await m.getRepository(OrderTestEntity).update(t.id, {
-        status: dto.status,
+        ...recorded,
         notes: dto.notes ?? t.notes,
         declineReason: dto.declination?.reason ?? null,
         declineExplanation: dto.declination?.explanation ?? null,
         resolvedAt: dto.status === 'pending' ? null : new Date(),
-      });
+      } as never);
+      // Signatures cover what was recorded, so a change to it needs new ones.
+      const after = o.tests.map((x) =>
+        x.id === t.id ? { ...x, ...recorded } : x,
+      );
+      if (
+        JSON.stringify(testingContent(after)) !==
+        JSON.stringify(testingContent(o.tests))
+      )
+        await m.getRepository(SignatureEntity).delete({
+          orderId: o.id,
+          purpose: 'testing_information',
+          locked: false,
+        });
       if (dto.declination) {
         await this.store.addSignature(
           m,
@@ -331,7 +323,9 @@ export class TestingService {
         {
           category: 'testing',
           action,
-          detail: `${code}${dto.declination ? `: ${dto.declination.reason}` : ''}`,
+          detail: dto.declination
+            ? `${code}: ${dto.declination.reason}`
+            : `${code}: ${recorded.answers.length} answer(s), ${recorded.measuredValues.length} value(s).`,
           entityId: o.id,
         },
         m,
@@ -351,6 +345,41 @@ export class TestingService {
     });
   }
 
+  /** The status, answers and values to store. Only a performed test has answers and values. */
+  private async recorded(
+    m: EntityManager,
+    o: OrderEntity,
+    t: OrderTestEntity,
+    dto: TestOutcomeDto,
+  ): Promise<Recorded> {
+    const { status } = dto;
+    if (status === 'declined' || status === 'skipped')
+      return { status, answers: [], measuredValues: [] };
+    if (status === 'pending')
+      return { status, answers: t.answers, measuredValues: t.measuredValues };
+    const { questions, values } = t.testVersion!.profile;
+    const answers = dto.answers
+      ? cleanAnswers(questions, dto.answers)
+      : t.answers;
+    const measuredValues = dto.values
+      ? withLimits(values, dto.values, await this.ageAtVisit(m, o))
+      : t.measuredValues;
+    if (!answers || !measuredValues)
+      throw badRequest(
+        'VALIDATION_FAILED',
+        "These are not this test's questions and values. Reload the page and try again.",
+      );
+    return { status, answers, measuredValues };
+  }
+
+  /** The normal limits follow the patient's age on the day of the visit. */
+  private async ageAtVisit(m: EntityManager, o: OrderEntity): Promise<number> {
+    const patient = await m
+      .getRepository(PatientEntity)
+      .findOneByOrFail({ id: o.patientId });
+    return ageOn(patient.dob, o.appointment?.date ?? todayISO());
+  }
+
   /** PDF only (FR-13), for a test marked performed. */
   async addResultFile(
     user: AuthUser,
@@ -360,9 +389,7 @@ export class TestingService {
   ): Promise<OrderDto> {
     const order = await this.store.load(this.ds.manager, user, id);
     this.assertTechnicianOwns(user, order);
-    this.assertInSession(order);
-    const t = order.tests.find((x) => x.id === orderTestId);
-    if (!t) throw notFound('Order test');
+    const t = this.openTest(order, orderTestId);
     if (t.status !== 'performed')
       throw conflict(
         'TESTS_NOT_RESOLVED',
@@ -374,6 +401,8 @@ export class TestingService {
       file.buffer,
     );
     return this.mutate(user, id, async (m, o) => {
+      // The results may have been submitted while the file was being stored.
+      this.openTest(o, orderTestId);
       await m.getRepository(ResultFileEntity).insert({
         id: newId(),
         orderTestId: t.id,
@@ -407,9 +436,8 @@ export class TestingService {
     fileId: string,
   ): Promise<OrderDto> {
     return this.mutate(user, id, async (m, o) => {
-      this.assertInSession(o);
-      const t = o.tests.find((x) => x.id === orderTestId);
-      const f = t?.resultFiles.find((x) => x.id === fileId);
+      const t = this.openTest(o, orderTestId);
+      const f = t.resultFiles.find((x) => x.id === fileId);
       if (!f) throw notFound('Result file');
       await m.getRepository(ResultFileEntity).delete(f.id);
       await this.store.touch(m, o);
@@ -429,6 +457,7 @@ export class TestingService {
   /** FR-14: declined tests will not be rebooked. */
   async skipUndone(user: AuthUser, id: string): Promise<OrderDto> {
     return this.mutate(user, id, async (m, o) => {
+      this.assertFirstVisit(o);
       for (const t of o.tests.filter((x) => x.status === 'declined'))
         await m
           .getRepository(OrderTestEntity)
@@ -460,12 +489,27 @@ export class TestingService {
           'Start the session before submitting results.',
           { from: o.status },
         );
+      const correction = openCorrection(o);
       const unresolved = o.tests.filter((t) => !RESOLVED.includes(t.status));
       if (unresolved.length)
         throw conflict(
           'TESTS_NOT_RESOLVED',
           'Mark every test as performed or declined first.',
           { orderTestIds: unresolved.map((t) => t.id) },
+        );
+      const unfinished = o.tests.filter((t) => {
+        if (t.status !== 'performed') return false;
+        const { questions, values } = t.testVersion!.profile;
+        return (
+          missingAnswers(questions, t.answers).length > 0 ||
+          hasMissingValues(values, t.measuredValues)
+        );
+      });
+      if (unfinished.length)
+        throw badRequest(
+          'VALIDATION_FAILED',
+          `Answer every required question and enter every required value for: ${unfinished.map((t) => t.testVersion!.name).join(', ')}.`,
+          { orderTestIds: unfinished.map((t) => t.id) },
         );
       const missingFiles = o.tests.filter(
         (t) => t.status === 'performed' && !t.resultFiles.length,
@@ -482,7 +526,10 @@ export class TestingService {
           'SIGNATURES_MISSING',
           'Record the medical history before submitting.',
         );
-      const unanswered = await this.missingAnswers(m, history);
+      const unanswered = missingAnswers(
+        this.historyForm(o).questions,
+        history.answers,
+      );
       if (unanswered.length)
         throw badRequest(
           'VALIDATION_FAILED',
@@ -491,49 +538,67 @@ export class TestingService {
         );
 
       if (signatures?.length) {
-        await m
-          .getRepository(SignatureEntity)
-          .delete({
-            orderId: o.id,
-            purpose: 'testing_information',
-            locked: false,
-          });
-        const content = {
-          tests: o.tests.map((t) => ({ id: t.id, status: t.status })),
-        };
+        await m.getRepository(SignatureEntity).delete({
+          orderId: o.id,
+          purpose: 'testing_information',
+          locked: false,
+        });
+        const content = testingContent(o.tests);
         for (const s of signatures)
           await this.store.addSignature(
             m,
             user,
             o.id,
             'testing_information',
-            this.checkedSignature(user, s),
+            this.checkedSignature(user, s, this.signers(o)),
             content,
           );
       }
       const testingSigs = await m
         .getRepository(SignatureEntity)
         .find({ where: { orderId: o.id, purpose: 'testing_information' } });
-      const roles = new Set(testingSigs.map((s) => s.signerRole));
-      if (!roles.has('patient') || !roles.has('technician'))
+      // Submitting locks the signatures, so after "Send back" the technician's has to be a new one.
+      const roles = new Set(
+        testingSigs.filter((s) => !s.locked).map((s) => s.signerRole),
+      );
+      if (!this.signers(o).every((role) => roles.has(role)))
         throw conflict(
           'SIGNATURES_MISSING',
-          'The patient and the technician must both sign the testing information.',
+          correction
+            ? 'Sign the corrected testing information before submitting.'
+            : 'The patient and the technician must both sign the testing information.',
         );
 
       // test_in_progress -> test_performed -> pending_result in one transaction.
       assertTransition(o.status, 'test_performed');
       assertTransition('test_performed', 'pending_result');
+      // The date of birth may have been corrected since the values were entered.
+      const age = await this.ageAtVisit(m, o);
+      for (const t of o.tests)
+        if (t.measuredValues.length && this.isOpen(o, t.id))
+          await m.getRepository(OrderTestEntity).update(t.id, {
+            measuredValues: withLimits(
+              t.testVersion!.profile.values,
+              t.measuredValues,
+              age,
+            )!,
+          } as never);
       const now = new Date();
-      const due = addBusinessDays(todayISO(), HOLD_RULES.reportDueBusinessDays);
+      // A correction does not give the report a later due date.
+      const due =
+        (correction && o.reportDueDate) ??
+        addBusinessDays(todayISO(), HOLD_RULES.reportDueBusinessDays);
+      const packageNo = o.corrections.length + 1;
       await m
         .getRepository(SignatureEntity)
         .update({ orderId: o.id }, { locked: true });
-      if (o.appointment)
-        await m
-          .getRepository(AppointmentEntity)
-          .update(o.appointment.id, { status: 'completed' });
-      await this.store.pushHistory(m, o, 'done', user);
+      if (!correction) {
+        if (o.appointment)
+          await m
+            .getRepository(AppointmentEntity)
+            .update(o.appointment.id, { status: 'completed' });
+        await this.store.pushHistory(m, o, 'done', user);
+      }
       await this.store.touch(m, o, {
         status: 'pending_result',
         resultsSubmittedAt: now,
@@ -543,53 +608,50 @@ export class TestingService {
         reportDueDate: due,
       });
       if (!o.report) {
-        await m
-          .getRepository(ReportEntity)
-          .insert({
-            id: newId(),
-            orderId: o.id,
-            reportVersion: 1,
-            form: { ...EMPTY_DIAGNOSIS },
-            attested: false,
-            savedAt: null,
-            finalizedAt: null,
-            finalizedBy: null,
-            signatureId: null,
-          });
+        await m.getRepository(ReportEntity).insert({
+          id: newId(),
+          orderId: o.id,
+          reportVersion: 1,
+          form: { ...EMPTY_DIAGNOSIS },
+          attested: false,
+          savedAt: null,
+          finalizedAt: null,
+          finalizedBy: null,
+          signatureId: null,
+        });
       }
-      const codes = await this.store.testCodes(m);
       const docs: Partial<DocumentEntity>[] = [
         {
           kind: 'testing_information',
-          fileName: `Testing_information_${o.orderNumber}_v1.pdf`,
+          fileName: `Testing_information_${o.orderNumber}_v${packageNo}.pdf`,
           sizeKb: 210,
           locked: true,
-          version: 1,
+          version: packageNo,
         },
         ...o.tests
-          .filter((t) => t.status === 'declined' || t.declineReason)
+          .filter(
+            (t) => !correction && (t.status === 'declined' || t.declineReason),
+          )
           .map((t) => ({
             kind: 'declination_report' as const,
-            fileName: `Declination_${codes.get(t.testId)?.code ?? t.testId}_${o.orderNumber}_v1.pdf`,
+            fileName: `Declination_${t.test.code}_${o.orderNumber}_v1.pdf`,
             sizeKb: 96,
             locked: true,
             version: 1,
           })),
       ];
       for (const d of docs) {
-        await m
-          .getRepository(DocumentEntity)
-          .insert({
-            id: newId(),
-            orderId: o.id,
-            practiceId: null,
-            uploadedAt: now,
-            uploadedBy: user.name,
-            uploadedById: user.id,
-            storageKey: null,
-            sha256: null,
-            ...d,
-          } as DocumentEntity);
+        await m.getRepository(DocumentEntity).insert({
+          id: newId(),
+          orderId: o.id,
+          practiceId: null,
+          uploadedAt: now,
+          uploadedBy: user.name,
+          uploadedById: user.id,
+          storageKey: null,
+          sha256: null,
+          ...d,
+        } as DocumentEntity);
       }
       const performed = o.tests.filter((t) => t.status === 'performed').length;
       await this.audit.log(
@@ -597,8 +659,7 @@ export class TestingService {
         {
           category: 'signature',
           action: 'Testing information signed',
-          detail:
-            'Patient and technician signatures captured. Document v1 locked.',
+          detail: `${correction ? 'Technician signature' : 'Patient and technician signatures'} captured. Document v${packageNo} locked.`,
           entityId: o.id,
           sensitive: true,
         },
@@ -608,16 +669,21 @@ export class TestingService {
         user,
         {
           category: 'testing',
-          action: 'Results submitted',
-          detail: `${performed} of ${o.tests.length} tests performed.`,
+          action: correction
+            ? 'Corrected results submitted'
+            : 'Results submitted',
+          detail: correction
+            ? `${correction.before.length} of ${o.tests.length} tests corrected.`
+            : `${performed} of ${o.tests.length} tests performed.`,
           entityId: o.id,
         },
         m,
       );
+      await this.notify.completeTasks(m, o.id, { kind: 'correct' });
       await this.notify.notify(
         m,
         ['doctor'],
-        'Results ready for diagnosis',
+        correction ? 'Corrected results ready' : 'Results ready for diagnosis',
         `${o.orderNumber} results submitted. Due ${due}.`,
         `diagnosis-${o.id}`,
         o.id,
@@ -641,6 +707,42 @@ export class TestingService {
         { from: o.status },
       );
     }
+  }
+
+  private isOpen(o: OrderEntity, orderTestId: string): boolean {
+    const correction = openCorrection(o);
+    return (
+      !correction ||
+      correction.before.some((b) => b.orderTestId === orderTestId)
+    );
+  }
+
+  /** The test, if the technician may record it now: after "Send back", only the tests the doctor chose. */
+  private openTest(o: OrderEntity, orderTestId: string): OrderTestEntity {
+    this.assertInSession(o);
+    const t = o.tests.find((x) => x.id === orderTestId);
+    if (!t) throw notFound('Order test');
+    if (!this.isOpen(o, t.id))
+      throw conflict(
+        'ORDER_INVALID_STATE',
+        'The doctor did not send this test back, so it stays as it was.',
+      );
+    return t;
+  }
+
+  /** For what the patient takes part in, which a correction leaves as it was. */
+  private assertFirstVisit(o: OrderEntity): void {
+    this.assertInSession(o);
+    if (openCorrection(o))
+      throw conflict(
+        'ORDER_INVALID_STATE',
+        'Only the tests the doctor sent back can be corrected.',
+      );
+  }
+
+  /** The patient does not sign again after a correction. */
+  private signers(o: OrderEntity): ('patient' | 'technician')[] {
+    return openCorrection(o) ? ['technician'] : ['patient', 'technician'];
   }
 
   /** Technicians only work on sessions assigned to them; staff with wider scope may help. */

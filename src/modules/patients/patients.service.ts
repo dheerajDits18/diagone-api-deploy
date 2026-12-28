@@ -1,7 +1,7 @@
 import { NO_ID } from '../../common/utils/ids';
 import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { DataSource } from 'typeorm';
+import { DataSource, type EntityManager } from 'typeorm';
 import type { Patient } from '../../contracts/domain';
 import type { AuthUser } from '../../common/auth-user';
 import { badRequest, conflict, forbidden, notFound } from '../../common/errors';
@@ -12,7 +12,11 @@ import {
 } from '../../core/access-policy.service';
 import { AuditService } from '../../core/audit.service';
 import { CounterService } from '../../core/counter.service';
-import { PatientEntity, PracticeEntity } from '../../database/entities';
+import {
+  OrderEntity,
+  PatientEntity,
+  PracticeEntity,
+} from '../../database/entities';
 import type {
   CreatePatientDto,
   ListPatientsQueryDto,
@@ -67,13 +71,7 @@ export class PatientsService {
     const p = await this.ds
       .getRepository(PatientEntity)
       .findOne({ where: { id } });
-    if (
-      !p ||
-      !this.access.canSeePractice(user, {
-        id: p.practiceId,
-        companyId: p.companyId,
-      })
-    )
+    if (!p || !(await this.canSee(this.ds.manager, user, p)))
       throw notFound('Patient');
     await this.audit.log(user, {
       category: 'phi_access',
@@ -83,6 +81,28 @@ export class PatientsService {
       sensitive: true,
     });
     return this.access.maskPatient(user, patientDto(p));
+  }
+
+  /** The same limits as `list`: company, practice and, for a technician, patients of their own visits. */
+  private async canSee(
+    m: EntityManager,
+    user: AuthUser,
+    p: PatientEntity,
+  ): Promise<boolean> {
+    if (
+      !this.access.canSeePractice(user, {
+        id: p.practiceId,
+        companyId: p.companyId,
+      })
+    )
+      return false;
+    if (user.scope !== 'assigned' || user.isSuperAdmin) return true;
+    return m.getRepository(OrderEntity).exists({
+      where: {
+        patientId: p.id,
+        appointment: { technicianId: user.technicianId ?? NO_ID },
+      },
+    });
   }
 
   async create(user: AuthUser, dto: CreatePatientDto): Promise<Patient> {
@@ -127,14 +147,7 @@ export class PatientsService {
       const p = await m
         .getRepository(PatientEntity)
         .findOne({ where: { id }, lock: { mode: 'pessimistic_write' } });
-      if (
-        !p ||
-        !this.access.canSeePractice(user, {
-          id: p.practiceId,
-          companyId: p.companyId,
-        })
-      )
-        throw notFound('Patient');
+      if (!p || !(await this.canSee(m, user, p))) throw notFound('Patient');
       if (dto.version !== undefined && dto.version !== p.version)
         throw conflict(
           'VERSION_CONFLICT',

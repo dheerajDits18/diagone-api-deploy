@@ -1,4 +1,4 @@
-import type { QuestionSet, TestType } from "../../contracts/domain";
+import type { OrderTestInfo, QuestionSet, TestType } from "../../contracts/domain";
 
 /** Vestibular and audiology panel, with the CPT codes practices order by. */
 export const testCatalog: TestType[] = [
@@ -14,6 +14,12 @@ export const testCatalog: TestType[] = [
 ];
 
 export const testById = (id: string) => testCatalog.find((t) => t.id === id)!;
+
+/** A sample test's details as an order carries them. */
+export const orderTestInfo = (id: string): OrderTestInfo => {
+  const { code, name, cpt, testingPrompt } = testById(id);
+  return { code, name, cpt, testingPrompt, versionNo: 1 };
+};
 
 const yn = (id: string, prompt: string, extra: Partial<QuestionSet["questions"][number]> = {}) => ({ id, prompt, type: "yes_no" as const, required: true, ...extra });
 const multi = (id: string, prompt: string, options: string[], extra: Partial<QuestionSet["questions"][number]> = {}) => ({ id, prompt, type: "multi_choice" as const, options, required: true, ...extra });
