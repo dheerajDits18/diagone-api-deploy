@@ -162,6 +162,72 @@ export interface Question {
   required: boolean;
 }
 
+/** Normal limits of a measured value for ages `fromAge` to `toAge` (whole years, both included). */
+export interface AgeLimit {
+  fromAge: number;
+  /** Null: no upper age. */
+  toAge: number | null;
+  low: number | null;
+  high: number | null;
+  note: string;
+}
+
+/**
+ * A number the technician records. The app shows it beside its limits and never compares the two:
+ * only the doctor says whether a result is normal or abnormal.
+ */
+export interface MeasuredValue {
+  id: string;
+  label: string;
+  unit: string;
+  /** Recorded once, or once for each side (both sides share the limits). */
+  sides: 'single' | 'left_right';
+  required: boolean;
+  /** Age ranges never overlap. */
+  limits: AgeLimit[];
+}
+
+/** A measured value as recorded, with the limits that were shown for the patient's age. */
+export interface RecordedValue {
+  valueId: string;
+  side: 'left' | 'right' | null;
+  value: number;
+  /** Null: no limits set for this age. */
+  limit: AgeLimit | null;
+}
+
+/** What the report says about a test. */
+export interface TestReportWording {
+  heading: string;
+  text: string;
+  /** Ready-made sentences the doctor may pick. The app never picks one. */
+  phrases: string[];
+  /** Whether the doctor must choose normal or abnormal before signing. */
+  resultRequired: boolean;
+}
+
+/** Everything a company sets for a test. Saved with each version of the test. */
+export interface TestProfile {
+  questions: Question[];
+  values: MeasuredValue[];
+  /** The medical history questions this test needs. */
+  historyQuestionIds: string[];
+  preparation: string;
+  report: TestReportWording;
+}
+
+export type TestVersionStatus = 'draft' | 'published';
+
+/** The medical history questions of one order, fixed when it is submitted. */
+export interface HistoryForm {
+  questionSetId: string;
+  questionSetVersion: number;
+  questions: Question[];
+}
+
+/** Which report form an order uses: the fixed fields, or one section per ordered test. */
+export type ReportFormat = 'fixed' | 'by_test';
+
 export interface QuestionSet {
   id: string;
   name: string;

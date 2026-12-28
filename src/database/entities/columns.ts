@@ -18,7 +18,9 @@ import type {
   OrderTestStatus,
   PracticeContact,
   Signature,
+  ReportFormat,
   SlotConfig,
+  TestVersionStatus,
 } from '../../contracts/domain';
 import type {
   PermissionAppliesTo,
@@ -74,6 +76,9 @@ export const VALUES = {
     'medical_history',
     'test',
   ]),
+  testVersionStatus: every<TestVersionStatus>()(['draft', 'published']),
+  reportFormat: every<ReportFormat>()(['fixed', 'by_test']),
+  findingResult: every<'normal' | 'abnormal'>()(['normal', 'abnormal']),
   sex: every<'F' | 'M' | 'X'>()(['F', 'M', 'X']),
   orderSource: every<OrderSource>()(['portal', 'fax', 'email']),
   orderStatus: every<OrderStatus>()([

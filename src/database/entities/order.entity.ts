@@ -18,16 +18,24 @@ import type {
   DeliveryChannel,
   DeliveryStatus,
   DocumentKind,
+  HistoryForm,
   HoldStatus,
   Icd10Code,
   InsuranceResult,
   OrderSource,
   OrderStatus,
   OrderTestStatus,
+  QuestionAnswer,
   QuestionnaireResponse,
+  RecordedValue,
+  ReportFormat,
   Signature,
 } from '../../contracts/domain';
-import { PatientEntity, TestTypeEntity } from './catalog.entity';
+import {
+  PatientEntity,
+  TestTypeEntity,
+  TestVersionEntity,
+} from './catalog.entity';
 import { DateColumn, PrimaryUuid, UuidColumn, VALUES, oneOf } from './columns';
 import { CompanyEntity, UserEntity } from './identity.entity';
 import { IntakeItemEntity, InvoiceEntity } from './ops.entity';
@@ -53,6 +61,10 @@ import {
 @Check(
   'CHK_patient_order_payment_type',
   oneOf('insurance_payment_type', VALUES.paymentType),
+)
+@Check(
+  'CHK_patient_order_report_format',
+  oneOf('report_format', VALUES.reportFormat),
 )
 export class OrderEntity {
   @PrimaryUuid() id!: string;
@@ -121,6 +133,12 @@ export class OrderEntity {
     string | null;
   @Column({ type: 'varchar', length: 40, nullable: true }) testCode!:
     string | null;
+  /** The medical history questions, fixed when the order is submitted. Null on a draft. */
+  @Column({ type: 'jsonb', nullable: true }) historyForm!: HistoryForm | null;
+  /** Whether the report has the CST section, fixed when the order is submitted. */
+  @Column({ type: 'boolean', default: true }) cstSection!: boolean;
+  @Column({ type: 'varchar', length: 10, default: 'fixed' })
+  reportFormat!: ReportFormat;
   /** Medical history answers saved while the session is in progress. */
   @Column({ type: 'jsonb', nullable: true })
   medicalHistoryDraft!: QuestionnaireResponse | null;
@@ -178,6 +196,18 @@ export class OrderTestEntity {
   @ManyToOne(() => TestTypeEntity, { onDelete: 'RESTRICT' })
   @JoinColumn({ name: 'test_id' })
   test!: TestTypeEntity;
+  /** The version of the test this order uses, fixed when the order is submitted. Null on a draft. */
+  @Index('IDX_order_test_version')
+  @UuidColumn({ nullable: true })
+  testVersionId!: string | null;
+  @ManyToOne(() => TestVersionEntity, { onDelete: 'RESTRICT' })
+  @JoinColumn({ name: 'test_version_id' })
+  testVersion!: TestVersionEntity | null;
+  /** Answers to the test's own questions, and the values the technician measured. */
+  @Column({ type: 'jsonb', default: () => "'[]'" })
+  answers!: QuestionAnswer[];
+  @Column({ type: 'jsonb', default: () => "'[]'" })
+  measuredValues!: RecordedValue[];
   @Column({ type: 'int', default: 0 }) position!: number;
   @Column({ type: 'varchar', length: 10, default: 'pending' })
   status!: OrderTestStatus;
@@ -448,6 +478,47 @@ export class ReportEntity {
   deliveries!: ReportDeliveryEntity[];
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
   @VersionColumn() version!: number;
+}
+
+/** The doctor's finding for one ordered test. `result` stays empty until the doctor chooses. */
+@Entity('report_finding')
+@Unique('UQ_report_finding_test', ['reportId', 'orderTestId'])
+@Check('CHK_report_finding_result', oneOf('result', VALUES.findingResult))
+export class ReportFindingEntity {
+  @PrimaryUuid() id!: string;
+  @UuidColumn() reportId!: string;
+  @ManyToOne(() => ReportEntity, { onDelete: 'CASCADE' })
+  @JoinColumn({ name: 'report_id' })
+  report!: ReportEntity;
+  @Index('IDX_report_finding_order_test') @UuidColumn() orderTestId!: string;
+  @ManyToOne(() => OrderTestEntity, { onDelete: 'CASCADE' })
+  @JoinColumn({ name: 'order_test_id' })
+  orderTest!: OrderTestEntity;
+  @Column({ type: 'varchar', length: 10, nullable: true }) result!:
+    'normal' | 'abnormal' | null;
+  @Column({ type: 'text', default: '' }) impression!: string;
+}
+
+/** One "Send back": who, why, which tests, and what was recorded for them before the correction. */
+@Entity('result_revision')
+export class ResultRevisionEntity {
+  @PrimaryUuid() id!: string;
+  @Index('IDX_result_revision_order') @UuidColumn() orderId!: string;
+  @ManyToOne(() => OrderEntity, { onDelete: 'CASCADE' })
+  @JoinColumn({ name: 'order_id' })
+  order!: OrderEntity;
+  @Column({ type: 'text' }) reason!: string;
+  @Column({ type: 'jsonb' }) before!: {
+    orderTestId: string;
+    answers: QuestionAnswer[];
+    measuredValues: RecordedValue[];
+  }[];
+  @Column({ type: 'varchar', length: 120 }) sentBackBy!: string;
+  @UuidColumn({ nullable: true }) sentBackById!: string | null;
+  @ManyToOne(() => UserEntity, { onDelete: 'SET NULL' })
+  @JoinColumn({ name: 'sent_back_by_id' })
+  sender!: UserEntity | null;
+  @Column({ type: 'timestamptz' }) sentBackAt!: Date;
 }
 
 @Entity('delivery_attempt')

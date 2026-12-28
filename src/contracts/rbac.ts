@@ -55,6 +55,7 @@ export const BUILT_IN_PERMISSIONS = [
   'user:manage',
   'role:manage',
   'company:profile',
+  'test:manage',
   'company:manage',
   'catalog:manage',
   'user:impersonate',
