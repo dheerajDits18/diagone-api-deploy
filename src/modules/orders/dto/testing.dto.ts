@@ -16,6 +16,7 @@ import {
   Max,
   MaxLength,
   Min,
+  MinLength,
   ValidateNested,
 } from 'class-validator';
 import {
@@ -241,6 +242,11 @@ export class FinalizeReportDto extends DiagnosisFormDto {
   @ValidateNested()
   @Type(() => SignatureInputDto)
   signature!: SignatureInputDto;
+}
+
+/** L6: the referring doctor's own diagnosis, added once the lab's specialist has signed. */
+export class ClinicianDiagnosisDto {
+  @ApiProperty() @IsString() @MinLength(2) @MaxLength(4000) text!: string;
 }
 
 export class ResendDeliveryDto {

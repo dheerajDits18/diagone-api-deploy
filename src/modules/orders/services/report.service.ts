@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, In, type EntityManager } from 'typeorm';
-import type { TestFinding } from '../../../contracts/domain';
+import type { SignerLicence, TestFinding } from '../../../contracts/domain';
 import type { AuthUser } from '../../../common/auth-user';
 import {
   AppException,
@@ -18,6 +18,7 @@ import { NotifyService } from '../../../core/notify.service';
 import { StorageService } from '../../../core/storage.service';
 import { TIME_WINDOWS } from '../../../common/utils/scheduling';
 import {
+  ClinicianDiagnosisEntity,
   CompanyEntity,
   DiagoneLocationEntity,
   DocumentEntity,
@@ -30,6 +31,7 @@ import {
   ReportFindingEntity,
   ResultRevisionEntity,
   TechnicianEntity,
+  UserEntity,
 } from '../../../database/entities';
 import type {
   DiagnosisFormDto,
@@ -47,6 +49,7 @@ import {
 } from '../report-form';
 import { DeliveryGateway } from './delivery.gateway';
 import { OrderStore } from './order-store.service';
+import { assertMaySign, licenceOf, ranTheTest } from './report-signer';
 import { buildReportPdf, type PdfSignature } from './report-pdf';
 
 const SEX_LABEL = { F: 'Female', M: 'Male', X: 'Not specified' } as const;
@@ -89,6 +92,7 @@ export class ReportService {
           'The report cannot be changed now. Reload the page.',
           { from: o.status },
         );
+      await this.assertSigner(m, user, o, false);
       await this.saveFindings(m, o, dto);
       await m.getRepository(ReportEntity).update(o.report.id, {
         form: pickForm(o, dto, o.report.form),
@@ -160,6 +164,9 @@ export class ReportService {
       if (o.report.finalizedAt)
         throw conflict('DOCUMENT_LOCKED', 'This report is already finalized.');
       assertTransition(o.status, 'result_finalized');
+      // L1 to L4: the location's signer, a valid licence, and not the person who ran the test.
+      const kind = o.report.signerKind;
+      const licence = await this.assertSigner(m, user, o, true);
       const practice = await m
         .getRepository(PracticeEntity)
         .findOneByOrFail({ id: o.practiceId });
@@ -183,10 +190,14 @@ export class ReportService {
         {
           ...dto.signature,
           signerName: user.name,
-          signerRole: 'doctor',
+          signerRole: kind === 'lab_specialist' ? 'specialist' : 'doctor',
           device: dto.signature.device ?? 'Web portal',
         },
-        signedReport(o, o.report.reportVersion, form, findings),
+        // L3: a specialist's licence is part of what they sign.
+        {
+          ...signedReport(o, o.report.reportVersion, form, findings),
+          ...(licence ? { licence } : {}),
+        },
         { locked: true },
       );
       const now = new Date();
@@ -298,6 +309,7 @@ export class ReportService {
           signedAt: sig.signedAt,
           image: sig.image,
           device: sig.device,
+          licence,
         },
       });
       const fileName = `Final_report_${o.orderNumber}_v${o.report.reportVersion}.pdf`;
@@ -315,6 +327,7 @@ export class ReportService {
         finalizedBy: user.name,
         finalizedById: user.id,
         signatureId: sig.id,
+        signerLicence: licence,
         version: o.report.version + 1,
       });
       // B10: nothing is sent unless delivery is switched on. Without it no delivery rows exist and the order stays result_finalized.
@@ -358,13 +371,15 @@ export class ReportService {
         version: o.report.reportVersion,
       });
       await this.store.touch(m, o, { status: 'result_finalized' });
-      await this.notify.completeTasks(m, o.id, { audience: 'doctor' });
+      await this.notify.completeTasks(m, o.id, {
+        audience: kind === 'lab_specialist' ? 'lab_specialist' : 'doctor',
+      });
       await this.audit.log(
         user,
         {
           category: 'signature',
           action: 'Report e-signed',
-          detail: `Attestation recorded as the doctor's signature (${sig.contentHash}).`,
+          detail: `Attestation recorded as the ${kind === 'lab_specialist' ? "lab specialist's" : "doctor's"} signature (${sig.contentHash}).`,
           entityId: o.id,
           sensitive: true,
         },
@@ -389,12 +404,23 @@ export class ReportService {
           `order-${o.id}`,
           o.id,
         );
+      // L6: the referring doctor sees the signed report and may add their own diagnosis.
+      if (kind === 'lab_specialist')
+        await this.notify.notify(
+          m,
+          ['doctor'],
+          'Signed report ready',
+          `${o.orderNumber}: the lab's specialist signed the report. You can add your own diagnosis.`,
+          `order-${o.id}`,
+          o.id,
+        );
     });
   }
 
   /**
    * TB5: before signing, the doctor returns performed tests to the technician with a reason. What was
    * recorded is kept, and the doctor's result for those tests is cleared so that it is chosen again.
+   * L5: where the lab signs, its specialist sends back instead, under the same signer rules.
    */
   async sendBack(
     user: AuthUser,
@@ -417,6 +443,8 @@ export class ReportService {
           'ORDER_INVALID_STATE',
           'This order uses the earlier report form, which has no "Send back".',
         );
+      await this.assertSigner(m, user, o, false);
+      const lab = o.report.signerKind === 'lab_specialist';
       assertTransition(o.status, 'test_in_progress');
       const tests = o.tests.filter((t) => dto.orderTestIds.includes(t.id));
       if (
@@ -453,12 +481,14 @@ export class ReportService {
           { result: null },
         );
       await this.store.touch(m, o, { status: 'test_in_progress' });
-      await this.notify.completeTasks(m, o.id, { audience: 'doctor' });
+      await this.notify.completeTasks(m, o.id, {
+        audience: lab ? 'lab_specialist' : 'doctor',
+      });
       await this.notify.notify(
         m,
         ['technician'],
         'Results sent back',
-        `${o.orderNumber}: the doctor asked for a correction.`,
+        `${o.orderNumber}: the ${lab ? "lab's specialist" : 'doctor'} asked for a correction.`,
         `test-${o.id}`,
         o.id,
       );
@@ -482,6 +512,79 @@ export class ReportService {
       );
     });
     return toOrderDto(await this.store.load(this.ds.manager, user, id));
+  }
+
+  /**
+   * L6: the referring doctor adds their own diagnosis once the lab's specialist has signed. The
+   * signed report and its PDF never change; each diagnosis is a separate entry, never edited.
+   */
+  async addClinicianDiagnosis(
+    user: AuthUser,
+    id: string,
+    text: string,
+  ): Promise<OrderDto> {
+    await this.ds.transaction(async (m) => {
+      const o = await this.store.load(m, user, id, { lock: true });
+      if (!o.report?.finalizedAt)
+        throw conflict(
+          'ORDER_INVALID_STATE',
+          "Add your diagnosis once the lab's specialist has signed the report.",
+          { from: o.status },
+        );
+      if (o.report.signerKind !== 'lab_specialist')
+        throw conflict(
+          'DOCUMENT_LOCKED',
+          'You signed this report yourself, and a signed report never changes.',
+        );
+      await m.getRepository(ClinicianDiagnosisEntity).insert({
+        id: newId(),
+        orderId: o.id,
+        authorId: user.id,
+        authorName: user.name,
+        text: text.trim(),
+      });
+      await this.store.touch(m, o);
+      await this.audit.log(
+        user,
+        {
+          category: 'report',
+          action: 'Diagnosis added',
+          detail:
+            "Referring doctor's diagnosis added beside the signed report.",
+          entityId: o.id,
+          sensitive: true,
+        },
+        m,
+      );
+    });
+    return toOrderDto(await this.store.load(this.ds.manager, user, id));
+  }
+
+  /**
+   * L1 to L4: the report's signer kind decides who may write, send back and sign it. Returns the
+   * specialist's licence (null for referring doctor reports), read from their account, never from
+   * the request.
+   */
+  private async assertSigner(
+    m: EntityManager,
+    user: AuthUser,
+    o: OrderEntity,
+    signing: boolean,
+  ): Promise<SignerLicence | null> {
+    const kind = o.report!.signerKind;
+    const licence =
+      kind === 'lab_specialist'
+        ? licenceOf(
+            await m.getRepository(UserEntity).findOneByOrFail({ id: user.id }),
+          )
+        : null;
+    assertMaySign(user, kind, {
+      signing,
+      ranTest: ranTheTest(user, o),
+      licence,
+      today: todayISO(),
+    });
+    return licence;
   }
 
   /** Saves the given findings and returns the finding of every performed test. */
