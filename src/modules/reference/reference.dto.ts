@@ -139,6 +139,13 @@ export class DiagoneLocationDto {
   @ApiPropertyOptional() @IsOptional() @IsString() region?: string;
 }
 
+/** L1: who signs the test reports of orders at a location. */
+export class ReportSignerDto {
+  @ApiProperty({ enum: ['referring_doctor', 'lab_specialist'] })
+  @IsIn(['referring_doctor', 'lab_specialist'])
+  reportSigner!: 'referring_doctor' | 'lab_specialist';
+}
+
 export class VersionDto {
   @ApiProperty() @IsInt() @Min(1) version!: number;
 }

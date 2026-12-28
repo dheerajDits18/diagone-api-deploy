@@ -2,6 +2,7 @@ import type {
   AgeLimit,
   Question,
   QuestionAnswer,
+  SignerLicence,
   TestFinding,
   TestRecord,
 } from '../../../contracts/domain';
@@ -59,10 +60,22 @@ export interface ReportPdfData {
     signedAt: Date;
     image?: string | null;
     device: string;
+    /** Set when the lab's specialist signed (L3): shown under the signature with its label. */
+    licence?: SignerLicence | null;
   };
 }
 
 const yn = (v: boolean) => (v ? 'Yes' : 'No');
+
+const PROFESSION_LABEL: Record<SignerLicence['profession'], string> = {
+  audiologist: 'Audiologist',
+  physician: 'Physician',
+};
+
+/** The licence line under a specialist's signature (L3). */
+export function licenceLine(l: SignerLicence): string {
+  return `${PROFESSION_LABEL[l.profession]}, licence ${l.state} ${l.number}, valid to ${l.expiresOn}.`;
+}
 const text = (v: string) => (v && v.trim() ? v : 'Not entered');
 const titleCase = (v: string) =>
   v.replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
@@ -472,13 +485,17 @@ export function buildReportPdf(data: ReportPdfData): Promise<Buffer> {
         sigY,
         colW,
       );
+      // L3: the lab's specialist signs with their licence under the signature.
+      const signerLabel = d.signer.licence ? 'Lab specialist' : 'Doctor';
       signature(
-        { role: 'Doctor', ...d.signer },
-        'Doctor',
+        { role: signerLabel, ...d.signer },
+        signerLabel,
         left + (colW + gap) * 2,
         sigY,
         colW,
-        'I have read and confirmed this report.',
+        d.signer.licence
+          ? `${licenceLine(d.signer.licence)} I have read and confirmed this report.`
+          : 'I have read and confirmed this report.',
       );
     },
   );

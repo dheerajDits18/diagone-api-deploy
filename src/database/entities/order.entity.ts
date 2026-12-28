@@ -8,6 +8,7 @@ import {
   ManyToOne,
   OneToMany,
   OneToOne,
+  PrimaryColumn,
   Unique,
   UpdateDateColumn,
   VersionColumn,
@@ -23,6 +24,8 @@ import type {
   Icd10Code,
   InsuranceResult,
   OrderSource,
+  ReportSigner,
+  SignerLicence,
   OrderStatus,
   OrderTestStatus,
   QuestionAnswer,
@@ -181,6 +184,8 @@ export class OrderEntity {
   /** Oldest first. Set by `OrderStore.load`; lists leave them out. */
   @OneToMany(() => ResultRevisionEntity, (r) => r.order)
   corrections!: ResultRevisionEntity[];
+  @OneToMany(() => ClinicianDiagnosisEntity, (d) => d.order)
+  clinicianDiagnoses!: ClinicianDiagnosisEntity[];
 }
 
 @Entity('order_test')
@@ -456,6 +461,7 @@ export interface DiagnosisForm {
 
 /** Doctor's diagnosis report (current version) for an order. */
 @Entity('report')
+@Check('CHK_report_signer_kind', oneOf('signer_kind', VALUES.reportSigner))
 export class ReportEntity {
   @PrimaryUuid() id!: string;
   @UuidColumn() orderId!: string;
@@ -482,8 +488,47 @@ export class ReportEntity {
   /** Set by `OrderStore.load`; lists leave them out. */
   @OneToMany(() => ReportFindingEntity, (f) => f.report)
   findings!: ReportFindingEntity[];
+  /** Who signs, fixed from the location's setting when results are first submitted (L1). */
+  @Column({ type: 'varchar', length: 20, default: 'referring_doctor' })
+  signerKind!: ReportSigner;
+  /** The specialist's licence when they signed (L3). */
+  @Column({ type: 'jsonb', nullable: true })
+  signerLicence!: SignerLicence | null;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
   @VersionColumn() version!: number;
+}
+
+/**
+ * The referring doctor's own diagnosis, added after the lab's specialist signed the report (L6). The
+ * signed report never changes; each entry is added and never edited. A child of `order`, so it has
+ * no `company_id`: it is reached only through its order, which is scope-checked.
+ */
+@Entity('clinician_diagnosis')
+export class ClinicianDiagnosisEntity {
+  @PrimaryColumn({
+    type: 'uuid',
+    primaryKeyConstraintName: 'PK_clinician_diagnosis',
+  })
+  id!: string;
+  @Index('IDX_clinician_diagnosis_order') @UuidColumn() orderId!: string;
+  @ManyToOne(() => OrderEntity, (o) => o.clinicianDiagnoses, {
+    onDelete: 'CASCADE',
+  })
+  @JoinColumn({
+    name: 'order_id',
+    foreignKeyConstraintName: 'FK_clinician_diagnosis_order',
+  })
+  order!: OrderEntity;
+  @UuidColumn({ nullable: true }) authorId!: string | null;
+  @ManyToOne(() => UserEntity, { onDelete: 'SET NULL' })
+  @JoinColumn({
+    name: 'author_id',
+    foreignKeyConstraintName: 'FK_clinician_diagnosis_author',
+  })
+  author!: UserEntity | null;
+  @Column({ type: 'varchar', length: 120 }) authorName!: string;
+  @Column({ type: 'text' }) text!: string;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
 /** The doctor's finding for one ordered test. `result` stays empty until the doctor chooses. */

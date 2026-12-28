@@ -75,6 +75,7 @@ function sig(
   signerRole: Signature['signerRole'],
   signedAt: string,
   hash: string,
+  tablet = 'Diagone tablet AUS-S-03',
 ): Signature {
   return {
     id: `sig_${hash.slice(-6)}`,
@@ -82,8 +83,7 @@ function sig(
     signerRole,
     image: null,
     signedAt,
-    device:
-      signerRole === 'doctor' ? 'Web portal (MFA)' : 'Diagone tablet AUS-S-03',
+    device: signerRole === 'doctor' ? 'Web portal (MFA)' : tablet,
     contentHash: `sha256:${hash}`,
   };
 }
@@ -125,7 +125,13 @@ function medHistory(
   };
 }
 
-function emptyReport(): DiagnosisReport {
+/** A seeded report: who signs it is set from its location by the seed (L1). */
+export type SeedReport = Omit<
+  DiagnosisReport,
+  'signerKind' | 'signerLicence' | 'clinicianDiagnoses'
+>;
+
+function emptyReport(): SeedReport {
   return {
     version: 1,
     medicalHistory: '',
@@ -150,7 +156,12 @@ function emptyReport(): DiagnosisReport {
 }
 
 /** Seed orders use their order number (DG-…) as the readable id; the seed stores it as `orderNumber` too. */
-export const seedOrders: Omit<Order, 'orderNumber'>[] = [
+/** Seed orders use their order number (DG-…) as the readable id; the seed stores it as `orderNumber` too. */
+export type SeedOrder = Omit<Order, 'orderNumber' | 'report'> & {
+  report?: SeedReport;
+};
+
+export const seedOrders: SeedOrder[] = [
   /* ---------------- Operations: awaiting insurance (held slot) ---------------- */
   {
     id: 'DG-24117',
@@ -729,6 +740,7 @@ export const seedOrders: Omit<Order, 'orderNumber'>[] = [
   {
     id: 'DG-24083',
     source: 'portal',
+    // At Austin North, where the lab's own specialist signs the report (L1).
     status: 'pending_result',
     practiceId: 'pr_lakeside',
     practiceLocationId: 'pl_lakeside_rr',
@@ -737,7 +749,7 @@ export const seedOrders: Omit<Order, 'orderNumber'>[] = [
     createdBy: 'Dr. Daniel Okafor',
     createdAt: '2026-12-01T09:00:00',
     submittedAt: '2026-12-01T09:06:00',
-    diagoneLocationId: 'dl_austin_s',
+    diagoneLocationId: 'dl_austin_n',
     tests: [
       test('cal', {
         status: 'performed',
@@ -753,7 +765,7 @@ export const seedOrders: Omit<Order, 'orderNumber'>[] = [
       id: 'ap_24083',
       date: '2026-12-11',
       windowId: 'w2',
-      technicianId: 't_luis',
+      technicianId: 't_nora',
       status: 'completed',
     },
     insurancePaymentType: 'insurance',
@@ -761,21 +773,25 @@ export const seedOrders: Omit<Order, 'orderNumber'>[] = [
     documents: [],
     results: {
       submittedAt: '2026-12-11T11:30:00',
-      submittedBy: 'Luis Ortega',
+      submittedBy: 'Nora Haddad',
       dueDate: '2026-12-15',
-      medicalHistory: medHistory('t_luis', '2026-12-11T10:05:00'),
+      medicalHistory: medHistory('t_nora', '2026-12-11T10:05:00'),
       testingInfoSignatures: [
         sig(
           'Peter Novak',
           'patient',
           '2026-12-11T11:25:00',
           'aa00bb11cc22dd33',
+          // Austin North, where DG-24083 was tested.
+          'Diagone tablet AUS-N-01',
         ),
         sig(
-          'Luis Ortega',
+          'Nora Haddad',
           'technician',
           '2026-12-11T11:26:00',
           'ee44ff5566778899',
+          // Austin North, where DG-24083 was tested.
+          'Diagone tablet AUS-N-01',
         ),
       ],
     },
