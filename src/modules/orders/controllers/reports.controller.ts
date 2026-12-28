@@ -1,8 +1,16 @@
 import { Body, Controller, HttpCode, Param, Post, Put } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { AuthUser } from '../../../common/auth-user';
-import { CurrentUser, RequirePermissions, ResponseMessage } from '../../../common/decorators';
-import { DiagnosisFormDto, FinalizeReportDto, ResendDeliveryDto } from '../dto/testing.dto';
+import {
+  CurrentUser,
+  RequirePermissions,
+  ResponseMessage,
+} from '../../../common/decorators';
+import {
+  DiagnosisFormDto,
+  FinalizeReportDto,
+  ResendDeliveryDto,
+} from '../dto/testing.dto';
 import { ReportService } from '../services/report.service';
 
 @ApiTags('Diagnosis & reports')
@@ -14,7 +22,11 @@ export class ReportsController {
   @Put()
   @RequirePermissions('report:diagnose')
   @ApiOperation({ summary: "Save the Doctor's diagnosis draft." })
-  save(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: DiagnosisFormDto) {
+  save(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Body() dto: DiagnosisFormDto,
+  ) {
     return this.reports.saveDraft(user, id, dto);
   }
 
@@ -22,15 +34,27 @@ export class ReportsController {
   @RequirePermissions('report:diagnose')
   @HttpCode(200)
   @ResponseMessage('Report finalized and saved as a PDF.')
-  @ApiOperation({ summary: 'Attest ("I have read and confirmed"), e-sign and finalize; queues email and fax delivery.' })
-  finalize(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: FinalizeReportDto) {
+  @ApiOperation({
+    summary:
+      'Attest ("I have read and confirmed"), e-sign and finalize; queues email and fax delivery.',
+  })
+  finalize(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Body() dto: FinalizeReportDto,
+  ) {
     return this.reports.finalize(user, id, dto);
   }
 
   @Post('deliveries/:deliveryId/resend')
   @RequirePermissions('report:resend')
   @HttpCode(200)
-  resend(@CurrentUser() user: AuthUser, @Param('id') id: string, @Param('deliveryId') deliveryId: string, @Body() dto: ResendDeliveryDto) {
+  resend(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Param('deliveryId') deliveryId: string,
+    @Body() dto: ResendDeliveryDto,
+  ) {
     return this.reports.resend(user, id, deliveryId, dto.destination);
   }
 }
