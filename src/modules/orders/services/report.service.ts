@@ -87,13 +87,11 @@ export class ReportService {
           'DOCUMENT_LOCKED',
           'This report is finalized and locked.',
         );
-      await m
-        .getRepository(ReportEntity)
-        .update(o.report.id, {
-          form: pickForm(dto, o.report.form),
-          savedAt: new Date(),
-          version: o.report.version + 1,
-        });
+      await m.getRepository(ReportEntity).update(o.report.id, {
+        form: pickForm(dto, o.report.form),
+        savedAt: new Date(),
+        version: o.report.version + 1,
+      });
       if (o.status === 'pending_result') {
         assertTransition(o.status, 'report_in_progress');
         await this.store.touch(m, o, { status: 'report_in_progress' });
@@ -278,18 +276,16 @@ export class ReportService {
         pdf,
       );
 
-      await m
-        .getRepository(ReportEntity)
-        .update(o.report.id, {
-          form,
-          attested: true,
-          savedAt: now,
-          finalizedAt: now,
-          finalizedBy: user.name,
-          finalizedById: user.id,
-          signatureId: sig.id,
-          version: o.report.version + 1,
-        });
+      await m.getRepository(ReportEntity).update(o.report.id, {
+        form,
+        attested: true,
+        savedAt: now,
+        finalizedAt: now,
+        finalizedBy: user.name,
+        finalizedById: user.id,
+        signatureId: sig.id,
+        version: o.report.version + 1,
+      });
       // B10: nothing is sent unless delivery is switched on. Without it no delivery rows exist and the order stays result_finalized.
       if (this.config.get('REPORT_DELIVERY_ENABLED', { infer: true })) {
         await m.getRepository(ReportDeliveryEntity).insert([
@@ -379,15 +375,13 @@ export class ReportService {
       const o = await this.store.load(m, user, id, { lock: true });
       const dl = o.report?.deliveries.find((d) => d.id === deliveryId);
       if (!o.report?.finalizedAt || !dl) throw notFound('Delivery');
-      await m
-        .getRepository(ReportDeliveryEntity)
-        .update(dl.id, {
-          status: 'queued',
-          destination: destination ?? dl.destination,
-          attemptNo: dl.attemptNo + 1,
-          attemptedAt: new Date(),
-          error: null,
-        });
+      await m.getRepository(ReportDeliveryEntity).update(dl.id, {
+        status: 'queued',
+        destination: destination ?? dl.destination,
+        attemptNo: dl.attemptNo + 1,
+        attemptedAt: new Date(),
+        error: null,
+      });
       await this.audit.log(
         user,
         {
@@ -417,13 +411,11 @@ export class ReportService {
         })
         .catch((e: Error) => ({ ok: false, error: e.message }));
       await this.ds.transaction(async (m) => {
-        await m
-          .getRepository(ReportDeliveryEntity)
-          .update(d.id, {
-            status: res.ok ? 'delivered' : 'failed',
-            attemptedAt: new Date(),
-            error: res.ok ? null : (res.error ?? 'Unknown error'),
-          });
+        await m.getRepository(ReportDeliveryEntity).update(d.id, {
+          status: res.ok ? 'delivered' : 'failed',
+          attemptedAt: new Date(),
+          error: res.ok ? null : (res.error ?? 'Unknown error'),
+        });
         const label = d.channel === 'email' ? 'Email' : 'Fax';
         await this.audit.log(
           { system: 'Delivery worker' },

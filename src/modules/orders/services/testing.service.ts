@@ -94,14 +94,12 @@ export class TestingService {
     m: EntityManager,
     history: QuestionnaireResponse,
   ): Promise<string[]> {
-    const set = await m
-      .getRepository(QuestionSetEntity)
-      .findOne({
-        where: {
-          id: history.questionSetId,
-          version: history.questionSetVersion,
-        },
-      });
+    const set = await m.getRepository(QuestionSetEntity).findOne({
+      where: {
+        id: history.questionSetId,
+        version: history.questionSetVersion,
+      },
+    });
     if (!set)
       throw badRequest(
         'VALIDATION_FAILED',
@@ -130,12 +128,10 @@ export class TestingService {
           'Only a scheduled session can start.',
           { from: o.status },
         );
-      await m
-        .getRepository(AppointmentEntity)
-        .update(o.appointment!.id, {
-          status: 'in_progress',
-          startedAt: new Date(),
-        });
+      await m.getRepository(AppointmentEntity).update(o.appointment!.id, {
+        status: 'in_progress',
+        startedAt: new Date(),
+      });
       await this.store.touch(m, o, { status: 'test_in_progress' });
       await this.audit.log(
         user,
@@ -237,13 +233,11 @@ export class TestingService {
     return this.mutate(user, id, async (m, o) => {
       this.assertInSession(o);
       const checked = signatures.map((s) => this.checkedSignature(user, s));
-      await m
-        .getRepository(SignatureEntity)
-        .delete({
-          orderId: o.id,
-          purpose: 'testing_information',
-          locked: false,
-        });
+      await m.getRepository(SignatureEntity).delete({
+        orderId: o.id,
+        purpose: 'testing_information',
+        locked: false,
+      });
       const content = {
         tests: o.tests.map((t) => ({ id: t.id, status: t.status })),
       };
@@ -287,14 +281,12 @@ export class TestingService {
         );
       const code =
         (await this.store.testCodes(m)).get(t.testId)?.code ?? t.testId;
-      await m
-        .getRepository(SignatureEntity)
-        .delete({
-          orderId: o.id,
-          orderTestId: t.id,
-          purpose: 'declination',
-          locked: false,
-        });
+      await m.getRepository(SignatureEntity).delete({
+        orderId: o.id,
+        orderTestId: t.id,
+        purpose: 'declination',
+        locked: false,
+      });
       await m.getRepository(OrderTestEntity).update(t.id, {
         status: dto.status,
         notes: dto.notes ?? t.notes,
@@ -491,13 +483,11 @@ export class TestingService {
         );
 
       if (signatures?.length) {
-        await m
-          .getRepository(SignatureEntity)
-          .delete({
-            orderId: o.id,
-            purpose: 'testing_information',
-            locked: false,
-          });
+        await m.getRepository(SignatureEntity).delete({
+          orderId: o.id,
+          purpose: 'testing_information',
+          locked: false,
+        });
         const content = {
           tests: o.tests.map((t) => ({ id: t.id, status: t.status })),
         };
@@ -543,19 +533,17 @@ export class TestingService {
         reportDueDate: due,
       });
       if (!o.report) {
-        await m
-          .getRepository(ReportEntity)
-          .insert({
-            id: newId(),
-            orderId: o.id,
-            reportVersion: 1,
-            form: { ...EMPTY_DIAGNOSIS },
-            attested: false,
-            savedAt: null,
-            finalizedAt: null,
-            finalizedBy: null,
-            signatureId: null,
-          });
+        await m.getRepository(ReportEntity).insert({
+          id: newId(),
+          orderId: o.id,
+          reportVersion: 1,
+          form: { ...EMPTY_DIAGNOSIS },
+          attested: false,
+          savedAt: null,
+          finalizedAt: null,
+          finalizedBy: null,
+          signatureId: null,
+        });
       }
       const codes = await this.store.testCodes(m);
       const docs: Partial<DocumentEntity>[] = [
@@ -577,19 +565,17 @@ export class TestingService {
           })),
       ];
       for (const d of docs) {
-        await m
-          .getRepository(DocumentEntity)
-          .insert({
-            id: newId(),
-            orderId: o.id,
-            practiceId: null,
-            uploadedAt: now,
-            uploadedBy: user.name,
-            uploadedById: user.id,
-            storageKey: null,
-            sha256: null,
-            ...d,
-          } as DocumentEntity);
+        await m.getRepository(DocumentEntity).insert({
+          id: newId(),
+          orderId: o.id,
+          practiceId: null,
+          uploadedAt: now,
+          uploadedBy: user.name,
+          uploadedById: user.id,
+          storageKey: null,
+          sha256: null,
+          ...d,
+        } as DocumentEntity);
       }
       const performed = o.tests.filter((t) => t.status === 'performed').length;
       await this.audit.log(
