@@ -1549,6 +1549,31 @@ describe('Diagone API (e2e)', () => {
       );
     });
 
+    it('orders are found by order number or patient name', async () => {
+      const find = async (q: string) => {
+        const r = await as('ops').get(`/orders?q=${q}`);
+        expect(r.status, JSON.stringify(r.body)).toBe(200);
+        return (r.body.data as { orderNumber: string }[]).map(
+          (o) => o.orderNumber,
+        );
+      };
+      expect(await find('24117')).toEqual(['DG-24117']);
+      expect((await find('Reyes')).length).toBeGreaterThan(0);
+      expect(await find('no-such-order')).toEqual([]);
+    });
+
+    it('a technician cannot open a patient they have no visit with (A2)', async () => {
+      const all = (await as('ops').get('/patients?limit=100')).body.data;
+      const mine = (await as('tech').get('/patients?limit=100')).body.data;
+      const ids = new Set((mine as { id: string }[]).map((p) => p.id));
+      const other = (all as { id: string }[]).find((p) => !ids.has(p.id))!;
+      expect(ids.size).toBeGreaterThan(0);
+      expect((await as('tech').get(`/patients/${[...ids][0]}`)).status).toBe(
+        200,
+      );
+      expect((await as('tech').get(`/patients/${other.id}`)).status).toBe(404);
+    });
+
     it('technicians only see their assigned sessions', async () => {
       const list = await as('tech').get('/orders?limit=100');
       expect(list.status).toBe(200);
