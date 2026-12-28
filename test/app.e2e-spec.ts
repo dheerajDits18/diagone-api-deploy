@@ -3766,7 +3766,7 @@ describe('Diagone API (e2e)', () => {
     });
 
     it('a refused signature is recorded even though the signing rolls back', async () => {
-      const id = S('DG-24088');
+      const id = S('DG-24079');
       const sign = { signerName: 'x', signerRole: 'doctor', image: null };
       // Refused inside the transaction (the report is not complete), and before it (no tick).
       expect(
@@ -3792,7 +3792,7 @@ describe('Diagone API (e2e)', () => {
         ).status,
       ).toBe(403);
       expect((await as('doctor').get(`/orders/${id}`)).body.data.status).toBe(
-        'pending_result',
+        'report_in_progress',
       );
 
       const r = await as('owner').get(
@@ -3815,11 +3815,11 @@ describe('Diagone API (e2e)', () => {
             /report\/finalize: it needs report:diagnose/.test(e.detail),
         ),
       ).toBe(true);
-      expect(JSON.stringify(rows)).not.toMatch(/Whitaker/);
+      expect(JSON.stringify(rows)).not.toMatch(/Morales|Linda/);
     });
 
     it("another company's refused read is recorded for that company only", async () => {
-      const id = S('DG-24088');
+      const id = S('DG-24079');
       const owner = (await login(SECOND_COMPANY_USERS.owner)).body.data
         .accessToken as string;
       const call = (method: 'get', p: string) =>
