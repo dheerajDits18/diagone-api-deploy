@@ -178,6 +178,9 @@ export class OrderEntity {
   signatures!: SignatureEntity[];
   @OneToOne(() => ReportEntity, (r) => r.order, { cascade: true })
   report!: ReportEntity | null;
+  /** Oldest first. Set by `OrderStore.load`; lists leave them out. */
+  @OneToMany(() => ResultRevisionEntity, (r) => r.order)
+  corrections!: ResultRevisionEntity[];
 }
 
 @Entity('order_test')
@@ -507,14 +510,17 @@ export class ReportFindingEntity {
 export class ResultRevisionEntity {
   @PrimaryUuid() id!: string;
   @Index('IDX_result_revision_order') @UuidColumn() orderId!: string;
-  @ManyToOne(() => OrderEntity, { onDelete: 'CASCADE' })
+  @ManyToOne(() => OrderEntity, (o) => o.corrections, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'order_id' })
   order!: OrderEntity;
   @Column({ type: 'text' }) reason!: string;
   @Column({ type: 'jsonb' }) before!: {
     orderTestId: string;
+    notes: string;
     answers: QuestionAnswer[];
     measuredValues: RecordedValue[];
+    /** The stored files stay, also when the technician replaces one. */
+    files: Pick<ResultFileEntity, 'fileName' | 'storageKey' | 'sha256'>[];
   }[];
   @Column({ type: 'varchar', length: 120 }) sentBackBy!: string;
   @UuidColumn({ nullable: true }) sentBackById!: string | null;

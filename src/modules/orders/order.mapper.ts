@@ -4,6 +4,7 @@ import type {
   OrderDocument,
   OrderTest,
   OrderTestInfo,
+  ResultCorrection,
   ResultFile,
   Signature,
   TestRecord,
@@ -15,6 +16,7 @@ import type {
   OrderTestEntity,
   ReportEntity,
   ResultFileEntity,
+  ResultRevisionEntity,
   SignatureEntity,
 } from '../../database/entities';
 
@@ -126,6 +128,22 @@ function testDto(t: OrderTestEntity, signatures: SignatureEntity[]): OrderTest {
     resultFiles: [...(t.resultFiles ?? [])]
       .sort((a, b) => +a.uploadedAt - +b.uploadedAt)
       .map(resultFileDto),
+  };
+}
+
+function correctionDto(r: ResultRevisionEntity): ResultCorrection {
+  return {
+    id: r.id,
+    reason: r.reason,
+    sentBackBy: r.sentBackBy,
+    sentBackAt: r.sentBackAt.toISOString(),
+    tests: r.before.map((t) => ({
+      orderTestId: t.orderTestId,
+      notes: t.notes,
+      answers: t.answers,
+      values: t.measuredValues,
+      files: t.files.map((f) => f.fileName),
+    })),
   };
 }
 
@@ -281,6 +299,9 @@ export function toOrderDto(o: OrderEntity): OrderDto {
             dueDate: o.reportDueDate ?? '',
           },
         }
+      : {}),
+    ...(o.corrections?.length
+      ? { corrections: o.corrections.map(correctionDto) }
       : {}),
     ...(o.submittedAt
       ? { reportForm: { format: o.reportFormat, cstSection: o.cstSection } }

@@ -10,6 +10,7 @@ import {
   DiagnosisFormDto,
   FinalizeReportDto,
   ResendDeliveryDto,
+  SendBackDto,
 } from '../dto/testing.dto';
 import { ReportService } from '../services/report.service';
 
@@ -44,6 +45,22 @@ export class ReportsController {
     @Body() dto: FinalizeReportDto,
   ) {
     return this.reports.finalize(user, id, dto);
+  }
+
+  @Post('send-back')
+  @RequirePermissions('report:diagnose')
+  @HttpCode(200)
+  @ResponseMessage('Sent back to the technician.')
+  @ApiOperation({
+    summary:
+      'Send performed tests back to the technician, before signing. Their result is cleared, and what was recorded is kept.',
+  })
+  sendBack(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Body() dto: SendBackDto,
+  ) {
+    return this.reports.sendBack(user, id, dto);
   }
 
   @Post('deliveries/:deliveryId/resend')

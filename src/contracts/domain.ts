@@ -546,6 +546,28 @@ export interface TestFinding {
   impression: string;
 }
 
+/** What was recorded for a test when the doctor sent it back. */
+export interface EarlierRecord {
+  orderTestId: string;
+  notes: string;
+  answers: QuestionAnswer[];
+  values: RecordedValue[];
+  /** File names. */
+  files: string[];
+}
+
+/**
+ * One "Send back": the doctor's reason, and what the technician had recorded before correcting it. The
+ * order is `test_in_progress` again until the technician submits. Not sent to clinic staff or in lists.
+ */
+export interface ResultCorrection {
+  id: string;
+  reason: string;
+  sentBackBy: string;
+  sentBackAt: ISODateTime;
+  tests: EarlierRecord[];
+}
+
 /** Which report form a submitted order uses, and whether it has the CST section. Fixed on submit. */
 export interface OrderReportForm {
   format: ReportFormat;
@@ -644,6 +666,8 @@ export interface Order {
   historySignatures?: Signature[];
   testingSignatures?: Signature[];
   results?: ResultsSubmission;
+  /** Oldest first. */
+  corrections?: ResultCorrection[];
   reportForm?: OrderReportForm;
   report?: DiagnosisReport;
   invoiceId?: string;

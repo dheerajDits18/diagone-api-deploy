@@ -15,6 +15,7 @@ import {
   AppointmentRecordEntity,
   OrderEntity,
   ReportFindingEntity,
+  ResultRevisionEntity,
   SignatureEntity,
   TestTypeEntity,
   TestVersionEntity,
@@ -54,6 +55,9 @@ export class OrderStore {
     if (!order) throw notFound('Order');
     if (user) this.access.assertOrder(user, order);
     await this.addTestDetails(m, [order], true);
+    order.corrections = await m
+      .getRepository(ResultRevisionEntity)
+      .find({ where: { orderId: id }, order: { sentBackAt: 'ASC' } });
     if (order.report)
       order.report.findings = await m
         .getRepository(ReportFindingEntity)
