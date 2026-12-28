@@ -6,6 +6,7 @@ import type {
   OrderTestInfo,
   ResultFile,
   Signature,
+  TestRecord,
 } from '../../contracts/domain';
 import { iso } from '../../common/utils/dates';
 import type {
@@ -79,14 +80,29 @@ export function testInfo(t: OrderTestEntity): OrderTestInfo {
   };
 }
 
+/** Only for a submitted order loaded on its own: a list does not load the profile, a draft has no fixed one. */
+function recordOf(t: OrderTestEntity): TestRecord | undefined {
+  const profile = t.testVersionId ? t.testVersion?.profile : undefined;
+  return (
+    profile && {
+      questions: profile.questions,
+      valueFields: profile.values.map(({ limits: _, ...field }) => field),
+      answers: t.answers,
+      values: t.measuredValues,
+    }
+  );
+}
+
 function testDto(t: OrderTestEntity, signatures: SignatureEntity[]): OrderTest {
   const declSig = signatures.find(
     (s) => s.purpose === 'declination' && s.orderTestId === t.id,
   );
+  const record = recordOf(t);
   return {
     id: t.id,
     testId: t.testId,
     test: testInfo(t),
+    ...(record ? { record } : {}),
     status: t.status,
     notes: t.notes,
     insurance: {
