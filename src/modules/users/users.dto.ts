@@ -1,4 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
   IsArray,
@@ -9,10 +10,25 @@ import {
   IsUUID,
   Matches,
   MaxLength,
+  ValidateNested,
 } from 'class-validator';
 import { PaginationQueryDto } from '../../common/dto/pagination.dto';
 
 const PHONE = /^[\d\s()+\-.]{7,20}$/;
+
+/** L3: the licence someone needs to sign reports as the lab's specialist. */
+export class LicenceDto {
+  @ApiProperty({ enum: ['audiologist', 'physician'] })
+  @IsIn(['audiologist', 'physician'])
+  profession!: 'audiologist' | 'physician';
+  @ApiProperty({ example: 'AUD-0000' })
+  @Matches(/^[A-Za-z0-9][A-Za-z0-9 .\-/]{1,39}$/)
+  number!: string;
+  @ApiProperty({ example: 'TX' }) @Matches(/^[A-Z]{2}$/) state!: string;
+  @ApiProperty({ example: '2028-06-30' })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  expiresOn!: string;
+}
 
 export class UserFieldsDto {
   @ApiPropertyOptional()
@@ -82,6 +98,15 @@ export class UserFieldsDto {
   @IsOptional()
   @IsUUID('all')
   referringProviderId?: string;
+  @ApiPropertyOptional({
+    type: LicenceDto,
+    nullable: true,
+    description: 'Send null to remove it.',
+  })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => LicenceDto)
+  licence?: LicenceDto | null;
 }
 
 export class CreateUserDto extends UserFieldsDto {

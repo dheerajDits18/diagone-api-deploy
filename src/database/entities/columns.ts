@@ -12,13 +12,17 @@ import type {
   InsuranceResult,
   IntakeItem,
   InvoiceStatus,
+  LicenceProfession,
   MessageThread,
   OrderSource,
   OrderStatus,
   OrderTestStatus,
+  ReportSigner,
   PracticeContact,
   Signature,
+  ReportFormat,
   SlotConfig,
+  TestVersionStatus,
 } from '../../contracts/domain';
 import type {
   PermissionAppliesTo,
@@ -74,6 +78,9 @@ export const VALUES = {
     'medical_history',
     'test',
   ]),
+  testVersionStatus: every<TestVersionStatus>()(['draft', 'published']),
+  reportFormat: every<ReportFormat>()(['fixed', 'by_test']),
+  findingResult: every<'normal' | 'abnormal'>()(['normal', 'abnormal']),
   sex: every<'F' | 'M' | 'X'>()(['F', 'M', 'X']),
   orderSource: every<OrderSource>()(['portal', 'fax', 'email']),
   orderStatus: every<OrderStatus>()([
@@ -153,7 +160,10 @@ export const VALUES = {
     'patient',
     'technician',
     'doctor',
+    'specialist',
   ]),
+  reportSigner: every<ReportSigner>()(['referring_doctor', 'lab_specialist']),
+  licenceProfession: every<LicenceProfession>()(['audiologist', 'physician']),
   deliveryChannel: every<DeliveryChannel>()(['email', 'fax']),
   deliveryStatus: every<DeliveryStatus>()([
     'queued',
@@ -193,6 +203,7 @@ export const VALUES = {
     'billing',
     'session',
     'admin',
+    'access_refused',
   ]),
   counterpartKind: every<MessageThread['counterpartKind']>()([
     'practice',

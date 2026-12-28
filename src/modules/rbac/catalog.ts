@@ -92,6 +92,11 @@ export const PERMISSION_INFO: Record<
     'Diagnose',
     "Write, attest and finalize the doctor's diagnosis.",
   ],
+  'report:sign_lab': [
+    'Reports',
+    'Sign as the lab specialist',
+    'Read results and sign test reports at locations where the lab signs, or send results back to the technician.',
+  ],
   'report:view_final': [
     'Reports',
     'View final reports',
@@ -146,6 +151,11 @@ export const PERMISSION_INFO: Record<
     'Company',
     'Edit company profile',
     "Change the company's logo and contact details shown on its reports.",
+  ],
+  'test:manage': [
+    'Tests',
+    'Manage tests',
+    "Turn tests on or off, add the company's own, and set their questions, limits, preparation and report wording.",
   ],
   'company:manage': [
     'Platform',
@@ -225,6 +235,22 @@ export const BUILT_IN_ROLES: BuiltInRole[] = [
     ],
   },
   {
+    key: 'lab_specialist',
+    label: 'Lab Specialist',
+    shortLabel: 'Specialist',
+    description:
+      'Reads test results and signs the test reports at their locations, where the lab signs.',
+    scope: 'location',
+    kind: 'operator',
+    permissions: [
+      'order:view_assigned',
+      'results:view',
+      'report:sign_lab',
+      'report:view_final',
+      'phi:reveal',
+    ],
+  },
+  {
     key: 'technician',
     label: 'Diagone Technician',
     shortLabel: 'Technician',
@@ -284,6 +310,7 @@ BUILT_IN_ROLES.push({
       'role:manage',
       'practice:admin',
       'company:profile',
+      'test:manage',
     ]),
   ],
 });

@@ -3,19 +3,26 @@ import type {
   Order,
   OrderDocument,
   OrderTest,
+  OrderTestInfo,
+  ResultCorrection,
   ResultFile,
   Signature,
+  TestRecord,
 } from '../../contracts/domain';
 import { iso } from '../../common/utils/dates';
+import { hasPreparation } from './order-state';
 import type {
+  ClinicianDiagnosisEntity,
   DocumentEntity,
   OrderEntity,
   OrderTestEntity,
   ReportEntity,
   ResultFileEntity,
+  ResultRevisionEntity,
   SignatureEntity,
 } from '../../database/entities';
 
+/** Loaded by `OrderStore` only: it adds each test's details, which `toOrderDto` needs. */
 export const ORDER_RELATIONS = {
   tests: { resultFiles: true },
   appointment: true,
@@ -25,6 +32,7 @@ export const ORDER_RELATIONS = {
   documents: true,
   signatures: true,
   report: { deliveries: true },
+  clinicianDiagnoses: true,
 } as const;
 
 /** Order plus its optimistic-lock version (send it back in If-Match). */
@@ -65,13 +73,42 @@ export function resultFileDto(f: ResultFileEntity): ResultFile {
   };
 }
 
+/** The test's details at the order's own version. `OrderStore` loads them with the order. */
+export function testInfo(t: OrderTestEntity): OrderTestInfo {
+  const v = t.testVersion!;
+  return {
+    code: t.test.code,
+    name: v.name,
+    cpt: v.cpt,
+    testingPrompt: v.testingPrompt,
+    versionNo: v.versionNo,
+  };
+}
+
+/** Only for a submitted order loaded on its own: a list does not load the profile, a draft has no fixed one. */
+export function recordOf(t: OrderTestEntity): TestRecord | undefined {
+  const profile = t.testVersionId ? t.testVersion?.profile : undefined;
+  return (
+    profile && {
+      questions: profile.questions,
+      valueFields: profile.values.map(({ limits: _, ...field }) => field),
+      answers: t.answers,
+      values: t.measuredValues,
+      wording: profile.report,
+    }
+  );
+}
+
 function testDto(t: OrderTestEntity, signatures: SignatureEntity[]): OrderTest {
   const declSig = signatures.find(
     (s) => s.purpose === 'declination' && s.orderTestId === t.id,
   );
+  const record = recordOf(t);
   return {
     id: t.id,
     testId: t.testId,
+    test: testInfo(t),
+    ...(record ? { record } : {}),
     status: t.status,
     notes: t.notes,
     insurance: {
@@ -97,9 +134,26 @@ function testDto(t: OrderTestEntity, signatures: SignatureEntity[]): OrderTest {
   };
 }
 
+function correctionDto(r: ResultRevisionEntity): ResultCorrection {
+  return {
+    id: r.id,
+    reason: r.reason,
+    sentBackBy: r.sentBackBy,
+    sentBackAt: r.sentBackAt.toISOString(),
+    tests: r.before.map((t) => ({
+      orderTestId: t.orderTestId,
+      notes: t.notes,
+      answers: t.answers,
+      values: t.measuredValues,
+      files: t.files.map((f) => f.fileName),
+    })),
+  };
+}
+
 export function reportDto(
   r: ReportEntity,
   signatures: SignatureEntity[],
+  diagnoses: ClinicianDiagnosisEntity[] = [],
 ): DiagnosisReport {
   const sig = r.signatureId
     ? signatures.find((s) => s.id === r.signatureId)
@@ -110,11 +164,30 @@ export function reportDto(
       DiagnosisReport,
       'version' | 'attested' | 'deliveries'
     >),
+    ...(r.findings
+      ? {
+          findings: r.findings.map((f) => ({
+            orderTestId: f.orderTestId,
+            result: f.result,
+            impression: f.impression,
+          })),
+        }
+      : {}),
     attested: r.attested,
     ...(r.savedAt ? { savedAt: r.savedAt.toISOString() } : {}),
     ...(r.finalizedAt ? { finalizedAt: r.finalizedAt.toISOString() } : {}),
     ...(r.finalizedBy ? { finalizedBy: r.finalizedBy } : {}),
     ...(sig ? { signature: signatureDto(sig) } : {}),
+    signerKind: r.signerKind,
+    ...(r.signerLicence ? { signerLicence: r.signerLicence } : {}),
+    clinicianDiagnoses: [...diagnoses]
+      .sort((a, b) => +a.createdAt - +b.createdAt)
+      .map((d) => ({
+        id: d.id,
+        text: d.text,
+        authorName: d.authorName,
+        createdAt: d.createdAt.toISOString(),
+      })),
     deliveries: [...(r.deliveries ?? [])]
       .sort((a, b) => a.channel.localeCompare(b.channel) * -1)
       .map((d) => ({
@@ -128,7 +201,7 @@ export function reportDto(
   };
 }
 
-/** OrderEntity (with ORDER_RELATIONS loaded) -> the web app's Order, field for field. */
+/** An order loaded by `OrderStore` -> the web app's Order, field for field. */
 export function toOrderDto(o: OrderEntity): OrderDto {
   const sigs = o.signatures ?? [];
   const bySigned = (a: SignatureEntity, b: SignatureEntity) =>
@@ -224,6 +297,7 @@ export function toOrderDto(o: OrderEntity): OrderDto {
       })),
     ...(o.insuranceProvider ? { insuranceProvider: o.insuranceProvider } : {}),
     ...(o.testCode ? { testCode: o.testCode } : {}),
+    ...(o.historyForm ? { historyForm: o.historyForm } : {}),
     ...(o.medicalHistoryDraft
       ? { medicalHistoryDraft: o.medicalHistoryDraft }
       : {}),
@@ -240,7 +314,18 @@ export function toOrderDto(o: OrderEntity): OrderDto {
           },
         }
       : {}),
-    ...(o.report ? { report: reportDto(o.report, sigs) } : {}),
+    ...(hasPreparation(o) ? { hasPreparation: true } : {}),
+    ...(o.corrections?.length
+      ? { corrections: o.corrections.map(correctionDto) }
+      : {}),
+    ...(o.submittedAt
+      ? { reportForm: { format: o.reportFormat, cstSection: o.cstSection } }
+      : {}),
+    // L1: who signs, shown even while the draft is hidden.
+    ...(o.report ? { reportSigner: o.report.signerKind } : {}),
+    ...(o.report
+      ? { report: reportDto(o.report, sigs, o.clinicianDiagnoses) }
+      : {}),
     ...(o.invoiceId ? { invoiceId: o.invoiceId } : {}),
     ...(o.cancelReason ? { cancelReason: o.cancelReason } : {}),
     ...(o.missingInfo ? { missingInfo: o.missingInfo } : {}),

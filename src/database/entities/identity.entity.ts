@@ -17,7 +17,8 @@ import type {
   RoleKind,
   RoleScope,
 } from '../../contracts/rbac';
-import { PrimaryUuid, UuidColumn, VALUES, oneOf } from './columns';
+import type { LicenceProfession } from '../../contracts/domain';
+import { DateColumn, PrimaryUuid, UuidColumn, VALUES, oneOf } from './columns';
 import {
   DiagoneLocationEntity,
   PracticeEntity,
@@ -50,6 +51,8 @@ export class CompanyEntity {
   /** StorageService key of the letterhead logo (PNG or JPEG), or null for none. */
   @Column({ type: 'varchar', length: 300, nullable: true }) logoKey!:
     string | null;
+  /** Whether new reports have the cervical screening (CST) section. */
+  @Column({ type: 'boolean', default: true }) cstSection!: boolean;
   /** The Super Admin who created it. */
   @UuidColumn({ nullable: true }) createdBy!: string | null;
   @ManyToOne(() => UserEntity, { onDelete: 'SET NULL' })
@@ -133,6 +136,10 @@ export class RolePermissionEntity {
 @Entity('app_user')
 @Unique('UQ_app_user_id_company', ['id', 'companyId'])
 @Check('CHK_app_user_status', oneOf('status', VALUES.userStatus))
+@Check(
+  'CHK_app_user_licence_profession',
+  oneOf('licence_profession', VALUES.licenceProfession),
+)
 export class UserEntity {
   @PrimaryUuid() id!: string;
   @Index({ unique: true })
@@ -195,6 +202,14 @@ export class UserEntity {
   @Column({ type: 'timestamptz', nullable: true }) lastLoginAt!: Date | null;
   @Column({ type: 'timestamptz', nullable: true })
   passwordChangedAt!: Date | null;
+  /** Licence for signing reports as the lab's specialist (L3). All four are set together, or none. */
+  @Column({ type: 'varchar', length: 16, nullable: true })
+  licenceProfession!: LicenceProfession | null;
+  @Column({ type: 'varchar', length: 40, nullable: true })
+  licenceNumber!: string | null;
+  @Column({ type: 'char', length: 2, nullable: true })
+  licenceState!: string | null;
+  @DateColumn({ nullable: true }) licenceExpiresOn!: string | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
   @VersionColumn() version!: number;

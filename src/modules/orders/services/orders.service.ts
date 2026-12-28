@@ -34,7 +34,7 @@ import {
   PracticeEntity,
   PracticeLocationEntity,
   ReferringProviderEntity,
-  TestTypeEntity,
+  UserEntity,
   type DocumentKind,
 } from '../../../database/entities';
 import type {
@@ -46,15 +46,12 @@ import type {
   TestInsuranceDto,
   UpdateOrderDto,
 } from '../dto/order.dto';
-import {
-  ORDER_RELATIONS,
-  documentDto,
-  toOrderDto,
-  type OrderDto,
-} from '../order.mapper';
+import { documentDto, toOrderDto, type OrderDto } from '../order.mapper';
 import { CANCELLABLE, assertTransition } from '../order-state';
 import { AvailabilityService } from './availability.service';
 import { OrderStore } from './order-store.service';
+import { OrderVersionsService } from './order-versions.service';
+import { licenceOf, ranTheTest, signerCheck } from './report-signer';
 
 const EDITABLE_BY_PRACTICE = new Set([
   'draft',
@@ -82,6 +79,7 @@ export class OrdersService {
     private readonly counters: CounterService,
     private readonly storage: StorageService,
     private readonly availability: AvailabilityService,
+    private readonly versions: OrderVersionsService,
   ) {}
 
   async list(user: AuthUser, q: ListOrdersQueryDto): Promise<Paged<OrderDto>> {
@@ -109,7 +107,7 @@ export class OrdersService {
     if (q.source) qb.andWhere('o.source = :source', { source: q.source });
     if (q.q) {
       qb.leftJoin(PatientEntity, 'p', 'p.id = o.patientId').andWhere(
-        "(o.id ILIKE :q OR p.lastName ILIKE :q OR p.firstName ILIKE :q OR (p.firstName || ' ' || p.lastName) ILIKE :q)",
+        "(o.orderNumber ILIKE :q OR p.lastName ILIKE :q OR p.firstName ILIKE :q OR (p.firstName || ' ' || p.lastName) ILIKE :q)",
         { q: `%${q.q}%` },
       );
     }
@@ -120,14 +118,14 @@ export class OrdersService {
       .limit(q.limit)
       .getRawMany<{ id: string }>();
     const ids = rows.map((r) => r.id);
-    const orders = ids.length
-      ? await this.ds
-          .getRepository(OrderEntity)
-          .find({ where: { id: In(ids) }, relations: ORDER_RELATIONS })
-      : [];
+    const orders = await this.store.loadMany(this.ds.manager, ids);
     const byId = new Map(orders.map((o) => [o.id, o]));
     return new Paged(
-      ids.map((id) => toOrderDto(byId.get(id)!)),
+      ids.map((id) => {
+        const order = toOrderDto(byId.get(id)!);
+        delete order.historyForm;
+        return order;
+      }),
       total,
       q.limit,
       q.offset,
@@ -143,13 +141,34 @@ export class OrdersService {
       entityId: id,
       sensitive: true,
     });
-    return toOrderDto(order);
+    const dto = toOrderDto(order);
+    // L3, L4: tell a lab specialist up front why they cannot write or sign this report.
+    const r = order.report;
+    if (
+      r &&
+      !r.finalizedAt &&
+      r.signerKind === 'lab_specialist' &&
+      hasPermission(user, 'report:sign_lab')
+    ) {
+      const me = await this.ds.manager
+        .getRepository(UserEntity)
+        .findOneByOrFail({ id: user.id });
+      const check = signerCheck(user, r.signerKind, {
+        ranTest: ranTheTest(user, order),
+        licence: licenceOf(me),
+        today: todayISO(),
+      });
+      if (check) dto.signerCheck = check;
+    }
+    return dto;
   }
 
   async create(user: AuthUser, dto: CreateOrderDto): Promise<OrderDto> {
     const id = await this.ds.transaction(async (m) => {
       const practiceId = this.resolvePracticeId(user, dto.practiceId);
-      await this.validateRefs(m, companyOf(user), practiceId, dto);
+      const companyId = companyOf(user);
+      await this.validateRefs(m, companyId, practiceId, dto);
+      await this.versions.orderable(m, { companyId, practiceId }, dto.testIds);
       const orderId = newId();
       const orderNumber = await this.counters.nextOrderNumber(
         m,
@@ -176,17 +195,15 @@ export class OrdersService {
       });
       await this.replaceTests(m, orderId, dto.testIds);
       if (dto.appointment) {
-        await m
-          .getRepository(AppointmentEntity)
-          .insert({
-            id: newId(),
-            orderId,
-            date: dto.appointment.date,
-            windowId: dto.appointment.windowId,
-            technicianId: null,
-            status: 'requested',
-            startedAt: null,
-          });
+        await m.getRepository(AppointmentEntity).insert({
+          id: newId(),
+          orderId,
+          date: dto.appointment.date,
+          windowId: dto.appointment.windowId,
+          technicianId: null,
+          status: 'requested',
+          startedAt: null,
+        });
       }
       await this.audit.log(
         user,
@@ -229,6 +246,14 @@ export class OrdersService {
           'An order cannot move to another practice.',
         );
       await this.validateRefs(m, order.companyId, order.practiceId, dto);
+      // Only added tests are checked, so an open order can change after one of its tests is turned off.
+      const added = await this.versions.orderable(
+        m,
+        order,
+        (dto.testIds ?? []).filter(
+          (testId) => !order.tests.some((t) => t.testId === testId),
+        ),
+      );
 
       const patch: Partial<OrderEntity> = {};
       const fields = [
@@ -257,21 +282,22 @@ export class OrdersService {
           );
         }
         await this.replaceTests(m, order.id, dto.testIds);
+        // Submitting fixes the versions, so before that there is nothing to keep.
+        if (!SUBMITTABLE.has(order.status))
+          await this.versions.refit(m, order, dto.testIds, added);
       }
       if (dto.appointment && order.status === 'draft') {
-        await m
-          .getRepository(AppointmentEntity)
-          .upsert(
-            {
-              id: order.appointment?.id ?? newId(),
-              orderId: order.id,
-              date: dto.appointment.date,
-              windowId: dto.appointment.windowId,
-              status: 'requested',
-              technicianId: null,
-            },
-            ['orderId'],
-          );
+        await m.getRepository(AppointmentEntity).upsert(
+          {
+            id: order.appointment?.id ?? newId(),
+            orderId: order.id,
+            date: dto.appointment.date,
+            windowId: dto.appointment.windowId,
+            status: 'requested',
+            technicianId: null,
+          },
+          ['orderId'],
+        );
       }
       const action =
         dto.action ??
@@ -329,6 +355,7 @@ export class OrdersService {
           { earliest },
         );
       }
+      await this.versions.fix(m, order);
       // Serialise holds on this location/date/window, then check pooled capacity.
       await this.availability.lockWindow(
         m,
@@ -352,17 +379,15 @@ export class OrdersService {
         );
 
       const hold = computeHold(appt.date);
-      await m
-        .getRepository(BookingHoldEntity)
-        .upsert(
-          {
-            id: order.hold?.id ?? newId(),
-            orderId: order.id,
-            status: 'active',
-            ...hold,
-          },
-          ['orderId'],
-        );
+      await m.getRepository(BookingHoldEntity).upsert(
+        {
+          id: order.hold?.id ?? newId(),
+          orderId: order.id,
+          status: 'active',
+          ...hold,
+        },
+        ['orderId'],
+      );
       await m
         .getRepository(AppointmentEntity)
         .update(appt.id, { status: 'requested', technicianId: null });
@@ -466,17 +491,15 @@ export class OrdersService {
       throw forbidden('Only Diagone operations can add operation notes.');
     await this.ds.transaction(async (m) => {
       const order = await this.store.load(m, user, id);
-      await m
-        .getRepository(OrderNoteEntity)
-        .insert({
-          id: newId(),
-          orderId: order.id,
-          kind: dto.kind,
-          author: user.name,
-          authorId: user.id,
-          text: dto.text,
-          at: new Date(),
-        });
+      await m.getRepository(OrderNoteEntity).insert({
+        id: newId(),
+        orderId: order.id,
+        kind: dto.kind,
+        author: user.name,
+        authorId: user.id,
+        text: dto.text,
+        at: new Date(),
+      });
       await this.store.touch(m, order);
       await this.audit.log(
         user,
@@ -640,7 +663,6 @@ export class OrdersService {
       this.assertInsuranceOpen(order);
       const t = order.tests.find((x) => x.id === orderTestId);
       if (!t) throw notFound('Order test');
-      const tests = await this.store.testCodes(m);
       await m.getRepository(OrderTestEntity).update(t.id, {
         insuranceResult: dto.result,
         ...(dto.amountOwed !== undefined ? { amountOwed: dto.amountOwed } : {}),
@@ -660,7 +682,7 @@ export class OrdersService {
         {
           category: 'insurance',
           action: 'Insurance updated',
-          detail: `${tests.get(t.testId)?.code ?? t.testId} marked ${dto.result.replace('_', '-')}.`,
+          detail: `${t.test.code} marked ${dto.result.replace('_', '-')}.`,
           entityId: order.id,
           sensitive: true,
         },
@@ -754,15 +776,13 @@ export class OrdersService {
           t.insuranceResult === 'denied'
         ) {
           t.insuranceResult = 'self_pay';
-          await m
-            .getRepository(OrderTestEntity)
-            .update(t.id, {
-              insuranceResult: 'self_pay',
-              amountOwed: panel.find((p) => p.testId === t.testId)?.price ?? 0,
-              verifiedBy: user.name,
-              verifiedById: user.id,
-              verifiedAt: new Date(),
-            });
+          await m.getRepository(OrderTestEntity).update(t.id, {
+            insuranceResult: 'self_pay',
+            amountOwed: panel.find((p) => p.testId === t.testId)?.price ?? 0,
+            verifiedBy: user.name,
+            verifiedById: user.id,
+            verifiedAt: new Date(),
+          });
         }
       }
       await this.store.touch(m, order, { insurancePaymentType: 'self_pay' });
@@ -934,26 +954,12 @@ export class OrdersService {
     if (dto.diagoneLocationId)
       checks.push(
         must(
-          m
-            .getRepository(DiagoneLocationEntity)
-            .exists({
-              where: { id: dto.diagoneLocationId, companyId, isActive: true },
-            }),
+          m.getRepository(DiagoneLocationEntity).exists({
+            where: { id: dto.diagoneLocationId, companyId, isActive: true },
+          }),
           'Diagone location not found.',
         ),
       );
-    if (dto.testIds?.length) {
-      const unique = [...new Set(dto.testIds)];
-      checks.push(
-        must(
-          m
-            .getRepository(TestTypeEntity)
-            .count({ where: { id: In(unique), isActive: true } })
-            .then((n) => n === unique.length),
-          'One or more tests are unknown or inactive.',
-        ),
-      );
-    }
     await Promise.all(checks);
   }
 

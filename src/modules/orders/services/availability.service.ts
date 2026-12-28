@@ -59,6 +59,7 @@ export function locationDto(l: DiagoneLocationEntity): DiagoneLocation {
     },
     geo: { lat: l.lat, lng: l.lng },
     phone: l.phone,
+    reportSigner: l.reportSigner,
   };
 }
 

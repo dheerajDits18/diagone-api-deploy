@@ -12,6 +12,7 @@
  *   technician     operator   runs assigned sessions
  *   clinic         practice   clinic admin and front desk
  *   doctor         practice   referring doctor
+ *   lab_specialist operator   the lab's own specialist: reads results and signs reports at their locations
  *
  * A role's kind says who holds it. A platform user has no company and only platform
  * permissions; everyone else belongs to one company and holds only company permissions.
@@ -22,7 +23,8 @@ export type BuiltInRoleKey =
   | 'doctor'
   | 'technician'
   | 'operations'
-  | 'company_owner';
+  | 'company_owner'
+  | 'lab_specialist';
 export type RoleKey = string;
 
 /** Who holds a role: Diagone platform staff, the operator's staff, or a practice's staff. */
@@ -44,6 +46,7 @@ export const BUILT_IN_PERMISSIONS = [
   'testing:perform',
   'results:view',
   'report:diagnose',
+  'report:sign_lab',
   'report:view_final',
   'report:resend',
   'billing:manage',
@@ -55,6 +58,7 @@ export const BUILT_IN_PERMISSIONS = [
   'user:manage',
   'role:manage',
   'company:profile',
+  'test:manage',
   'company:manage',
   'catalog:manage',
   'user:impersonate',

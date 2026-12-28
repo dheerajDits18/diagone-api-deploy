@@ -42,6 +42,8 @@ src/modules/       one folder per area; controllers -> services
 test/              app.e2e-spec.ts: runs one order through all four flows
 ```
 
+The test builder is in `src/modules/test-builder/`: `draft-rules.ts` holds every rule for publishing.
+
 Order code is in `src/modules/orders/`:
 
 | Flow               | File                                                                                                    |
@@ -52,11 +54,12 @@ Order code is in `src/modules/orders/`:
 | Result upload      | `services/testing.service.ts`                                                                           |
 | Report             | `services/report.service.ts`, `services/delivery.gateway.ts`                                            |
 | Status rules       | `order-state.ts`                                                                                        |
+| Tests on an order  | `services/order-versions.service.ts`, `history-form.ts` (versions fixed on submit, TB3)                 |
 | Order response     | `order.mapper.ts`                                                                                       |
 
 ## Patterns to follow
 
-- **Reading an order:** use `OrderStore.load(m, user, id)`. It applies the caller's scope and returns 404 outside it. Never query orders by ID directly.
+- **Reading an order:** use `OrderStore.load(m, user, id)`. It applies the caller's scope and returns 404 outside it. Never query orders by ID directly. It also adds each test's details at the order's own version: use `testInfo(t)`, never the live catalog, for a test on an order.
 - **Changing an order:** open a transaction, load with `{ lock: true }`, check status with `assertTransition`, call `store.touch` (raises `version`), then write an audit entry. Take the slot lock with `availability.lockWindow` before checking capacity.
 - **Errors:** throw the helpers in `common/errors.ts` with a code from `ErrorCode`. Do not throw plain `Error` or Nest exceptions.
 - **Permissions:** put `@RequirePermissions` or `@RequireAnyPermission` on every route. Permissions decide what a role can do; scope decides which records.
@@ -82,7 +85,7 @@ Order code is in `src/modules/orders/`:
 
 Build only what `docs/frd.md` lists. Intake, billing, invoices, messages, tasks and training are closed (not registered, D4): leave their code as it is. Do not extend or delete it.
 
-**Companies (SA1 to SA12).** Each operator is a company, and its data never reaches another company. A new table that holds a company's data gets `company_id`; a child row (an order's tests, a practice's locations) does not, and is reached only through its checked parent. Filter every list with `companyKey(user)`, set `company_id` on every insert with `companyOf(user)`, and answer 404 for another company's record. Super admin routes go under `/admin` with `@PlatformAdmin()`. Every new route needs a test where a second company's user gets 404 (seed: `co_second`, `SECOND_COMPANY_USERS`).
+**Companies (SA1 to SA12).** Each operator is a company, and its data never reaches another company. A new table that holds a company's data gets `company_id`; a child row (an order's tests, a practice's locations) does not, and is reached only through its checked parent. Filter every list with `companyKey(user)`, set `company_id` on every insert with `companyOf(user)`, and answer 404 for another company's record. Never look up a test by ID alone: use `TestCatalogService`, because a company's own tests are private to it. Super admin routes go under `/admin` with `@PlatformAdmin()`. Every new route needs a test where a second company's user gets 404 (seed: `co_second`, `SECOND_COMPANY_USERS`).
 
 "Operator" means the company that buys Diagone. Names such as `DiagoneLocation` and the `operations` role mean the operator's. Do not rename them without asking.
 

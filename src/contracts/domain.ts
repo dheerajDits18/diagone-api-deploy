@@ -30,6 +30,23 @@ export interface DiagoneLocation {
   address: Address;
   geo: GeoPoint;
   phone: string;
+  /** Who signs the test reports of orders at this location (L1). Default: the referring doctor. */
+  reportSigner: ReportSigner;
+}
+
+/** Who signs a location's test reports: the order's referring doctor, or the lab's own specialist. */
+export type ReportSigner = 'referring_doctor' | 'lab_specialist';
+
+/** The licensed profession of someone who signs reports as the lab's specialist. */
+export type LicenceProfession = 'audiologist' | 'physician';
+
+/** A signer's licence. Valid while every field is filled and it has not expired (UTC dates). */
+export interface SignerLicence {
+  profession: LicenceProfession;
+  number: string;
+  /** Two-letter state that issued it. */
+  state: string;
+  expiresOn: ISODate;
 }
 
 export interface PracticeLocation {
@@ -162,6 +179,208 @@ export interface Question {
   required: boolean;
 }
 
+/** Normal limits of a measured value for ages `fromAge` to `toAge` (whole years, both included). */
+export interface AgeLimit {
+  fromAge: number;
+  /** Null: no upper age. */
+  toAge: number | null;
+  low: number | null;
+  high: number | null;
+  note: string;
+}
+
+/**
+ * A number the technician records. The app shows it beside its limits and never compares the two:
+ * only the doctor says whether a result is normal or abnormal.
+ */
+export interface MeasuredValue {
+  id: string;
+  label: string;
+  unit: string;
+  /** Recorded once, or once for each side (both sides share the limits). */
+  sides: 'single' | 'left_right';
+  required: boolean;
+  /** Age ranges never overlap. */
+  limits: AgeLimit[];
+}
+
+/** A measured value as recorded, with the limits that were shown for the patient's age. */
+export interface RecordedValue {
+  valueId: string;
+  side: 'left' | 'right' | null;
+  value: number;
+  /** Null: no limits set for this age. */
+  limit: AgeLimit | null;
+}
+
+/**
+ * What one part of a test's section in the report shows. The first seven are filled from the order, once
+ * each. The others are the company's own, and there can be several of each.
+ */
+export type ReportPartKind =
+  | 'about'
+  | 'values'
+  | 'answers'
+  | 'notes'
+  | 'files'
+  | 'result'
+  | 'impression'
+  | 'text'
+  | 'heading'
+  | 'image'
+  | 'divider'
+  | 'spacer'
+  | 'html';
+
+/** How one of the company's own parts looks. What is left out has the report's standard look. */
+export interface ReportPartStyle {
+  align?: 'left' | 'center' | 'right';
+  /** Letter size, or a spacer's height, in points. */
+  size?: number;
+  bold?: boolean;
+  /** Such as "#0b6a9a". */
+  color?: string;
+  /** An image's width, as a percentage of the page's. */
+  width?: number;
+}
+
+export interface ReportPart {
+  id: string;
+  kind: ReportPartKind;
+  /** The company's own name for the part. Empty: the standard one. */
+  title: string;
+  /**
+   * What a `text` or `heading` says, or an `html` part's code (see `report-html.ts`). The text of `about`
+   * is the wording's own `text`.
+   */
+  text: string;
+  /** Only for the kind `image`: an uploaded report image. */
+  imageId?: string;
+  style?: ReportPartStyle;
+  /** Off: not in the report. The result is always on. */
+  isOn: boolean;
+}
+
+/** What the report says about a test. */
+export interface TestReportWording {
+  heading: string;
+  text: string;
+  /** Ready-made sentences the doctor may pick. The app never picks one. */
+  phrases: string[];
+  /** Whether the doctor must choose normal or abnormal before signing. */
+  resultRequired: boolean;
+  /** The parts of the test's section in print order. Left out: the standard layout. */
+  parts?: ReportPart[];
+}
+
+/** Everything a company sets for a test. Saved with each version of the test. */
+export interface TestProfile {
+  questions: Question[];
+  values: MeasuredValue[];
+  /** The medical history questions this test needs. */
+  historyQuestionIds: string[];
+  preparation: string;
+  report: TestReportWording;
+}
+
+export type TestVersionStatus = 'draft' | 'published';
+
+/** What one version of a test says. */
+export interface TestContent {
+  name: string;
+  cpt: string;
+  description: string;
+  testingPrompt: string;
+  profile: TestProfile;
+}
+
+/** Something to correct before a draft can be published. `field` is a path such as `values.0.limits`. */
+export interface DraftProblem {
+  field: string;
+  message: string;
+}
+
+export interface PublishedTestVersion extends TestContent {
+  id: string;
+  versionNo: number;
+  /** Diagone's version, not one of the company's. */
+  isStandard: boolean;
+  publishedAt: ISODateTime;
+  publishedBy: string;
+}
+
+export interface TestDraft extends TestContent {
+  /** Send it back when saving or publishing, so nobody overwrites a draft they have not seen. */
+  savedAt: ISODateTime;
+  problems: DraftProblem[];
+}
+
+/** A test in the test builder's list. */
+export interface CompanyTestSummary {
+  id: string;
+  code: string;
+  name: string;
+  cpt: string;
+  /** A Diagone test, not one of the company's own. */
+  isStandard: boolean;
+  isOn: boolean;
+  /** Diagone no longer offers this standard test to anyone. */
+  isRetired: boolean;
+  /** The published version new orders use. Null: never published, so nobody can order it. */
+  versionNo: number | null;
+  hasDraft: boolean;
+  /** Clinics with the test on their list, and technicians who can perform it. */
+  clinicCount: number;
+  technicianCount: number;
+}
+
+export interface TestAvailability {
+  /** Price in cents. */
+  clinics: {
+    practiceId: string;
+    name: string;
+    isListed: boolean;
+    price: number;
+  }[];
+  technicians: { technicianId: string; name: string; canPerform: boolean }[];
+}
+
+/** A test opened in the test builder. `versions` starts with the one new orders use. */
+export interface CompanyTest extends CompanyTestSummary {
+  draft: TestDraft | null;
+  versions: PublishedTestVersion[];
+  availability: TestAvailability;
+}
+
+/** The company's medical history questions. Each test ticks the ones it needs. */
+export interface HistoryQuestions {
+  versionNo: number;
+  isStandard: boolean;
+  questions: Question[];
+  /** For each question in use, the names of the tests that need it. It can't be removed. */
+  usedBy: Record<string, string[]>;
+  draft: {
+    questions: Question[];
+    savedAt: ISODateTime;
+    problems: DraftProblem[];
+  } | null;
+}
+
+export interface ReportSettings {
+  /** Whether new orders have the cervical screening (CST) section in their report. */
+  cstSection: boolean;
+}
+
+/** The medical history questions of one order, fixed when it is submitted. */
+export interface HistoryForm {
+  questionSetId: string;
+  questionSetVersion: number;
+  questions: Question[];
+}
+
+/** Which report form an order uses: the fixed fields, or one section per ordered test. */
+export type ReportFormat = 'fixed' | 'by_test';
+
 export interface QuestionSet {
   id: string;
   name: string;
@@ -251,7 +470,7 @@ export interface TestInsurance {
 export interface Signature {
   id: string;
   signerName: string;
-  signerRole: 'patient' | 'technician' | 'doctor';
+  signerRole: 'patient' | 'technician' | 'doctor' | 'specialist';
   /** PNG data URL of the drawn signature (or null for click-to-attest signatures). */
   image: string | null;
   signedAt: ISODateTime;
@@ -273,9 +492,36 @@ export interface Declination {
   signature: Signature;
 }
 
+/** A test's details as this order uses them: fixed when it is submitted, the latest ones on a draft. */
+export interface OrderTestInfo {
+  code: string;
+  name: string;
+  cpt: string;
+  testingPrompt: string;
+  versionNo: number;
+}
+
+/** A number the technician fills in. Its limits come with the recorded value, never before it. */
+export type ValueField = Omit<MeasuredValue, 'limits'>;
+
+/**
+ * What the technician records for a test, on the order's own version of it. Not sent in lists, for a
+ * draft, or to clinic staff before the report is signed.
+ */
+export interface TestRecord {
+  questions: Question[];
+  valueFields: ValueField[];
+  answers: QuestionAnswer[];
+  values: RecordedValue[];
+  /** What the report says about the test, and the sentences the doctor may pick. */
+  wording: TestReportWording;
+}
+
 export interface OrderTest {
   id: string;
   testId: string;
+  test: OrderTestInfo;
+  record?: TestRecord;
   status: OrderTestStatus;
   notes: string;
   insurance: TestInsurance;
@@ -360,7 +606,42 @@ export interface ReportDelivery {
 
 export type NormalAbnormal = 'normal' | 'abnormal' | '';
 
-/** Doctor's diagnosis form, field for field with the design. */
+/** The doctor's own finding for one performed test. The app never fills in the result. */
+export interface TestFinding {
+  orderTestId: string;
+  result: Exclude<NormalAbnormal, ''> | null;
+  impression: string;
+}
+
+/** What was recorded for a test when the doctor sent it back. */
+export interface EarlierRecord {
+  orderTestId: string;
+  notes: string;
+  answers: QuestionAnswer[];
+  values: RecordedValue[];
+  /** File names. */
+  files: string[];
+}
+
+/**
+ * One "Send back": the doctor's reason, and what the technician had recorded before correcting it. The
+ * order is `test_in_progress` again until the technician submits. Not sent to clinic staff or in lists.
+ */
+export interface ResultCorrection {
+  id: string;
+  reason: string;
+  sentBackBy: string;
+  sentBackAt: ISODateTime;
+  tests: EarlierRecord[];
+}
+
+/** Which report form a submitted order uses, and whether it has the CST section. Fixed on submit. */
+export interface OrderReportForm {
+  format: ReportFormat;
+  cstSection: boolean;
+}
+
+/** Doctor's diagnosis form. An order on the `by_test` form uses `findings`, not the fields named after a test. */
 export interface DiagnosisReport {
   version: number;
   medicalHistory: string;
@@ -379,12 +660,33 @@ export interface DiagnosisReport {
   leftAmplitude: string;
   ecochgImpression: string;
   recommendation: string;
+  /** `by_test` only. Not sent in lists. */
+  findings?: TestFinding[];
   attested: boolean;
   savedAt?: ISODateTime;
   finalizedAt?: ISODateTime;
   finalizedBy?: string;
   signature?: Signature;
+  /** Who signs this report, fixed from the location's setting when results were submitted. */
+  signerKind: ReportSigner;
+  /** The specialist's licence as it was when they signed (lab specialist reports only). */
+  signerLicence?: SignerLicence;
+  /** The referring doctor's own diagnoses, added after a lab specialist signed. Never edited. */
+  clinicianDiagnoses: ClinicianDiagnosis[];
   deliveries: ReportDelivery[];
+}
+
+/** L3, L4: why the signed-in lab specialist cannot write or sign a report. */
+export interface SignerCheck {
+  code: 'SIGNER_NOT_ALLOWED' | 'LICENCE_INVALID';
+  message: string;
+}
+
+export interface ClinicianDiagnosis {
+  id: string;
+  text: string;
+  authorName: string;
+  createdAt: ISODateTime;
 }
 
 export interface ResultsSubmission {
@@ -444,10 +746,25 @@ export interface Order {
   notes?: OrderNote[];
   insuranceProvider?: string;
   testCode?: string;
+  /** The medical history questions for this order's tests, fixed on submit. Not sent in lists. */
+  historyForm?: HistoryForm;
   medicalHistoryDraft?: QuestionnaireResponse;
   historySignatures?: Signature[];
   testingSignatures?: Signature[];
   results?: ResultsSubmission;
+  /** The visit is still to come and a test has instructions, so there is a sheet to print. Not sent in lists. */
+  hasPreparation?: boolean;
+  /** Oldest first. */
+  corrections?: ResultCorrection[];
+  reportForm?: OrderReportForm;
+  /** L1: who signs this order's report, once results are submitted. Shown even while the draft is hidden. */
+  reportSigner?: ReportSigner;
+  /**
+   * L3, L4: sent only to a lab specialist opening an unsigned lab report. SIGNER_NOT_ALLOWED: they may
+   * not write it (they ran the test and are not an audiologist). LICENCE_INVALID: they may save a draft
+   * but not sign until their licence is fixed. Absent when they may sign.
+   */
+  signerCheck?: SignerCheck;
   report?: DiagnosisReport;
   invoiceId?: string;
   cancelReason?: string;
@@ -515,7 +832,9 @@ export type AuditCategory =
   | 'intake'
   | 'billing'
   | 'session'
-  | 'admin';
+  | 'admin'
+  /** A refused attempt: a screen, a route, a record outside the caller's scope, or a signature. */
+  | 'access_refused';
 
 export interface AuditEvent {
   id: string;
@@ -527,6 +846,8 @@ export interface AuditEvent {
   entityId?: string;
   detail: string;
   sensitive: boolean;
+  /** The company the event belongs to, by name. Absent for platform events. */
+  companyName?: string;
 }
 
 export interface AppNotification {
@@ -559,6 +880,8 @@ export interface AppUser {
   primaryLocationId?: string;
   status: 'active' | 'inactive';
   technicianId?: string;
+  /** Needed to sign reports as the lab's specialist. */
+  licence?: SignerLicence;
   /** Portal role (see RoleDefinition) that drives permissions and data scope. */
   roleKey?: import('./rbac').RoleKey;
 }

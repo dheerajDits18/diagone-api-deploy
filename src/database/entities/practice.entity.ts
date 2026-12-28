@@ -15,6 +15,7 @@ import {
 import type {
   Address,
   NotificationPrefs,
+  ReportSigner,
   WorkingHours,
 } from '../../contracts/domain';
 import { TestTypeEntity } from './catalog.entity';
@@ -28,6 +29,10 @@ import { DocumentEntity } from './order.entity';
  */
 @Entity('diagone_location')
 @Unique('UQ_diagone_location_id_company', ['id', 'companyId'])
+@Check(
+  'CHK_diagone_location_report_signer',
+  oneOf('report_signer', VALUES.reportSigner),
+)
 export class DiagoneLocationEntity {
   @PrimaryUuid() id!: string;
   @Index('IDX_diagone_location_company') @UuidColumn() companyId!: string;
@@ -46,6 +51,9 @@ export class DiagoneLocationEntity {
   @Column({ type: 'double precision' }) lng!: number;
   @Column({ type: 'varchar', length: 40 }) phone!: string;
   @Column({ type: 'boolean', default: true }) isActive!: boolean;
+  /** Who signs the test reports of orders here (L1): the referring doctor (default) or the lab's specialist. */
+  @Column({ type: 'varchar', length: 20, default: 'referring_doctor' })
+  reportSigner!: ReportSigner;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
   @VersionColumn() version!: number;

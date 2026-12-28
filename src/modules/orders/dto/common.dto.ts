@@ -14,6 +14,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { DATE_RE } from '../../../common/utils/dates';
+import type { Signature } from '../../../contracts/domain';
 
 export const WINDOW_RE = /^w[1-9]$/;
 
@@ -30,7 +31,8 @@ export class WindowPickDto {
 /** A signature captured on the pad. The server stamps time, IP and content hash. */
 export class SignatureInputDto {
   @ApiProperty() @IsString() @MaxLength(120) signerName!: string;
-  @ApiProperty({ enum: ['patient', 'technician', 'doctor'] }) @IsIn(['patient', 'technician', 'doctor']) signerRole!: 'patient' | 'technician' | 'doctor';
+  /** A request may name only these three; the server sets 'specialist' itself when the lab's specialist signs (L3). */
+  @ApiProperty({ enum: ['patient', 'technician', 'doctor'] }) @IsIn(['patient', 'technician', 'doctor']) signerRole!: Signature['signerRole'];
   @ApiPropertyOptional({ description: 'PNG data URL, or null for click-to-attest.', nullable: true })
   @IsOptional()
   @Matches(/^data:image\/png;base64,[A-Za-z0-9+/=]+$/, { message: 'image must be a PNG data URL.' })

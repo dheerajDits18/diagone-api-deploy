@@ -21,6 +21,8 @@ import {
 } from 'typeorm';
 import type { Order, Signature } from '../contracts/domain';
 import { newId, seedId } from '../common/utils/ids';
+import { emptyProfile } from '../core/test-catalog.service';
+import { PIN_ORDERS_SQL } from './migrations/1799300000000-TestBuilder';
 import { syncCatalog } from '../modules/rbac/catalog';
 import { parseDateTime } from '../common/utils/dates';
 import dataSource from './data-source';
@@ -131,6 +133,25 @@ async function seedCatalog(m: EntityManager) {
     questions: medicalHistorySet.questions,
     publishedAt: new Date('2026-09-01T00:00:00Z'),
   });
+  await m.getRepository(E.TestVersionEntity).insert(
+    testCatalog.map((t) => ({
+      id: `tv_${t.id}_1`,
+      testId: t.id,
+      companyId: null,
+      versionNo: 1,
+      status: 'published' as const,
+      name: t.name,
+      cpt: t.cpt,
+      description: t.description,
+      testingPrompt: t.testingPrompt,
+      profile: emptyProfile(
+        t.name,
+        medicalHistorySet.questions.map((q) => q.id),
+      ) as never,
+      publishedAt: new Date('2026-09-01T00:00:00Z'),
+      publishedBy: 'Diagone',
+    })),
+  );
   await m.getRepository(E.IcdCodeEntity).insert(
     icd10Library.map((c) => ({
       code: c.code,
@@ -174,6 +195,7 @@ async function seedCatalog(m: EntityManager) {
       lng: l.geo.lng,
       phone: l.phone,
       region: regions[l.id] ?? '',
+      reportSigner: l.reportSigner,
     })),
   );
   await m.getRepository(E.TechnicianEntity).insert(
@@ -475,6 +497,10 @@ async function seedOrdersData(m: EntityManager) {
         id: reportId,
         orderId: o.id,
         reportVersion: version,
+        // As on submit: the location's setting decides who signs (L1).
+        signerKind:
+          diagoneLocations.find((l) => l.id === o.diagoneLocationId)
+            ?.reportSigner ?? 'referring_doctor',
         form: form as E.DiagnosisForm,
         attested,
         savedAt: savedAt ? dt(savedAt) : null,
@@ -784,6 +810,32 @@ async function seedUsersData(m: EntityManager, roleIds: Map<string, string>) {
       mfaRequired: u.role === 'superadmin',
     });
   }
+  // The lab's own specialist at Austin North (L2, L3): an audiologist with a valid, made-up licence.
+  await m.getRepository(E.UserEntity).insert({
+    id: 'us_stein',
+    companyId: CO,
+    email: 'rachel.stein@diagone.example',
+    passwordHash: hash,
+    firstName: 'Rachel',
+    lastName: 'Stein',
+    phone: '',
+    officePhone: '(512) 555-0188',
+    officeExt: '',
+    roleId: roleIds.get('lab_specialist')!,
+    title: 'Clinical audiologist',
+    state: 'TX',
+    city: 'Austin',
+    status: 'active',
+    practiceId: null,
+    referringProviderId: null,
+    technicianId: null,
+    mfaRequired: true,
+    licenceProfession: 'audiologist',
+    licenceNumber: 'AUD-0000-DEMO',
+    licenceState: 'TX',
+    licenceExpiresOn: '2028-06-30',
+  });
+  await locations('us_stein', CO, ['dl_austin_n'], 'dl_austin_n');
 }
 
 export async function seed(opts: { reset?: boolean } = {}): Promise<void> {
@@ -816,6 +868,7 @@ export async function seed(opts: { reset?: boolean } = {}): Promise<void> {
         12,
       ),
     );
+    for (const sql of PIN_ORDERS_SQL) await tx.query(sql);
   });
   console.log(
     local

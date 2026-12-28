@@ -41,6 +41,7 @@ Diagone is sold to companies such as Topple that provide vestibular diagnosis to
 | Operations   | Operator  | All orders                       |
 | Technician   | Operator  | Visits assigned to them          |
 | Doctor       | Practice  | Their practice's orders `[CODE]` |
+| Lab specialist | Operator | Orders at their Diagone locations (L2) |
 
 | ID  | Requirement                                                                                                               | How to check                                                                                              | API today                                      |
 | --- | ------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
@@ -135,6 +136,19 @@ Medical history is the 14-question form already in the API. The API also has a `
 
 Use the same required fields in the API `[GUESS]`. **For a clinician:** the CST result is always required, but CST is not one of the nine orderable tests. Calorics, cVEMP and active head rotation can be ordered but have no field. Are both intended?
 
+**Who signs: the lab's own specialist** (Added 28 Dec 2026, Anirudh.)
+
+| ID  | Requirement |
+| --- | ----------- |
+| L1  | Each Diagone location chooses who signs its test reports: the referring doctor (the default, as before) or the lab's own specialist. A company admin (`practice:admin`) changes it. A report keeps the signer it had when its results were first submitted. |
+| L2  | The lab specialist (built-in role, location scope, permission `report:sign_lab`) reads the results and signs the reports at their locations. Where the lab signs, the referring doctor cannot write or sign the report, and does not see the unsigned draft. |
+| L3  | The specialist signs only with a valid licence on their account: profession (audiologist or physician), number, state and expiry date, not expired. The licence is part of the signed content and shows under the signature on the PDF. The signer's name comes from the account. |
+| L4  | In a technician-run lab, the person who ran the test (submitted the results, or was the booked technician) cannot write or sign its report. An audiologist who ran the test can. |
+| L5  | Before signing, the specialist can send tests back to the technician with a reason, the same "Send back" the referring doctor uses (TB5). The order returns to testing, the technician sees the reason, corrects those tests and submits again. Only orders with the per-test report have "Send back"; orders placed before it keep the fixed form. |
+| L6  | Once the specialist has signed, the referring doctor sees the signed report and can add their own diagnosis as a separate entry. The signed report and its PDF never change, and an entry is never edited. |
+
+Refused attempts (wrong signer, invalid licence, ran the test) are recorded under N7.
+
 ## 7a. Super admin and companies
 
 Added 22 Dec 2026 (Anirudh). Diagone runs many operators on one system. Each operator is a **company**, kept apart from the others now rather than later. A **super admin** works for Diagone: they create companies, invite each company's owner and keep the built-in roles that every company shares. They never see a company's patients or orders. Each company owner then manages their own users and roles.
@@ -145,7 +159,7 @@ Added 22 Dec 2026 (Anirudh). Diagone runs many operators on one system. Each ope
 | SA2  | Existing data moves to the default company ("Demo operator") with no change in behaviour.                                                                                                                                                                                               | The full e2e suite passes after the migration                                                                                       | Yes       |
 | SA3  | A suspended company's users cannot sign in, and their sessions end.                                                                                                                                                                                                                     | Suspend; try to sign in and refresh                                                                                                 | Yes       |
 | SA4  | A user never sees another company's records. Each one answers "not found".                                                                                                                                                                                                              | Company B's users open company A's addresses                                                                                        | Yes       |
-| SA5  | User lists, reference data, audit and practices show only the company's own. The shared catalog (tests, ICD-10 codes, question sets, settings, permission keys) is changed only by a super admin.                                                                                       | Compare A and B                                                                                                                     | Yes       |
+| SA5  | User lists, reference data, audit and practices show only the company's own. The shared catalog (standard tests, ICD-10 codes, standard question sets, settings, permission keys) is changed only by a super admin. A company adds and changes its own tests (TB1 to TB6).              | Compare A and B                                                                                                                     | Yes       |
 | SA6  | Only a super admin can list, create, rename, suspend and reactivate companies. Anyone else gets "not found".                                                                                                                                                                            | Try as an owner: 404                                                                                                                | Yes       |
 | SA7  | Creating a company creates its roles, its owner and a one-time set-password link, shown once to the super admin. Nothing claims it was emailed.                                                                                                                                         | Create; read the response and the screen                                                                                            | Yes (API) |
 | SA8  | A new link ends the earlier unused ones.                                                                                                                                                                                                                                                | Make two; the first refuses                                                                                                         | Yes       |
@@ -154,6 +168,19 @@ Added 22 Dec 2026 (Anirudh). Diagone runs many operators on one system. Each ope
 | SA11 | A company role is never a Super Admin role, and never holds a platform permission. Nobody grants a permission they do not hold. The Super Admin role holds only platform permissions (U3).                                                                                              | Try each                                                                                                                            | Yes       |
 | SA12 | The owner role cannot be deleted or lose `user:manage` or `role:manage`.                                                                                                                                                                                                                | Try both                                                                                                                            | Yes       |
 | SA13 | A company's owner edits the company's own logo and report contact details (phone, fax, email, website) on a Company profile screen. Not its name or status (SA6). Other roles may not, and no company reaches another's. (Added 25 Dec 2026, Anirudh.)                                  | As the owner, change a phone and the logo, then sign a report. As operations: refused. As company B's owner: only B's profile       | Yes       |
+
+### Test builder
+
+Added 28 Dec 2026 (Anirudh). Built in steps; the last column says what works now.
+
+| ID  | Requirement                                                                                                                                                                                             | How to check                                                                | API today |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- | --------- |
+| TB1 | A company's own tests are seen, ordered, priced and assigned only inside that company.                                                                                                                  | Use company A's test as company B: refused, like a test that does not exist | Yes       |
+| TB2 | A test has numbered versions. A published version never changes.                                                                                                                                        | Change one in the database: refused                                         | Yes       |
+| TB3 | An order keeps the test versions, history questions and CST setting it was submitted with.                                                                                                              | Publish a change; open an older order                                       | Yes       |
+| TB4 | A user with "Manage tests" (the owner by default) turns tests on or off, adds tests, and sets questions, history questions, values, limits by age, preparation and the report template, with a preview. | Do each as the owner; as operations: refused                                | Yes       |
+| TB5 | The technician enters measured values. The doctor sees them read-only, and may send them back before signing.                                                                                           | Correct one; both numbers are kept                                          | Yes       |
+| TB6 | The app shows a value beside its limits and never says whether it is normal. Only the doctor does.                                                                                                      | Enter a value far outside the limits: no label anywhere                     | Yes       |
 
 **Not in this phase:** invitation email, owner screens for users and roles (owners use the API until then), a per-company order prefix (C11), deleting a company, moving a user between companies.
 
@@ -167,6 +194,7 @@ Added 22 Dec 2026 (Anirudh). Diagone runs many operators on one system. Each ope
 | N4  | Each change to an order, and each opening of an order or file, is recorded in the audit log with who and when. |
 | N5  | Logs hold IDs, not patient details.                                                                            |
 | N6  | The four flows work in current Chrome and Edge on a laptop, and flow 3 on a tablet. `[GUESS]`                  |
+| N7  | Refused access (a screen, a route, a record outside the caller's scope) and refused signing are recorded, even when the action is rolled back, and appear in the activity list with who, what and when (with the time zone). Activity text shows company and user names, not IDs, and no patient details. (Added 28 Dec 2026, Anirudh.) |
 
 ## 9. Acceptance test: 8 January and demo day
 
