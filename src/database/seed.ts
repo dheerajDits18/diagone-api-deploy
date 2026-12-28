@@ -195,6 +195,7 @@ async function seedCatalog(m: EntityManager) {
       lng: l.geo.lng,
       phone: l.phone,
       region: regions[l.id] ?? '',
+      reportSigner: l.reportSigner,
     })),
   );
   await m.getRepository(E.TechnicianEntity).insert(
@@ -496,6 +497,10 @@ async function seedOrdersData(m: EntityManager) {
         id: reportId,
         orderId: o.id,
         reportVersion: version,
+        // As on submit: the location's setting decides who signs (L1).
+        signerKind:
+          diagoneLocations.find((l) => l.id === o.diagoneLocationId)
+            ?.reportSigner ?? 'referring_doctor',
         form: form as E.DiagnosisForm,
         attested,
         savedAt: savedAt ? dt(savedAt) : null,
@@ -805,6 +810,32 @@ async function seedUsersData(m: EntityManager, roleIds: Map<string, string>) {
       mfaRequired: u.role === 'superadmin',
     });
   }
+  // The lab's own specialist at Austin North (L2, L3): an audiologist with a valid, made-up licence.
+  await m.getRepository(E.UserEntity).insert({
+    id: 'us_stein',
+    companyId: CO,
+    email: 'rachel.stein@diagone.example',
+    passwordHash: hash,
+    firstName: 'Rachel',
+    lastName: 'Stein',
+    phone: '',
+    officePhone: '(512) 555-0188',
+    officeExt: '',
+    roleId: roleIds.get('lab_specialist')!,
+    title: 'Clinical audiologist',
+    state: 'TX',
+    city: 'Austin',
+    status: 'active',
+    practiceId: null,
+    referringProviderId: null,
+    technicianId: null,
+    mfaRequired: true,
+    licenceProfession: 'audiologist',
+    licenceNumber: 'AUD-0000-DEMO',
+    licenceState: 'TX',
+    licenceExpiresOn: '2028-06-30',
+  });
+  await locations('us_stein', CO, ['dl_austin_n'], 'dl_austin_n');
 }
 
 export async function seed(opts: { reset?: boolean } = {}): Promise<void> {

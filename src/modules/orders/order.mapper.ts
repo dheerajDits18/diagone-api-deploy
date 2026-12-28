@@ -12,6 +12,7 @@ import type {
 import { iso } from '../../common/utils/dates';
 import { hasPreparation } from './order-state';
 import type {
+  ClinicianDiagnosisEntity,
   DocumentEntity,
   OrderEntity,
   OrderTestEntity,
@@ -31,6 +32,7 @@ export const ORDER_RELATIONS = {
   documents: true,
   signatures: true,
   report: { deliveries: true },
+  clinicianDiagnoses: true,
 } as const;
 
 /** Order plus its optimistic-lock version (send it back in If-Match). */
@@ -151,6 +153,7 @@ function correctionDto(r: ResultRevisionEntity): ResultCorrection {
 export function reportDto(
   r: ReportEntity,
   signatures: SignatureEntity[],
+  diagnoses: ClinicianDiagnosisEntity[] = [],
 ): DiagnosisReport {
   const sig = r.signatureId
     ? signatures.find((s) => s.id === r.signatureId)
@@ -175,6 +178,16 @@ export function reportDto(
     ...(r.finalizedAt ? { finalizedAt: r.finalizedAt.toISOString() } : {}),
     ...(r.finalizedBy ? { finalizedBy: r.finalizedBy } : {}),
     ...(sig ? { signature: signatureDto(sig) } : {}),
+    signerKind: r.signerKind,
+    ...(r.signerLicence ? { signerLicence: r.signerLicence } : {}),
+    clinicianDiagnoses: [...diagnoses]
+      .sort((a, b) => +a.createdAt - +b.createdAt)
+      .map((d) => ({
+        id: d.id,
+        text: d.text,
+        authorName: d.authorName,
+        createdAt: d.createdAt.toISOString(),
+      })),
     deliveries: [...(r.deliveries ?? [])]
       .sort((a, b) => a.channel.localeCompare(b.channel) * -1)
       .map((d) => ({
@@ -308,7 +321,11 @@ export function toOrderDto(o: OrderEntity): OrderDto {
     ...(o.submittedAt
       ? { reportForm: { format: o.reportFormat, cstSection: o.cstSection } }
       : {}),
-    ...(o.report ? { report: reportDto(o.report, sigs) } : {}),
+    // L1: who signs, shown even while the draft is hidden.
+    ...(o.report ? { reportSigner: o.report.signerKind } : {}),
+    ...(o.report
+      ? { report: reportDto(o.report, sigs, o.clinicianDiagnoses) }
+      : {}),
     ...(o.invoiceId ? { invoiceId: o.invoiceId } : {}),
     ...(o.cancelReason ? { cancelReason: o.cancelReason } : {}),
     ...(o.missingInfo ? { missingInfo: o.missingInfo } : {}),
