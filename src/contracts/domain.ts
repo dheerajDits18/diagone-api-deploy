@@ -434,10 +434,25 @@ export interface OrderTestInfo {
   versionNo: number;
 }
 
+/** A number the technician fills in. Its limits come with the recorded value, never before it. */
+export type ValueField = Omit<MeasuredValue, 'limits'>;
+
+/**
+ * What the technician records for a test, on the order's own version of it. Not sent in lists, for a
+ * draft, or to clinic staff before the report is signed.
+ */
+export interface TestRecord {
+  questions: Question[];
+  valueFields: ValueField[];
+  answers: QuestionAnswer[];
+  values: RecordedValue[];
+}
+
 export interface OrderTest {
   id: string;
   testId: string;
   test: OrderTestInfo;
+  record?: TestRecord;
   status: OrderTestStatus;
   notes: string;
   insurance: TestInsurance;

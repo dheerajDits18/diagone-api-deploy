@@ -5,12 +5,21 @@ import {
   IsArray,
   IsBoolean,
   IsIn,
+  IsNumber,
   IsOptional,
   IsString,
+  Matches,
+  Max,
   MaxLength,
+  Min,
   ValidateNested,
 } from 'class-validator';
-import { QuestionnaireResponseDto, SignatureInputDto } from './common.dto';
+import {
+  QuestionAnswerDto,
+  QuestionnaireResponseDto,
+  SignatureInputDto,
+} from './common.dto';
+import { ITEM_ID_RE } from '../../reference/reference.dto';
 
 export class MedicalHistoryDto {
   @ApiProperty({ type: QuestionnaireResponseDto })
@@ -47,6 +56,24 @@ export class DeclinationDto {
   signature!: SignatureInputDto;
 }
 
+const MAX_VALUE = 1_000_000_000;
+
+export class ValueInputDto {
+  @ApiProperty() @Matches(ITEM_ID_RE) valueId!: string;
+  @ApiProperty({
+    enum: ['left', 'right', null],
+    nullable: true,
+    description: 'Null for a value recorded once.',
+  })
+  @IsIn(['left', 'right', null])
+  side!: 'left' | 'right' | null;
+  @ApiProperty()
+  @IsNumber({ maxDecimalPlaces: 6 })
+  @Min(-MAX_VALUE)
+  @Max(MAX_VALUE)
+  value!: number;
+}
+
 export class TestOutcomeDto {
   @ApiProperty({ enum: ['pending', 'performed', 'declined', 'skipped'] })
   @IsIn(['pending', 'performed', 'declined', 'skipped'])
@@ -61,6 +88,28 @@ export class TestOutcomeDto {
   @ValidateNested()
   @Type(() => DeclinationDto)
   declination?: DeclinationDto;
+  @ApiPropertyOptional({
+    type: [QuestionAnswerDto],
+    description:
+      "Performed only: answers to the test's own questions. Replaces what was saved; may be unfinished until submit.",
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(60)
+  @ValidateNested({ each: true })
+  @Type(() => QuestionAnswerDto)
+  answers?: QuestionAnswerDto[];
+  @ApiPropertyOptional({
+    type: [ValueInputDto],
+    description:
+      'Performed only: the measured values. Replaces what was saved.',
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(120)
+  @ValidateNested({ each: true })
+  @Type(() => ValueInputDto)
+  values?: ValueInputDto[];
 }
 
 export class DiagnosisFormDto {

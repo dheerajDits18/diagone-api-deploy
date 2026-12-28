@@ -52,7 +52,7 @@ export class OrderStore {
       .findOne({ where: { id }, relations: ORDER_RELATIONS });
     if (!order) throw notFound('Order');
     if (user) this.access.assertOrder(user, order);
-    await this.addTestDetails(m, [order]);
+    await this.addTestDetails(m, [order], true);
     return order;
   }
 
@@ -116,11 +116,13 @@ export class OrderStore {
   /**
    * Puts the test and its version on every ordered test: the version the order keeps, or the latest
    * one while it has none (`testVersionId` stays null). Loaded apart from the order, because joining
-   * them would repeat each version's content on every row. The version's profile is left out.
+   * them would repeat each version's content on every row. The version's profile (its questions and
+   * values) comes only when asked for.
    */
   private async addTestDetails(
     m: EntityManager,
     orders: OrderEntity[],
+    withProfile = false,
   ): Promise<void> {
     const all = orders.flatMap((o) => o.tests);
     if (!all.length) return;
@@ -137,6 +139,7 @@ export class OrderStore {
           name: true,
           cpt: true,
           testingPrompt: true,
+          profile: withProfile,
         },
       }),
     ]);

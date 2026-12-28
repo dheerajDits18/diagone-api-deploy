@@ -3,7 +3,6 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, type EntityManager } from 'typeorm';
 import type {
   HistoryForm,
-  Question,
   QuestionnaireResponse,
 } from '../../../contracts/domain';
 import type { AuthUser } from '../../../common/auth-user';
@@ -24,6 +23,7 @@ import {
   DocumentEntity,
   OrderEntity,
   OrderTestEntity,
+  PatientEntity,
   ReportEntity,
   ResultFileEntity,
   SignatureEntity,
@@ -36,6 +36,13 @@ import type {
 import type { TestOutcomeDto } from '../dto/testing.dto';
 import { toOrderDto, type OrderDto } from '../order.mapper';
 import { assertTransition } from '../order-state';
+import {
+  ageOn,
+  cleanAnswers,
+  hasMissingValues,
+  missingAnswers,
+  withLimits,
+} from '../test-record';
 import { OrderStore } from './order-store.service';
 
 export const EMPTY_DIAGNOSIS: DiagnosisForm = {
@@ -58,6 +65,27 @@ export const EMPTY_DIAGNOSIS: DiagnosisForm = {
 };
 
 const RESOLVED = ['performed', 'declined', 'skipped'];
+
+type Recorded = Pick<OrderTestEntity, 'status' | 'answers' | 'measuredValues'>;
+
+/** What the patient and the technician sign on the testing information. */
+const testingContent = (tests: OrderTestEntity[]) => ({
+  tests: tests.map((t) => ({
+    id: t.id,
+    versionId: t.testVersionId,
+    status: t.status,
+    answers: t.answers.map((a) => ({
+      questionId: a.questionId,
+      value: a.value,
+      explanation: a.explanation ?? null,
+    })),
+    values: t.measuredValues.map((v) => ({
+      valueId: v.valueId,
+      side: v.side,
+      value: v.value,
+    })),
+  })),
+});
 
 /** Technician workspace (LLD §5.4): session start, history, outcomes, result PDFs, submit. */
 @Injectable()
@@ -87,25 +115,6 @@ export class TestingService {
     if (!s.image)
       throw badRequest('VALIDATION_FAILED', 'A drawn signature is required.');
     return s.signerRole === 'technician' ? { ...s, signerName: user.name } : s;
-  }
-
-  /** B7: every visible required question of the order's form must be answered. Returns the missing ids. */
-  private missingAnswers(
-    form: HistoryForm,
-    history: QuestionnaireResponse,
-  ): string[] {
-    const answers = new Map(
-      history.answers.map((a) => [a.questionId, a.value]),
-    );
-    const has = (q: Question) => (answers.get(q.id) ?? '').trim().length > 0;
-    const holds = (q: Question) =>
-      !q.showIf ||
-      (answers.get(q.showIf.questionId) ?? '')
-        .split('|')
-        .includes(q.showIf.value);
-    return form.questions
-      .filter((q) => q.required && holds(q) && !has(q))
-      .map((q) => q.id);
   }
 
   /** The order's own medical history form. It never changes to a newer list (TB3). */
@@ -250,9 +259,7 @@ export class TestingService {
         purpose: 'testing_information',
         locked: false,
       });
-      const content = {
-        tests: o.tests.map((t) => ({ id: t.id, status: t.status })),
-      };
+      const content = testingContent(o.tests);
       for (const s of checked)
         await this.store.addSignature(
           m,
@@ -292,6 +299,7 @@ export class TestingService {
           'A declined test needs a reason, explanation and the patient’s signature.',
         );
       const { code } = t.test;
+      const recorded = await this.recorded(m, o, t, dto);
       await m.getRepository(SignatureEntity).delete({
         orderId: o.id,
         orderTestId: t.id,
@@ -299,12 +307,25 @@ export class TestingService {
         locked: false,
       });
       await m.getRepository(OrderTestEntity).update(t.id, {
-        status: dto.status,
+        ...recorded,
         notes: dto.notes ?? t.notes,
         declineReason: dto.declination?.reason ?? null,
         declineExplanation: dto.declination?.explanation ?? null,
         resolvedAt: dto.status === 'pending' ? null : new Date(),
-      });
+      } as never);
+      // Signatures cover what was recorded, so a change to it needs new ones.
+      const after = o.tests.map((x) =>
+        x.id === t.id ? { ...x, ...recorded } : x,
+      );
+      if (
+        JSON.stringify(testingContent(after)) !==
+        JSON.stringify(testingContent(o.tests))
+      )
+        await m.getRepository(SignatureEntity).delete({
+          orderId: o.id,
+          purpose: 'testing_information',
+          locked: false,
+        });
       if (dto.declination) {
         await this.store.addSignature(
           m,
@@ -334,7 +355,9 @@ export class TestingService {
         {
           category: 'testing',
           action,
-          detail: `${code}${dto.declination ? `: ${dto.declination.reason}` : ''}`,
+          detail: dto.declination
+            ? `${code}: ${dto.declination.reason}`
+            : `${code}: ${recorded.answers.length} answer(s), ${recorded.measuredValues.length} value(s).`,
           entityId: o.id,
         },
         m,
@@ -352,6 +375,41 @@ export class TestingService {
           m,
         );
     });
+  }
+
+  /** The status, answers and values to store. Only a performed test has answers and values. */
+  private async recorded(
+    m: EntityManager,
+    o: OrderEntity,
+    t: OrderTestEntity,
+    dto: TestOutcomeDto,
+  ): Promise<Recorded> {
+    const { status } = dto;
+    if (status === 'declined' || status === 'skipped')
+      return { status, answers: [], measuredValues: [] };
+    if (status === 'pending')
+      return { status, answers: t.answers, measuredValues: t.measuredValues };
+    const { questions, values } = t.testVersion!.profile;
+    const answers = dto.answers
+      ? cleanAnswers(questions, dto.answers)
+      : t.answers;
+    const measuredValues = dto.values
+      ? withLimits(values, dto.values, await this.ageAtVisit(m, o))
+      : t.measuredValues;
+    if (!answers || !measuredValues)
+      throw badRequest(
+        'VALIDATION_FAILED',
+        "These are not this test's questions and values. Reload the page and try again.",
+      );
+    return { status, answers, measuredValues };
+  }
+
+  /** The normal limits follow the patient's age on the day of the visit. */
+  private async ageAtVisit(m: EntityManager, o: OrderEntity): Promise<number> {
+    const patient = await m
+      .getRepository(PatientEntity)
+      .findOneByOrFail({ id: o.patientId });
+    return ageOn(patient.dob, o.appointment?.date ?? todayISO());
   }
 
   /** PDF only (FR-13), for a test marked performed. */
@@ -470,6 +528,20 @@ export class TestingService {
           'Mark every test as performed or declined first.',
           { orderTestIds: unresolved.map((t) => t.id) },
         );
+      const unfinished = o.tests.filter((t) => {
+        if (t.status !== 'performed') return false;
+        const { questions, values } = t.testVersion!.profile;
+        return (
+          missingAnswers(questions, t.answers).length > 0 ||
+          hasMissingValues(values, t.measuredValues)
+        );
+      });
+      if (unfinished.length)
+        throw badRequest(
+          'VALIDATION_FAILED',
+          `Answer every required question and enter every required value for: ${unfinished.map((t) => t.testVersion!.name).join(', ')}.`,
+          { orderTestIds: unfinished.map((t) => t.id) },
+        );
       const missingFiles = o.tests.filter(
         (t) => t.status === 'performed' && !t.resultFiles.length,
       );
@@ -485,7 +557,10 @@ export class TestingService {
           'SIGNATURES_MISSING',
           'Record the medical history before submitting.',
         );
-      const unanswered = this.missingAnswers(this.historyForm(o), history);
+      const unanswered = missingAnswers(
+        this.historyForm(o).questions,
+        history.answers,
+      );
       if (unanswered.length)
         throw badRequest(
           'VALIDATION_FAILED',
@@ -499,9 +574,7 @@ export class TestingService {
           purpose: 'testing_information',
           locked: false,
         });
-        const content = {
-          tests: o.tests.map((t) => ({ id: t.id, status: t.status })),
-        };
+        const content = testingContent(o.tests);
         for (const s of signatures)
           await this.store.addSignature(
             m,
@@ -525,6 +598,17 @@ export class TestingService {
       // test_in_progress -> test_performed -> pending_result in one transaction.
       assertTransition(o.status, 'test_performed');
       assertTransition('test_performed', 'pending_result');
+      // The date of birth may have been corrected since the values were entered.
+      const age = await this.ageAtVisit(m, o);
+      for (const t of o.tests)
+        if (t.measuredValues.length)
+          await m.getRepository(OrderTestEntity).update(t.id, {
+            measuredValues: withLimits(
+              t.testVersion!.profile.values,
+              t.measuredValues,
+              age,
+            )!,
+          } as never);
       const now = new Date();
       const due = addBusinessDays(todayISO(), HOLD_RULES.reportDueBusinessDays);
       await m

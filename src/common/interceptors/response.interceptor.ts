@@ -84,6 +84,24 @@ export function hideDraftReport(value: unknown): unknown {
   return out;
 }
 
+/**
+ * A6: clinic staff see what the technician recorded for a test (its answers and measured values) only
+ * once the report is signed.
+ */
+export function hideUnsignedRecords(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(hideUnsignedRecords);
+  if (!isObject(value)) return value;
+  const isSigned = isObject(value.report) && !!value.report.finalizedAt;
+  const out: Json = {};
+  for (const [k, v] of Object.entries(value)) {
+    out[k] =
+      k === 'tests' && 'orderNumber' in value && Array.isArray(v) && !isSigned
+        ? v.map(({ record: _hidden, ...test }: Json) => test)
+        : hideUnsignedRecords(v);
+  }
+  return out;
+}
+
 /** Wraps every successful response as { success: true, data, message?, meta? }. */
 @Injectable()
 export class ResponseInterceptor implements NestInterceptor {
@@ -100,6 +118,7 @@ export class ResponseInterceptor implements NestInterceptor {
       let out = data;
       if (practiceUser) out = hideTechniciansFromPractice(out);
       if (user && !mayDiagnose) out = hideDraftReport(out);
+      if (practiceUser && !mayDiagnose) out = hideUnsignedRecords(out);
       return out;
     };
     const message = this.reflector.get<string | undefined>(
