@@ -15,6 +15,7 @@ import {
 } from '../../core/access-policy.service';
 import { AuditService } from '../../core/audit.service';
 import { StorageService } from '../../core/storage.service';
+import { TestCatalogService, visibleTo } from '../../core/test-catalog.service';
 import {
   BundleRuleEntity,
   DocumentEntity,
@@ -152,6 +153,7 @@ export class PracticesService {
     private readonly access: AccessPolicyService,
     private readonly audit: AuditService,
     private readonly storage: StorageService,
+    private readonly catalog: TestCatalogService,
   ) {}
 
   private tests() {
@@ -192,12 +194,10 @@ export class PracticesService {
   ): Promise<void> {
     this.access.assertPractice(
       user,
-      await this.ds
-        .getRepository(PracticeEntity)
-        .findOne({
-          where: { id: practiceId },
-          select: { id: true, companyId: true },
-        }),
+      await this.ds.getRepository(PracticeEntity).findOne({
+        where: { id: practiceId },
+        select: { id: true, companyId: true },
+      }),
     );
     if (hasPermission(user, 'practice:admin')) return;
     if (
@@ -234,23 +234,22 @@ export class PracticesService {
           days: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'],
         },
       });
-      // Every active test starts in the panel at list price 0 until pricing is set.
-      const tests = await m
-        .getRepository(TestTypeEntity)
-        .find({ where: { isActive: true } });
+      // The standard tests that are on start in the panel at list price 0 until pricing is set. The
+      // company's own tests do not: the owner chooses the clinics for each one.
+      const tests = (await this.catalog.list(m, companyOf(user)))
+        .filter((t) => t.isOn && !t.test.companyId)
+        .map((t) => t.test);
       if (tests.length)
-        await m
-          .getRepository(PanelEntryEntity)
-          .insert(
-            tests.map((t) => ({
-              id: newId(),
-              practiceId: id,
-              testId: t.id,
-              price: 0,
-              inPanel: true,
-              defaultSelected: false,
-            })),
-          );
+        await m.getRepository(PanelEntryEntity).insert(
+          tests.map((t) => ({
+            id: newId(),
+            practiceId: id,
+            testId: t.id,
+            price: 0,
+            inPanel: true,
+            defaultSelected: false,
+          })),
+        );
       await this.audit.log(
         user,
         {
@@ -311,19 +310,17 @@ export class PracticesService {
   ): Promise<Practice> {
     await this.assertCanEdit(user, practiceId);
     await this.ds.transaction(async (m) => {
-      await m
-        .getRepository(PracticeLocationEntity)
-        .insert({
-          id: newId(),
-          practiceId,
-          name: dto.name,
-          addressLine1: dto.address.line1,
-          city: dto.address.city,
-          state: dto.address.state,
-          postalCode: dto.address.zip,
-          lat: dto.geo.lat,
-          lng: dto.geo.lng,
-        });
+      await m.getRepository(PracticeLocationEntity).insert({
+        id: newId(),
+        practiceId,
+        name: dto.name,
+        addressLine1: dto.address.line1,
+        city: dto.address.city,
+        state: dto.address.state,
+        postalCode: dto.address.zip,
+        lat: dto.geo.lat,
+        lng: dto.geo.lng,
+      });
       await this.audit.log(
         user,
         {
@@ -391,11 +388,17 @@ export class PracticesService {
     if (!hasPermission(user, 'practice:admin'))
       throw forbidden('Only Diagone sets panel pricing.');
     await this.ds.transaction(async (m) => {
+      if (
+        !(await m
+          .getRepository(PracticeEntity)
+          .exists({ where: { id: practiceId, companyId: companyKey(user) } }))
+      )
+        throw notFound('Practice');
       const repo = m.getRepository(PanelEntryEntity);
       const e = await repo.findOne({ where: { practiceId, testId } });
-      const test = await m
-        .getRepository(TestTypeEntity)
-        .findOne({ where: { id: testId } });
+      const test = await m.getRepository(TestTypeEntity).findOne({
+        where: visibleTo(companyKey(user)).map((w) => ({ ...w, id: testId })),
+      });
       if (!test) throw notFound('Test');
       if (e) await repo.update(e.id, dto);
       else
@@ -458,6 +461,12 @@ export class PracticesService {
     bundleId: string,
   ): Promise<Practice> {
     if (!hasPermission(user, 'practice:admin')) throw forbidden();
+    if (
+      !(await this.ds
+        .getRepository(PracticeEntity)
+        .exists({ where: { id: practiceId, companyId: companyKey(user) } }))
+    )
+      throw notFound('Practice');
     const res = await this.ds
       .getRepository(BundleRuleEntity)
       .update({ id: bundleId, practiceId }, { isActive: false });
@@ -484,23 +493,21 @@ export class PracticesService {
       file.buffer,
     );
     await this.ds.transaction(async (m) => {
-      await m
-        .getRepository(DocumentEntity)
-        .insert({
-          id: newId(),
-          orderId: null,
-          practiceId,
-          kind,
-          fileName: file.originalname.slice(0, 255),
-          sizeKb: stored.sizeKb,
-          storageKey: stored.storageKey,
-          sha256: stored.sha256,
-          uploadedAt: new Date(),
-          uploadedBy: user.name,
-          uploadedById: user.id,
-          locked: false,
-          version: null,
-        });
+      await m.getRepository(DocumentEntity).insert({
+        id: newId(),
+        orderId: null,
+        practiceId,
+        kind,
+        fileName: file.originalname.slice(0, 255),
+        sizeKb: stored.sizeKb,
+        storageKey: stored.storageKey,
+        sha256: stored.sha256,
+        uploadedAt: new Date(),
+        uploadedBy: user.name,
+        uploadedById: user.id,
+        locked: false,
+        version: null,
+      });
       await this.audit.log(
         user,
         {
@@ -524,14 +531,12 @@ export class PracticesService {
         ? (user.practiceId ?? NO_ID)
         : practiceId;
     const company = companyKey(user);
-    const rows = await this.ds
-      .getRepository(ReferringProviderEntity)
-      .find({
-        where: scoped
-          ? { practiceId: scoped, companyId: company }
-          : { companyId: company },
-        order: { name: 'ASC' },
-      });
+    const rows = await this.ds.getRepository(ReferringProviderEntity).find({
+      where: scoped
+        ? { practiceId: scoped, companyId: company }
+        : { companyId: company },
+      order: { name: 'ASC' },
+    });
     return rows.map(providerDto);
   }
 
@@ -545,16 +550,14 @@ export class PracticesService {
         'VALIDATION_FAILED',
         'That NPI fails the check-digit test.',
       );
-    const row = this.ds
-      .getRepository(ReferringProviderEntity)
-      .create({
-        id: newId(),
-        companyId: companyOf(user),
-        ...dto,
-        email: dto.email ?? null,
-        phone: dto.phone ?? null,
-        providerType: dto.providerType ?? null,
-      });
+    const row = this.ds.getRepository(ReferringProviderEntity).create({
+      id: newId(),
+      companyId: companyOf(user),
+      ...dto,
+      email: dto.email ?? null,
+      phone: dto.phone ?? null,
+      providerType: dto.providerType ?? null,
+    });
     await this.ds.transaction(async (m) => {
       await m.getRepository(ReferringProviderEntity).insert(row);
       await this.audit.log(
