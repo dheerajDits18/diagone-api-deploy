@@ -198,6 +198,7 @@ export const VALUES = {
     'billing',
     'session',
     'admin',
+    'access_refused',
   ]),
   counterpartKind: every<MessageThread['counterpartKind']>()([
     'practice',

@@ -20,6 +20,7 @@ import { AuthService } from '../src/modules/auth/auth.service';
 import { seed } from '../src/database/seed';
 import { issueInvitation } from '../src/modules/auth/invitation';
 import { SECOND_COMPANY_USERS } from '../src/database/seed-data/second-company';
+import { AuditService } from '../src/core/audit.service';
 import { seedId as S } from '../src/common/utils/ids';
 
 /** Local test database only: set in vitest.config.e2e.ts. */
@@ -3696,6 +3697,160 @@ describe('Diagone API (e2e)', () => {
 
     it('clinic users cannot read the audit log', async () => {
       expect((await as('clinic').get('/audit')).status).toBe(403);
+    });
+  });
+
+  describe('refused attempts (Fix 2)', () => {
+    type Ev = {
+      action: string;
+      actorName: string;
+      actorRole: string;
+      detail: string;
+      at: string;
+      entityId?: string;
+      category: string;
+    };
+    const uuid =
+      /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+
+    it('a Super Admin refused patient orders sees the attempt in the dashboard activity', async () => {
+      // The API refuses the list, and the web app reports the screen it refused.
+      expect((await as('super').get('/orders')).status).toBe(403);
+      const screen = await as('super')
+        .post('/audit/refusals')
+        .send({ screen: 'Orders' });
+      expect(screen.status).toBe(201);
+      expect(screen.body.data).toEqual({ recorded: true });
+      // Only a screen title is accepted: no free text, no record details.
+      expect(
+        (
+          await as('super')
+            .post('/audit/refusals')
+            .send({ screen: '<b>Linda Morales</b>' })
+        ).status,
+      ).toBe(400);
+
+      const o = (await as('super').get('/admin/overview')).body.data;
+      const refused = (o.activity as Ev[]).filter(
+        (e) => e.action === 'Access refused',
+      );
+      const route = refused.find((e) => /GET .*orders/.test(e.detail))!;
+      expect(route, JSON.stringify(o.activity)).toBeDefined();
+      expect(route.detail).toMatch(/needs order:/);
+      expect(route.actorRole).toBe('Super Admin');
+      expect(route.category).toBe('access_refused');
+      expect(Date.parse(route.at)).not.toBeNaN();
+      expect(
+        refused.some((e) => e.detail.endsWith('refused the Orders screen.')),
+      ).toBe(true);
+      // Platform activity names companies, never their long IDs, and holds no patient details.
+      for (const e of o.activity as Ev[])
+        if (/^Company /.test(e.detail)) expect(e.detail).not.toMatch(uuid);
+      expect(JSON.stringify(o.activity)).not.toMatch(/Morales|Whitaker/);
+    });
+
+    it('activity text shows company and user names instead of their IDs', async () => {
+      const ds = app.get(DataSource);
+      const row = await ds
+        .getRepository(AuditEventEntity)
+        .findOneByOrFail({ action: 'Company created' });
+      expect(row.detail).toMatch(uuid);
+      const [shown] = await app.get(AuditService).toDtos([row], null);
+      expect(shown.detail).not.toMatch(uuid);
+      expect(shown.detail).toMatch(/^Company .+ created with owner .+\.$/);
+      // A company viewer gets no names from outside its company.
+      const [scoped] = await app
+        .get(AuditService)
+        .toDtos([row], S('co_second'));
+      expect(scoped.detail).toBe(row.detail);
+    });
+
+    it('a refused signature is recorded even though the signing rolls back', async () => {
+      const id = S('DG-24088');
+      const sign = { signerName: 'x', signerRole: 'doctor', image: null };
+      // Refused inside the transaction (the report is not complete), and before it (no tick).
+      expect(
+        (
+          await as('doctor')
+            .post(`/orders/${id}/report/finalize`)
+            .send({ attested: true, signature: sign })
+        ).status,
+      ).toBe(400);
+      expect(
+        (
+          await as('doctor')
+            .post(`/orders/${id}/report/finalize`)
+            .send({ attested: false, signature: sign })
+        ).status,
+      ).toBe(400);
+      // Refused by permission: clinic staff cannot sign.
+      expect(
+        (
+          await as('clinic')
+            .post(`/orders/${id}/report/finalize`)
+            .send({ attested: true, signature: sign })
+        ).status,
+      ).toBe(403);
+      expect((await as('doctor').get(`/orders/${id}`)).body.data.status).toBe(
+        'pending_result',
+      );
+
+      const r = await as('owner').get(
+        '/audit?category=access_refused&limit=100',
+      );
+      expectOk(r);
+      const rows = r.body.data as Ev[];
+      const signing = rows.filter(
+        (e) => e.action === 'Signing refused' && e.entityId === id,
+      );
+      expect(signing.length).toBeGreaterThanOrEqual(2);
+      expect(signing.map((e) => e.detail).join(' ')).toMatch(
+        /VALIDATION_FAILED/,
+      );
+      expect(
+        rows.some(
+          (e) =>
+            e.action === 'Access refused' &&
+            e.entityId === id &&
+            /report\/finalize: it needs report:diagnose/.test(e.detail),
+        ),
+      ).toBe(true);
+      expect(JSON.stringify(rows)).not.toMatch(/Whitaker/);
+    });
+
+    it("another company's refused read is recorded for that company only", async () => {
+      const id = S('DG-24088');
+      const owner = (await login(SECOND_COMPANY_USERS.owner)).body.data
+        .accessToken as string;
+      const call = (method: 'get', p: string) =>
+        http[method](`${API}${p}`).set('Authorization', `Bearer ${owner}`);
+      expect((await call('get', `/orders/${id}`)).status).toBe(404);
+
+      const theirs = (
+        await call('get', '/audit?category=access_refused&limit=100')
+      ).body.data as Ev[];
+      expect(
+        theirs.some(
+          (e) => e.entityId === id && /outside their scope/.test(e.detail),
+        ),
+      ).toBe(true);
+      // They never see the first company's refusals.
+      expect(theirs.some((e) => e.action === 'Signing refused')).toBe(false);
+      // And the first company does not see theirs.
+      const ours = (
+        await as('owner').get('/audit?category=access_refused&limit=100')
+      ).body.data as Ev[];
+      expect(
+        ours.some(
+          (e) => /outside their scope/.test(e.detail) && e.entityId === id,
+        ),
+      ).toBe(false);
+      // Nor in the order's own activity list.
+      const activity = (await as('owner').get(`/orders/${id}/activity`)).body
+        .data as Ev[];
+      expect(activity.some((e) => /outside their scope/.test(e.detail))).toBe(
+        false,
+      );
     });
   });
 });

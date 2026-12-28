@@ -7,6 +7,7 @@ import { conflict, notFound } from '../../../common/errors';
 import { todayISO } from '../../../common/utils/dates';
 import { newId } from '../../../common/utils/ids';
 import { AccessPolicyService } from '../../../core/access-policy.service';
+import { AuditService } from '../../../core/audit.service';
 import {
   TestCatalogService,
   type CatalogTest,
@@ -30,6 +31,7 @@ export class OrderStore {
   constructor(
     private readonly access: AccessPolicyService,
     private readonly catalog: TestCatalogService,
+    private readonly audit: AuditService,
   ) {}
 
   /** Loads an order with all children, enforcing the caller's scope (404 outside it). */
@@ -53,7 +55,15 @@ export class OrderStore {
       .getRepository(OrderEntity)
       .findOne({ where: { id }, relations: ORDER_RELATIONS });
     if (!order) throw notFound('Order');
-    if (user) this.access.assertOrder(user, order);
+    if (user && !this.access.canSeeOrder(user, order)) {
+      // Fix 2: recorded outside the caller's transaction, so it stays when the action rolls back.
+      await this.audit.refused(user, {
+        action: 'Access refused',
+        detail: `${user.roleLabel} was refused order ${order.id}: outside their scope.`,
+        entityId: order.id,
+      });
+      throw notFound('Order');
+    }
     await this.addTestDetails(m, [order], true);
     order.corrections = await m
       .getRepository(ResultRevisionEntity)
