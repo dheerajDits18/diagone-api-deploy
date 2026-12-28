@@ -3818,39 +3818,44 @@ describe('Diagone API (e2e)', () => {
       expect(JSON.stringify(rows)).not.toMatch(/Morales|Linda/);
     });
 
-    it("another company's refused read is recorded for that company only", async () => {
+    it("another company's refused read is recorded for that company only, without the ID", async () => {
       const id = S('DG-24079');
       const owner = (await login(SECOND_COMPANY_USERS.owner)).body.data
         .accessToken as string;
-      const call = (method: 'get', p: string) =>
-        http[method](`${API}${p}`).set('Authorization', `Bearer ${owner}`);
-      expect((await call('get', `/orders/${id}`)).status).toBe(404);
+      const call = (p: string) =>
+        http.get(`${API}${p}`).set('Authorization', `Bearer ${owner}`);
+      const u = (await call('/auth/me')).body.data.user as {
+        firstName: string;
+        lastName: string;
+      };
+      const me = { name: `${u.firstName} ${u.lastName}` };
+      expect(me.name).toBeTruthy();
+      expect((await call(`/orders/${id}`)).status).toBe(404);
+      // A made-up ID gives exactly the same record: it never shows which IDs exist.
+      expect(
+        (await call('/orders/00000000-0000-7000-8000-000000000000')).status,
+      ).toBe(404);
 
       const theirs = (
-        await call('get', '/audit?category=access_refused&limit=100')
-      ).body.data as Ev[];
-      expect(
-        theirs.some(
-          (e) => e.entityId === id && /outside their scope/.test(e.detail),
-        ),
-      ).toBe(true);
+        (await call('/audit?category=access_refused&limit=100')).body
+          .data as Ev[]
+      ).filter((e) => e.actorName === me.name);
+      const reads = theirs.filter((e) =>
+        /refused an order: not found or outside their company/.test(e.detail),
+      );
+      expect(reads.length).toBeGreaterThanOrEqual(2);
+      expect(new Set(reads.map((e) => e.detail)).size).toBe(1);
+      expect(JSON.stringify(theirs)).not.toContain(id);
       // They never see the first company's refusals.
       expect(theirs.some((e) => e.action === 'Signing refused')).toBe(false);
-      // And the first company does not see theirs.
+      // And the first company sees none of theirs, in its log or the order's activity.
       const ours = (
-        await as('owner').get('/audit?category=access_refused&limit=100')
+        await as('owner').get('/audit?category=access_refused&limit=200')
       ).body.data as Ev[];
-      expect(
-        ours.some(
-          (e) => /outside their scope/.test(e.detail) && e.entityId === id,
-        ),
-      ).toBe(false);
-      // Nor in the order's own activity list.
+      expect(ours.some((e) => e.actorName === me.name)).toBe(false);
       const activity = (await as('owner').get(`/orders/${id}/activity`)).body
         .data as Ev[];
-      expect(activity.some((e) => /outside their scope/.test(e.detail))).toBe(
-        false,
-      );
+      expect(activity.some((e) => e.actorName === me.name)).toBe(false);
     });
   });
 });

@@ -54,16 +54,27 @@ export class OrderStore {
     const order = await m
       .getRepository(OrderEntity)
       .findOne({ where: { id }, relations: ORDER_RELATIONS });
-    if (!order) throw notFound('Order');
-    if (user && !this.access.canSeeOrder(user, order)) {
+    if (user && (!order || !this.access.canSeeOrder(user, order))) {
       // Fix 2: recorded outside the caller's transaction, so it stays when the action rolls back.
-      await this.audit.refused(user, {
-        action: 'Access refused',
-        detail: `${user.roleLabel} was refused order ${order.id}: outside their scope.`,
-        entityId: order.id,
-      });
+      // Inside the caller's company the order is named. Otherwise the record is the same whether the
+      // order is missing or another company's, and names no ID, so it never shows that an ID exists.
+      const ownCompany = !!order && order.companyId === user.companyId;
+      await this.audit.refused(
+        user,
+        ownCompany
+          ? {
+              action: 'Access refused',
+              detail: `${user.roleLabel} was refused order ${order.id}: outside their scope.`,
+              entityId: order.id,
+            }
+          : {
+              action: 'Access refused',
+              detail: `${user.roleLabel} was refused an order: not found or outside their company.`,
+            },
+      );
       throw notFound('Order');
     }
+    if (!order) throw notFound('Order');
     await this.addTestDetails(m, [order], true);
     order.corrections = await m
       .getRepository(ResultRevisionEntity)
