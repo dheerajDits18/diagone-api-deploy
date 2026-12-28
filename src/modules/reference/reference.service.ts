@@ -499,6 +499,27 @@ export class ReferenceService {
     );
   }
 
+  /** L1: who signs a location's reports. Reports already started keep the signer they had. */
+  async setReportSigner(
+    user: AuthUser,
+    id: string,
+    reportSigner: DiagoneLocationEntity['reportSigner'],
+  ) {
+    const repo = this.ds.getRepository(DiagoneLocationEntity);
+    const location = await repo.findOneBy({ id, companyId: companyKey(user) });
+    if (!location) throw notFound('Location');
+    if (location.reportSigner !== reportSigner) {
+      await repo.update(location.id, { reportSigner });
+      await this.audit.log(user, {
+        category: 'admin',
+        action: 'Report signer changed',
+        detail: `${location.name}: reports are now signed by the ${reportSigner === 'lab_specialist' ? "lab's specialist" : 'referring doctor'}.`,
+        entityId: location.id,
+      });
+    }
+    return locationDto(await repo.findOneByOrFail({ id: location.id }));
+  }
+
   async setSetting(user: AuthUser, key: string, value: unknown) {
     assertPlatformAdmin(user);
     const allowed = ['holidays', 'declineReasons', 'cstOptions'];
