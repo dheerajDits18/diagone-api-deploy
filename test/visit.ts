@@ -246,8 +246,12 @@ export class Visits {
   /** The signed report as the clinic downloads it. */
   async reportFile(o: ApiOrder): Promise<Buffer> {
     const doc = o.documents.find((d) => d.kind === 'final_report')!;
-    const pdf = await this.as('clinic')
-      .get(`/orders/${o.id}/documents/${doc.id}/download`)
+    return this.file(`/orders/${o.id}/documents/${doc.id}/download`);
+  }
+
+  async file(path: string, who: Who = 'clinic'): Promise<Buffer> {
+    const pdf = await this.as(who)
+      .get(path)
       .buffer(true)
       .parse((res, cb) => {
         const chunks: Buffer[] = [];
@@ -265,7 +269,7 @@ export class Visits {
 }
 
 /** pdfkit writes shown text as hex strings inside TJ arrays. */
-const shownText = (pdf: Buffer) =>
+export const shownText = (pdf: Buffer) =>
   [...pdf.toString('latin1').matchAll(/\[([^\]]*)\]\s*TJ/g)]
     .map((m) =>
       [...m[1].matchAll(/<([0-9a-f]+)>/gi)]

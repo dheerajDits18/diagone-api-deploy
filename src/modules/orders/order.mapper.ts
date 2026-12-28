@@ -10,6 +10,7 @@ import type {
   TestRecord,
 } from '../../contracts/domain';
 import { iso } from '../../common/utils/dates';
+import { hasPreparation } from './order-state';
 import type {
   DocumentEntity,
   OrderEntity,
@@ -300,6 +301,7 @@ export function toOrderDto(o: OrderEntity): OrderDto {
           },
         }
       : {}),
+    ...(hasPreparation(o) ? { hasPreparation: true } : {}),
     ...(o.corrections?.length
       ? { corrections: o.corrections.map(correctionDto) }
       : {}),

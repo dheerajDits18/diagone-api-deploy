@@ -47,6 +47,7 @@ import {
   TestInsuranceDto,
   UpdateOrderDto,
 } from '../dto/order.dto';
+import { PreparationService } from '../services/preparation.service';
 import { OrdersService } from '../services/orders.service';
 
 const KINDS: DocumentKind[] = [
@@ -70,7 +71,10 @@ const VIEW_ORDERS = [
 @ApiBearerAuth()
 @Controller('orders')
 export class OrdersController {
-  constructor(private readonly orders: OrdersService) {}
+  constructor(
+    private readonly orders: OrdersService,
+    private readonly preparation: PreparationService,
+  ) {}
 
   @Get()
   @RequireAnyPermission(...VIEW_ORDERS)
@@ -188,6 +192,25 @@ export class OrdersController {
       'Content-Disposition',
       `attachment; filename="${encodeURIComponent(f.fileName)}"`,
     );
+    res.setHeader('Cache-Control', 'no-store');
+    return new StreamableFile(f.data);
+  }
+
+  @Get(':id/preparation-sheet')
+  @RequireAnyPermission(...VIEW_ORDERS)
+  @ApiOperation({
+    summary:
+      "The patient's preparation sheet as a PDF, on the order's own test versions. Before the visit only.",
+  })
+  async preparationSheet(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const f = await this.preparation.sheet(user, id);
+    res.setHeader('Content-Type', 'application/pdf');
+    // Opens in the browser, to print from there.
+    res.setHeader('Content-Disposition', `inline; filename="${f.fileName}"`);
     res.setHeader('Cache-Control', 'no-store');
     return new StreamableFile(f.data);
   }

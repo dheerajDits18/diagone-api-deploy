@@ -666,6 +666,8 @@ export interface Order {
   historySignatures?: Signature[];
   testingSignatures?: Signature[];
   results?: ResultsSubmission;
+  /** The visit is still to come and a test has instructions, so there is a sheet to print. Not sent in lists. */
+  hasPreparation?: boolean;
   /** Oldest first. */
   corrections?: ResultCorrection[];
   reportForm?: OrderReportForm;

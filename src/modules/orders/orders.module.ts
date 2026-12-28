@@ -11,6 +11,7 @@ import { IntakeService } from './services/intake.service';
 import { OrderStore } from './services/order-store.service';
 import { OrderVersionsService } from './services/order-versions.service';
 import { OrdersService } from './services/orders.service';
+import { PreparationService } from './services/preparation.service';
 import { ReportService } from './services/report.service';
 import { TestingService } from './services/testing.service';
 
@@ -31,6 +32,7 @@ import { TestingService } from './services/testing.service';
     BookingService,
     TestingService,
     ReportService,
+    PreparationService,
     IntakeService,
     DeliveryGateway,
     HoldSweeper,
