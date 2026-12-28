@@ -3,8 +3,10 @@ import type {
   AgeLimit,
   MeasuredValue,
   Question,
+  ReportPart,
   TestContent,
 } from '../../contracts/domain';
+import { reportParts } from '../../common/utils/report-parts';
 import { emptyProfile } from '../../core/test-catalog.service';
 import { historyProblems, questionProblems, testProblems } from './draft-rules';
 
@@ -160,5 +162,51 @@ describe('historyProblems', () => {
   });
   it('refuses an empty list', () => {
     expect(historyProblems([], [], {})).toHaveLength(1);
+  });
+});
+
+describe('the report layout', () => {
+  const { report } = emptyProfile('vHIT', ['h1']);
+  const withParts = (change: (parts: ReportPart[]) => ReportPart[]) =>
+    problems(
+      test({ report: { ...report, parts: change(reportParts(report)) } }),
+    );
+  const own = (over: Partial<ReportPart> = {}): ReportPart => ({
+    id: 'own',
+    kind: 'text',
+    title: 'Method',
+    text: 'Goggles were used.',
+    isOn: true,
+    ...over,
+  });
+
+  it('accepts parts moved, renamed, turned off and added', () => {
+    expect(
+      withParts((p) => [
+        own(),
+        ...p.reverse().map((x) => ({
+          ...x,
+          title: 'Name',
+          isOn: x.kind === 'result',
+        })),
+      ]),
+    ).toEqual([]);
+  });
+  it('accepts an empty text part that is off', () => {
+    expect(withParts((p) => [...p, own({ text: ' ', isOn: false })])).toEqual(
+      [],
+    );
+  });
+  it.each<[string, (p: ReportPart[]) => ReportPart[], RegExp]>([
+    ['an empty text part', (p) => [...p, own({ text: ' ' })], /is empty/],
+    [
+      'the result turned off',
+      (p) => p.map((x) => ({ ...x, isOn: x.kind !== 'result' })),
+      /must show the result/,
+    ],
+    ['a missing part', (p) => p.slice(1), /not complete/],
+    ['a part twice', (p) => [...p, p[0]], /not complete/],
+  ])('refuses %s', (_, change, message) => {
+    expect(withParts(change)).toEqual([expect.stringMatching(message)]);
   });
 });

@@ -1,4 +1,5 @@
 import { seedId as S } from '../src/common/utils/ids';
+import { reportParts } from '../src/common/utils/report-parts';
 import type { TestFinding, TestProfile } from '../src/contracts/domain';
 import {
   AuditEventEntity,
@@ -177,6 +178,45 @@ describe("The doctor's report and Send back (e2e, TB5, TB6)", () => {
       expect((await v.reportFile(later)).equals(before)).toBe(true);
       expect(v.testOf(later).record!.wording.text).toBe(report.text);
       await v.publish(PROFILE);
+    });
+
+    it("prints the order's own layout, and drops an impression it leaves out", async () => {
+      const { report } = PROFILE;
+      const arranged = reportParts(report)
+        .reverse()
+        .map((p) => ({ ...p, isOn: p.kind !== 'impression' }));
+      const method = {
+        id: 'm',
+        kind: 'text' as const,
+        title: 'Method',
+        text: 'Goggles were used.',
+        isOn: true,
+      };
+      await v.publish({
+        ...PROFILE,
+        report: { ...report, parts: [...arranged, method] },
+      });
+      const o = await submitted();
+      await v.publish(PROFILE);
+      const later = await submitted();
+      const given = (x: ApiOrder) => ({
+        findings: [
+          finding(x, v.test.id, 'abnormal', 'Not printed'),
+          finding(x, cal, 'normal'),
+        ],
+      });
+      const signed = ok(await v.finalize(o, given(o)));
+      expect(found(signed, v.test.id)?.impression).toBe('');
+      const text = await v.reportText(signed);
+      expect(text).toContain('Goggles were used.');
+      expect(text).not.toContain('Not printed');
+      // The layout was turned round, so the result comes before the values.
+      expect(text.indexOf('Abnormal')).toBeLessThan(text.indexOf('0.8 to 1.2'));
+
+      const standard = ok(await v.finalize(later, given(later)));
+      const usual = await v.reportText(standard);
+      expect(usual).toContain('Not printed');
+      expect(usual).not.toContain('Goggles were used.');
     });
 
     it('a declined test needs no result, and takes none', async () => {

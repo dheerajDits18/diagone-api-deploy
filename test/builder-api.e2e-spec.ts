@@ -17,7 +17,9 @@ import { AuditEventEntity, TechnicianEntity } from '../src/database/entities';
 import { seed } from '../src/database/seed';
 import { SECOND_COMPANY_USERS } from '../src/database/seed-data/second-company';
 import { AuthService } from '../src/modules/auth/auth.service';
+import { reportParts } from '../src/common/utils/report-parts';
 import { ensureDatabase } from './support';
+import { shownText } from './visit';
 
 const API = '/api/v1';
 
@@ -150,6 +152,7 @@ describe('Test builder API (e2e, TB4)', () => {
       as(who).put(`${T}/${own.id}/draft`).send(draft),
       as(who).post(`${T}/${own.id}/publish`).send({ savedAt: null }),
       as(who).put(`${T}/${own.id}/availability`).send(availability),
+      as(who).post(`${T}/${own.id}/report-preview`).send(contentOf(own)),
     ];
     for (const call of calls('ownerB')) expect((await call).status).toBe(404);
     for (const who of ['ops', 'clinic', 'super'])
@@ -169,6 +172,58 @@ describe('Test builder API (e2e, TB4)', () => {
     expect(seen.map((t) => t.id)).not.toContain(own.id);
     // Nothing changed.
     expect(await open(own.id)).toEqual(own);
+  });
+
+  it('the report preview is a PDF of what is on screen, and saves nothing', async () => {
+    const own = await add('PREVIEW');
+    const content = contentOf(own);
+    const { profile } = content;
+    const parts = reportParts(profile.report).filter((p) => p.kind !== 'notes');
+    const text = { id: 'm', kind: 'text', title: 'Method', isOn: true };
+    const at = `${T}/${own.id}/report-preview`;
+    const report = {
+      ...profile.report,
+      heading: 'Head impulse findings',
+      parts: [{ ...text, text: 'Goggles were used.' }, ...parts],
+    };
+    const r = await as('owner')
+      .post(at)
+      .send({
+        ...content,
+        // Unfinished on purpose: the limits clash, so it could not be published.
+        profile: {
+          ...profile,
+          values: [gain(limit(0, 50), limit(40, null))],
+          report,
+        },
+      })
+      .buffer(true)
+      .parse((res, cb) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c: Buffer) => chunks.push(c));
+        res.on('end', () => cb(null, Buffer.concat(chunks)));
+      });
+    expect(r.status).toBe(200);
+    expect(r.headers['content-type']).toContain('application/pdf');
+    const shown = shownText(r.body as Buffer);
+    for (const needle of [
+      'Not a patient record',
+      'Head impulse findings',
+      'Goggles were used.',
+      'Left: 1',
+      '0.8 to 1.2',
+      'Chosen by the doctor',
+    ])
+      expect(shown, needle).toContain(needle);
+    expect(shown).not.toContain('Technician notes');
+    expect(await open(own.id)).toEqual(own);
+
+    const wrong = { ...parts[0], kind: 'chart' };
+    const bad = { ...profile, report: { ...report, parts: [wrong] } };
+    const refused = await as('owner')
+      .post(at)
+      .send({ ...content, profile: bad });
+    expect(refused.status).toBe(400);
   });
 
   it('a new test goes from draft to published to a chosen clinic', async () => {

@@ -2,9 +2,9 @@ import type {
   AgeLimit,
   Question,
   QuestionAnswer,
-  TestFinding,
   TestRecord,
 } from '../../../contracts/domain';
+import { reportParts } from '../../../common/utils/report-parts';
 import type { DiagnosisForm } from '../../../database/entities';
 import { C, drawPdf, type PdfCompany } from './pdf-layout';
 import { pdfSafe } from './pdf-text';
@@ -20,6 +20,8 @@ export interface PdfSignature {
 }
 
 export interface ReportPdfData {
+  /** A preview with made-up data: says so at the top and on every page. */
+  isSample?: boolean;
   /** The company running the tests: its letterhead heads every report. */
   company: PdfCompany;
   orderNumber: string;
@@ -41,7 +43,7 @@ export interface ReportPdfData {
     files: string[];
     /** The per-test form only: what was recorded, and the doctor's finding when it was performed. */
     record?: TestRecord;
-    finding?: Pick<TestFinding, 'result' | 'impression'>;
+    finding?: { result: string | null; impression: string };
   }[];
   /** The questions as published in the set the patient answered, and their answers. */
   medicalHistory: {
@@ -66,6 +68,8 @@ const yn = (v: boolean) => (v ? 'Yes' : 'No');
 const text = (v: string) => (v && v.trim() ? v : 'Not entered');
 const titleCase = (v: string) =>
   v.replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
+/** A stored "normal" or "abnormal", as a word. */
+const result = (v: string) => text(titleCase(v ?? ''));
 
 /** "Dec 24, 2026, 10:15 AM CST" in the given zone; UTC if the zone is not a valid IANA name. */
 export function formatSignedAt(at: Date, timeZone: string): string {
@@ -119,7 +123,9 @@ export function buildReportPdf(data: ReportPdfData): Promise<Buffer> {
       author: d.signer.name,
       heading: 'Vestibular Diagnosis Report',
       company: d.company,
-      footer: `${d.company.name}  |  Order ${d.orderNumber}  |  Confidential medical record`,
+      footer: d.isSample
+        ? `${d.company.name}  |  Sample report with made-up data`
+        : `${d.company.name}  |  Order ${d.orderNumber}  |  Confidential medical record`,
     },
     ({ doc, left, width, ensure, heading }) => {
       // Order line under the letterhead.
@@ -132,7 +138,11 @@ export function buildReportPdf(data: ReportPdfData): Promise<Buffer> {
         })
         .font('Helvetica')
         .fillColor(C.muted)
-        .text(`   |   Signed ${formatSignedAt(d.signer.signedAt, d.timeZone)}`);
+        .text(
+          d.isSample
+            ? '   |   Preview with made-up data. Not a patient record.'
+            : `   |   Signed ${formatSignedAt(d.signer.signedAt, d.timeZone)}`,
+        );
 
       /* ---------------------------------------------------------------- helpers */
       const row = (
@@ -360,17 +370,51 @@ export function buildReportPdf(data: ReportPdfData): Promise<Buffer> {
             .font('Helvetica-Bold')
             .text(r.wording.heading, left, doc.y, { width })
             .moveDown(0.4);
-        if (r?.wording.text)
+        const paragraph = (value: string) =>
           doc
             .font('Helvetica')
-            .text(r.wording.text, left, doc.y, { width })
+            .text(value, left, doc.y, { width })
             .moveDown(0.6);
-        if (r?.valueFields.length) valueTable(r);
-        if (r?.answers.length) questionList(r.questions, r.answers);
-        if (t.notes) row('Technician notes', t.notes);
-        if (t.files.length) row('Result files', t.files.join(', '));
-        row('Result', titleCase(finding.result ?? '') || 'Not entered');
-        row('Impression', text(finding.impression));
+        for (const { kind, title, text: own, isOn } of reportParts(
+          r?.wording,
+        )) {
+          if (!isOn) continue;
+          /** A renamed or added part has its name above it. Kept with the first lines that follow. */
+          const named = () => {
+            if (!title) return;
+            ensure(40);
+            doc
+              .font('Helvetica-Bold')
+              .fontSize(9.5)
+              .fillColor(C.ink)
+              .text(title, left, doc.y + 2, { width })
+              .moveDown(0.3);
+          };
+          if (kind === 'about' && r?.wording.text) {
+            named();
+            paragraph(r.wording.text);
+          } else if (kind === 'text' && own) {
+            named();
+            doc.fontSize(9.5).fillColor(C.ink);
+            paragraph(own);
+          } else if (kind === 'values' && r?.valueFields.length) {
+            named();
+            valueTable(r);
+          } else if (kind === 'answers' && r?.answers.length) {
+            named();
+            questionList(r.questions, r.answers);
+          } else if (kind === 'notes' && t.notes)
+            row(title || 'Technician notes', t.notes);
+          else if (kind === 'files' && t.files.length)
+            row(title || 'Result files', t.files.join(', '));
+          else if (kind === 'result')
+            row(
+              title || 'Result',
+              titleCase(finding.result ?? '') || 'Not entered',
+            );
+          else if (kind === 'impression')
+            row(title || 'Impression', text(finding.impression));
+        }
       };
       if (d.byTest) d.tests.forEach(testSection);
 
@@ -381,17 +425,17 @@ export function buildReportPdf(data: ReportPdfData): Promise<Buffer> {
       if (d.byTest?.cstSection ?? true) {
         row('CST option', text(f.cstOption));
         row('CST impression', text(f.cstImpression));
-        row('CST result', text(f.cstResult));
+        row('CST result', result(f.cstResult));
       }
       if (!d.byTest) {
         row('CTSIB interpretation', yn(f.ctsibInterpretation));
-        row('CTSIB result', text(f.ctsibResult));
+        row('CTSIB result', result(f.ctsibResult));
         row('Tympanometry interpretation', yn(f.tympInterpretation));
-        row('Tympanometry result', text(f.tympResult));
+        row('Tympanometry result', result(f.tympResult));
         row('OAE interpretation', yn(f.oaeInterpretation));
         row('ABR interpretation', yn(f.abrInterpretation));
-        row('ABR result', text(f.abrResult));
-        row('oVEMP result', text(f.ovempResult));
+        row('ABR result', result(f.abrResult));
+        row('oVEMP result', result(f.ovempResult));
         row('Right amplitude', text(f.rightAmplitude));
         row('Left amplitude', text(f.leftAmplitude));
         row('Electrocochleography impression', text(f.ecochgImpression));

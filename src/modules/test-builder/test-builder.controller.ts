@@ -7,12 +7,16 @@ import {
   Patch,
   Post,
   Put,
+  Res,
+  StreamableFile,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import type { Response } from 'express';
 import type { AuthUser } from '../../common/auth-user';
 import { CurrentUser, RequirePermissions } from '../../common/decorators';
 import { CompanyFormsService } from './company-forms.service';
 import { CompanyTestsService } from './company-tests.service';
+import { ReportPreviewService } from './report-preview.service';
 import {
   AvailabilityDto,
   DraftSeenDto,
@@ -20,6 +24,7 @@ import {
   ReportSettingsDto,
   SaveHistoryDraftDto,
   SaveTestDraftDto,
+  TestContentDto,
   TurnTestDto,
 } from './test-builder.dto';
 
@@ -35,6 +40,7 @@ export class TestBuilderController {
   constructor(
     private readonly tests: CompanyTestsService,
     private readonly forms: CompanyFormsService,
+    private readonly preview: ReportPreviewService,
   ) {}
 
   @Get('tests')
@@ -94,6 +100,28 @@ export class TestBuilderController {
     @Body() dto: DraftSeenDto,
   ) {
     return this.tests.publish(user, id, dto.savedAt);
+  }
+
+  @Post('tests/:id/report-preview')
+  @HttpCode(200)
+  @ApiOperation({
+    summary:
+      'The report as a PDF with made-up data, for the content sent. Nothing is saved, and an unfinished draft is fine.',
+  })
+  async reportPreview(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Body() dto: TestContentDto,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const data = await this.preview.build(user, id, dto);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader(
+      'Content-Disposition',
+      'inline; filename="Sample_report.pdf"',
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    return new StreamableFile(data);
   }
 
   @Put('tests/:id/availability')

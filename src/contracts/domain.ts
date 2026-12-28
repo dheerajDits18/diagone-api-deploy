@@ -196,6 +196,28 @@ export interface RecordedValue {
   limit: AgeLimit | null;
 }
 
+/** What one part of a test's section in the report shows. `text` is the company's own; there can be several. */
+export type ReportPartKind =
+  | 'about'
+  | 'values'
+  | 'answers'
+  | 'notes'
+  | 'files'
+  | 'result'
+  | 'impression'
+  | 'text';
+
+export interface ReportPart {
+  id: string;
+  kind: ReportPartKind;
+  /** The company's own name for the part. Empty: the standard one. */
+  title: string;
+  /** Only for the kind `text`: what it says. The text of `about` is the wording's own `text`. */
+  text: string;
+  /** Off: not in the report. The result is always on. */
+  isOn: boolean;
+}
+
 /** What the report says about a test. */
 export interface TestReportWording {
   heading: string;
@@ -204,6 +226,8 @@ export interface TestReportWording {
   phrases: string[];
   /** Whether the doctor must choose normal or abnormal before signing. */
   resultRequired: boolean;
+  /** The parts of the test's section in print order. Left out: the standard layout. */
+  parts?: ReportPart[];
 }
 
 /** Everything a company sets for a test. Saved with each version of the test. */

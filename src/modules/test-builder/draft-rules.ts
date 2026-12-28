@@ -3,8 +3,10 @@ import type {
   DraftProblem,
   MeasuredValue,
   Question,
+  ReportPart,
   TestContent,
 } from '../../contracts/domain';
+import { BUILT_IN_PARTS } from '../../common/utils/report-parts';
 
 const blank = (s: string) => !s.trim();
 const hasRepeat = (items: string[]) =>
@@ -98,6 +100,22 @@ function valueProblems(values: MeasuredValue[]): DraftProblem[] {
   return out;
 }
 
+function partProblems(parts?: ReportPart[]): DraftProblem[] {
+  if (!parts) return [];
+  const out: DraftProblem[] = [];
+  const add = (message: string) => out.push({ field: 'report.parts', message });
+  const isComplete = BUILT_IN_PARTS.every(
+    (kind) => parts.filter((p) => p.kind === kind).length === 1,
+  );
+  if (!isComplete || new Set(parts.map((p) => p.id)).size !== parts.length)
+    add('The report layout is not complete. Go back to the standard layout.');
+  if (parts.some((p) => p.kind === 'result' && !p.isOn))
+    add('The report must show the result.');
+  if (parts.some((p) => p.kind === 'text' && p.isOn && blank(p.text)))
+    add('A text part of the report is empty. Fill it in or remove it.');
+  return out;
+}
+
 /** What stops a test's draft from being published. `history` is the company's published question list. */
 export function testProblems(
   t: TestContent,
@@ -135,6 +153,7 @@ export function testProblems(
       field: 'report.phrases',
       message: 'A ready-made sentence is empty or in the list twice.',
     });
+  out.push(...partProblems(p.report.parts));
   return out;
 }
 

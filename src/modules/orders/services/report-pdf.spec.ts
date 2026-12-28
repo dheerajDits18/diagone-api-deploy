@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { reportParts } from '../../../common/utils/report-parts';
+import type { ReportPart } from '../../../contracts/domain';
 import {
   buildReportPdf,
   formatSignedAt,
@@ -277,6 +279,96 @@ describe('buildReportPdf', () => {
     expect(shown).not.toContain('Never chosen.');
     expect(shown).not.toMatch(/normal(?! limits)/i);
     expect(shown).not.toContain('CTSIB');
+  });
+
+  const part = (kind: ReportPart['kind'], over: Partial<ReportPart> = {}) => ({
+    id: kind,
+    kind,
+    title: '',
+    text: '',
+    isOn: true,
+    ...over,
+  });
+  const arranged = (parts: ReportPart[]) =>
+    byTest({
+      tests: [
+        {
+          ...own,
+          finding: { result: 'abnormal', impression: 'Loss' },
+          record: {
+            ...own.record!,
+            wording: { ...own.record!.wording, parts },
+          },
+        },
+      ],
+    });
+
+  it('prints the parts in the order, with the names, that the company chose', async () => {
+    const shown = shownText(
+      await buildReportPdf(
+        arranged([
+          part('result', { title: 'Conclusion' }),
+          part('text', { title: 'Method', text: 'Goggles were used.' }),
+          part('text', { id: 't2', title: 'Hidden', text: 'x', isOn: false }),
+          part('values', { title: 'Measurements' }),
+          part('about', { isOn: false }),
+          part('answers', { isOn: false }),
+          part('notes', { isOn: false }),
+          part('files', { isOn: false }),
+          part('impression', { isOn: false }),
+        ]),
+      ),
+    );
+    const at = [
+      'Conclusion',
+      'Abnormal',
+      'Method',
+      'Goggles were used.',
+    ].concat(['Measurements', 'Left: -400']);
+    const found = at.map((x) => shown.indexOf(x));
+    expect(found).not.toContain(-1);
+    expect(found).toEqual([...found].sort((a, b) => a - b));
+    for (const gone of [
+      'Hidden',
+      'Six canals were tested.',
+      'Neck pain?',
+      'Goggles slipped',
+      'result.pdf',
+      'Loss',
+    ])
+      expect(shown, gone).not.toContain(gone);
+  });
+
+  it('is the same report when the standard layout is saved', async () => {
+    const words = async (d: ReportPdfData) =>
+      shownText(await buildReportPdf(d));
+    const tests = [{ ...own, finding: { result: 'normal', impression: 'x' } }];
+    const wording = own.record!.wording;
+    const saved = [
+      {
+        ...tests[0],
+        record: {
+          ...own.record!,
+          wording: { ...wording, parts: reportParts(wording) },
+        },
+      },
+    ];
+    expect(await words(byTest({ tests: saved }))).toBe(
+      await words(byTest({ tests })),
+    );
+  });
+
+  it('prints a stored result as a word', async () => {
+    const form = { ...data().form, cstResult: 'normal' };
+    const shown = shownText(await buildReportPdf(byTest({ form })));
+    expect(shown).toMatch(/CST result\s+Normal/);
+  });
+
+  it('a preview says that its data is made up', async () => {
+    const shown = shownText(await buildReportPdf(byTest({ isSample: true })));
+    expect(shown).toContain('Not a patient record');
+    expect(shown).not.toContain('Confidential medical record');
+    expect(shown).not.toContain('Signed Dec');
   });
 
   it('leaves out CST when the order does not have it', async () => {
