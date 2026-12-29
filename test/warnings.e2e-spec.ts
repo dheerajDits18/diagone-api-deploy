@@ -3,6 +3,7 @@ import { addDays } from '../src/common/utils/dates';
 import { seedId as S } from '../src/common/utils/ids';
 import { todayIn } from '../src/common/utils/time-zones';
 import type {
+  CalendarSession,
   CompanyPerformance,
   MoveToTodayOptions,
   OrderSummary,
@@ -29,6 +30,11 @@ describe('Order warnings and the visit day (e2e, NS8 to NS11)', () => {
   let v: Visits;
   const today = () => todayIn('America/Chicago');
 
+  const session = async (o: ApiOrder, who: Who) =>
+    ok<CalendarSession[]>(
+      await v.as(who).get('/scheduling/calendar?from=2020-01-01&to=2030-12-31'),
+    ).find((s) => s.orderId === o.id);
+
   /** What a role is warned about: `code: buttons`. Lists say the same unless `listed` is given. */
   const warned = async (o: ApiOrder, who: Who, listed?: string[]) => {
     const text = (x: Pick<ApiOrder, 'warnings'>) =>
@@ -37,7 +43,14 @@ describe('Order warnings and the visit day (e2e, NS8 to NS11)', () => {
       );
     const one = text(await v.get(o, who));
     const list = ok<OrderSummary[]>(await v.as(who).get('/orders?limit=200'));
-    expect(text(list.find((x) => x.id === o.id)!)).toEqual(listed ?? one);
+    const row = list.find((x) => x.id === o.id)!;
+    expect(text(row)).toEqual(listed ?? one);
+    // NS12: the schedule says the same as the list. Doctors have no schedule.
+    if (who !== 'doctor')
+      expect(await session(o, who)).toMatchObject({
+        nextStep: row.nextStep,
+        warnings: row.warnings,
+      });
     return one;
   };
   // Only Jordan can do the company's own test, so its first open time is one when Jordan is free.
@@ -174,6 +187,7 @@ describe('Order warnings and the visit day (e2e, NS8 to NS11)', () => {
     }
     expect((await v.as('otherOwner').get(path)).status).toBe(404);
     expect((await toToday(o, {}, 'otherOwner')).status).toBe(404);
+    expect(await session(o, 'otherOwner')).toBeUndefined();
     expect((await v.get(o, 'ops')).appointment).toEqual(o.appointment);
   });
 

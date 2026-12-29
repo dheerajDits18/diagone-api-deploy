@@ -106,12 +106,21 @@ export function nextStepOf(o: StepOrder, ctx: StepContext): NextStep {
     title: string,
     who: string | null,
     ...actions: StepAction[]
-  ): NextStep => ({
-    code,
-    title,
-    who,
-    actions: offered(ctx.user, actions),
-  });
+  ): NextStep => {
+    const allowed = offered(ctx.user, actions);
+    return {
+      code,
+      title,
+      who,
+      // Moving a coming visit to today is possible, but nobody has to. Cancelling is a way out, not the
+      // step: clinic staff may cancel an order that waits for operations.
+      isYours:
+        !!who &&
+        code !== 'wait_for_visit' &&
+        allowed.some((a) => a.key !== 'cancel_order'),
+      actions: allowed,
+    };
+  };
 
   switch (o.status) {
     case 'draft':

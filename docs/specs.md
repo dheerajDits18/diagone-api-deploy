@@ -184,6 +184,16 @@ Added 29 Dec 2026.
 - **Order page:** warnings are above the next step in `NextStepCard.tsx`. A button that the next step already has is not shown twice.
 - **Release:** deploy the API and then the frontend soon after. With the old frontend a technician can still press "Start session" on the wrong day and gets the API's message. There is no migration.
 
+### Next step and warnings in lists (NS12)
+
+Added 29 Dec 2026.
+
+- **Schedule:** each row of `GET /scheduling/calendar` has `nextStep` and `warnings`, from `OrderStore.loadMany`, so it always agrees with `GET /orders`. The number of queries does not grow with the number of visits.
+- **`nextStep.isYours`:** the signed-in person has to do the step now. It is false when they can only wait, also on a coming visit that operations could move to today. The order page, the list and the schedule read it; none works it out.
+- **Screens:** `NextStepSummary` shows both in the orders list and the operations schedule. The clinic and technician calendars have no room for the words, so they show a warning sign, and both in the tooltip. `needsYou` counts the days on the operations calendar; it replaced the screen's own rule, which knew only about insurance, the patient call and no-shows.
+- **Buttons:** `lib/next-step.ts` knows which screen a button opens. For a dialog on the order's page it remembers the button in memory, never in the browser's storage, and the page opens the dialog if the API still offers it. A button that saves at once never runs that way.
+- **Release:** deploy the API first. The new schedule screen needs `nextStep` and `warnings`. There is no migration.
+
 ### Lists of orders (NS7)
 
 Added 29 Dec 2026.

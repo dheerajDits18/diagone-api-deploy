@@ -454,11 +454,22 @@ export class BookingService {
       qb.andWhere('o.diagone_location_id = :locationId', { locationId });
     if (technicianId)
       qb.andWhere('a.technician_id = :technicianId', { technicianId });
-    return qb
+    const rows = await qb
       .orderBy('a.date')
       .addOrderBy('a.window_id')
       .addOrderBy('o.order_number')
-      .getRawMany<CalendarSession>();
+      .getRawMany<Omit<CalendarSession, 'nextStep' | 'warnings'>>();
+    // NS12: from the loader the orders list uses, so both say the same.
+    const orders = await this.store.loadMany(
+      this.ds.manager,
+      user,
+      rows.map((r) => r.orderId),
+    );
+    const byId = new Map(orders.map((o) => [o.id, o]));
+    return rows.map((r) => {
+      const { nextStep, warnings } = byId.get(r.orderId)!;
+      return { ...r, nextStep: nextStep!, warnings: warnings! };
+    });
   }
 
   async listSlotConfigs(
