@@ -49,7 +49,11 @@ import type {
   UpdateOrderDto,
 } from '../dto/order.dto';
 import { documentDto, toOrderDto, type OrderDto } from '../order.mapper';
-import { CANCELLABLE, assertTransition } from '../order-state';
+import {
+  CANCELLABLE,
+  assertTransition,
+  isInsuranceSettled,
+} from '../order-state';
 import { AvailabilityService } from './availability.service';
 import { OrderStore } from './order-store.service';
 import { OrderVersionsService } from './order-versions.service';
@@ -121,7 +125,7 @@ export class OrdersService {
       .limit(q.limit)
       .getRawMany<{ id: string }>();
     const ids = rows.map((r) => r.id);
-    const orders = await this.store.loadMany(this.ds.manager, ids);
+    const orders = await this.store.loadMany(this.ds.manager, user, ids);
     const byId = new Map(orders.map((o) => [o.id, o]));
     return new Paged(
       ids.map((id) => {
@@ -144,7 +148,7 @@ export class OrdersService {
       entityId: id,
       sensitive: true,
     });
-    return orderForSigner(this.ds.manager, user, order);
+    return orderForSigner(order);
   }
 
   async create(user: AuthUser, dto: CreateOrderDto): Promise<OrderDto> {
@@ -269,6 +273,8 @@ export class OrdersService {
         // Submitting fixes the versions, so before that there is nothing to keep.
         if (!SUBMITTABLE.has(order.status))
           await this.versions.refit(m, order, dto.testIds, added);
+        // An added test is unchecked, so the order may have to go back to `new` (F1).
+        await this.reconcileInsuranceStatus(m, user, order);
       }
       if (dto.appointment && order.status === 'draft') {
         await m.getRepository(AppointmentEntity).upsert(
@@ -847,10 +853,7 @@ export class OrdersService {
     const fresh = await m
       .getRepository(OrderTestEntity)
       .find({ where: { orderId: order.id } });
-    const all = fresh.every(
-      (t) =>
-        t.insuranceResult === 'covered' || t.insuranceResult === 'self_pay',
-    );
+    const all = fresh.length > 0 && fresh.every(isInsuranceSettled);
     const current = await m
       .getRepository(OrderEntity)
       .findOneByOrFail({ id: order.id });

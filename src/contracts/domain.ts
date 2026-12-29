@@ -731,6 +731,52 @@ export interface OrderNote {
   at: ISODateTime;
 }
 
+/** What an order needs next. `none`: nothing is left to do. */
+export type NextStepCode =
+  | 'submit_order'
+  | 'add_information'
+  | 'verify_insurance'
+  | 'decide_insurance'
+  | 'pick_new_time'
+  | 'call_patient'
+  | 'assign_technician'
+  | 'wait_for_visit'
+  | 'start_visit'
+  | 'visit_day_passed'
+  | 'rebook_or_cancel'
+  | 'submit_results'
+  | 'correct_results'
+  | 'sign_report'
+  | 'resend_report'
+  | 'none';
+
+/** A button for the next step. The API checks the permission again when it is used. */
+export type StepAction =
+  | 'edit_order'
+  | 'verify_insurance'
+  | 'switch_to_self_pay'
+  | 'move_visit'
+  | 'cancel_order'
+  | 'record_call'
+  | 'assign_technician'
+  | 'start_visit'
+  | 'record_no_show'
+  | 'record_results'
+  | 'correct_results'
+  | 'write_report'
+  | 'view_report'
+  | 'add_diagnosis';
+
+/** NS1: worked out by the API on each read. Screens show it and never work it out themselves. */
+export interface NextStep {
+  code: NextStepCode;
+  title: string;
+  /** Who has to do it, such as "Operations". Never a person's name. Null when nothing is left to do. */
+  who: string | null;
+  /** Only what the signed-in person may do, the main one first. Empty: they can only wait. */
+  actions: { key: StepAction; label: string }[];
+}
+
 export interface Order {
   id: string; // UUID: use it in URLs and API calls
   /** What people see, e.g. "DG-24117". Unique within the company. */
@@ -782,6 +828,8 @@ export interface Order {
   invoiceId?: string;
   cancelReason?: string;
   missingInfo?: string;
+  /** Sent with every order, in lists too. */
+  nextStep?: NextStep;
 }
 
 /* ----------------------------------------------------------------------------

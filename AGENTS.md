@@ -56,6 +56,7 @@ Order code is in `src/modules/orders/`:
 | Result upload      | `services/testing.service.ts`                                                                                                       |
 | Report             | `services/report.service.ts`, `services/delivery.gateway.ts`                                                                        |
 | Status rules       | `order-state.ts`                                                                                                                    |
+| Next step          | `next-step.ts` (fixed rules, NS1 to NS5), added by `OrderStore`                                                                     |
 | Tests on an order  | `services/order-versions.service.ts`, `history-form.ts` (versions fixed on submit, TB3)                                             |
 | Order response     | `order.mapper.ts`                                                                                                                   |
 
