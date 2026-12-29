@@ -493,6 +493,8 @@ export interface DiagnosisForm {
   rightAmplitude: string;
   leftAmplitude: string;
   ecochgImpression: string;
+  /** "Answer" and "Next step", the report's opening lines (P9). A form saved before them has no `answer`. */
+  answer?: string;
   recommendation: string;
 }
 

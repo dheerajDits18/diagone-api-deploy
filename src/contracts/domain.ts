@@ -668,6 +668,12 @@ export interface DiagnosisReport {
   rightAmplitude: string;
   leftAmplitude: string;
   ecochgImpression: string;
+  /**
+   * The report's first line, "Answer": the signer's conclusion in their own words (P9). Absent on a
+   * report signed before this line existed.
+   */
+  answer?: string;
+  /** The report's second line, "Next step": what the signer recommends the referring doctor does (P9). */
   recommendation: string;
   /** `by_test` only. Not sent in lists. */
   findings?: TestFinding[];

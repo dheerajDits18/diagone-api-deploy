@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { reportParts } from '../../../common/utils/report-parts';
 import type { ReportPart } from '../../../contracts/domain';
+import { EMPTY_DIAGNOSIS } from '../report-form';
 import {
   buildReportPdf,
   formatSignedAt,
@@ -77,7 +78,7 @@ const data = (over: Partial<ReportPdfData> = {}): ReportPdfData => ({
       { questionId: 'q2', value: 'Falls|Clumsiness' },
     ],
   },
-  form: new Proxy({}, { get: () => '' }) as never,
+  form: EMPTY_DIAGNOSIS,
   byTest: null,
   patientSignature: {
     role: 'patient',
@@ -136,6 +137,41 @@ describe('buildReportPdf', () => {
     ])
       expect(shown, needle).toContain(needle);
   });
+
+  it.each([
+    ['per-test', { cstSection: true }],
+    ['fixed', null],
+  ])(
+    'opens the %s report with the patient, then the Answer and Next step in full, once (P9)',
+    async (_, form) => {
+      const answer = `${'Left loss. '.repeat(26)}ANSWER END`;
+      const recommendation = `${'See them again. '.repeat(18)}STEP END`;
+      const shown = shownText(
+        await buildReportPdf(
+          data({
+            byTest: form,
+            form: {
+              ...EMPTY_DIAGNOSIS,
+              answer: answer.replace('. ', '.\n\n'),
+              recommendation,
+            },
+          }),
+        ),
+      ).replace(/\s+/g, ' ');
+      const at = [
+        'Synthetic Patient | Order DG-24201',
+        'Answer: Left loss. Left loss.',
+        'ANSWER END',
+        'Next step: See them again.',
+        'STEP END',
+        'PATIENT AND VISIT',
+      ].map((needle) => shown.indexOf(needle));
+      expect(at).not.toContain(-1);
+      expect(at).toEqual([...at].sort((a, b) => a - b));
+      expect(shown.split('STEP END')).toHaveLength(2);
+      expect(shown).not.toContain('Recommendation');
+    },
+  );
 
   it('includes the medical history answers and every signature', async () => {
     const shown = shownText(await buildReportPdf(data()));

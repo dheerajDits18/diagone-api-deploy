@@ -43,6 +43,7 @@ import { assertTransition } from '../order-state';
 import {
   mergeFindings,
   missingFields,
+  openingLineProblems,
   pickForm,
   refusalMessage,
   signedReport,
@@ -180,15 +181,17 @@ export class ReportService {
       const findings = await this.saveFindings(m, o, dto);
       const fields = missingFields(o, form);
       const open = testsWithoutFinding(o, form, findings);
-      if (fields.length || open.length)
+      const lines = openingLineProblems(form);
+      if (fields.length || open.length || lines.fields.length)
         throw badRequest(
           'VALIDATION_FAILED',
           refusalMessage(
             open.map((t) => testInfo(t).name),
             fields.length > 0,
+            lines.message,
           ),
           {
-            fields,
+            fields: [...lines.fields, ...fields],
             ...(open.length ? { orderTestIds: open.map((t) => t.id) } : {}),
           },
         );

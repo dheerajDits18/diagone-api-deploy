@@ -131,6 +131,7 @@ describe("The lab's own specialist sends back and signs (e2e, L1 to L5)", () => 
         attested: true,
         medicalHistory: 'Vertigo',
         cstResult: 'normal',
+        answer: 'No vestibular loss.',
         recommendation: 'Rest',
         signature: { signerName: 'x', signerRole: 'doctor', image: null },
         findings: [finding(again, v.test.id, 'normal')],
@@ -141,6 +142,24 @@ describe("The lab's own specialist sends back and signs (e2e, L1 to L5)", () => 
       'Add a finding for Calorics before signing.',
     );
 
+    // P9: her opening lines are needed too, and the refusal names the empty one.
+    const noAnswer = await rachel()
+      .post(`/orders/${o.id}/report/finalize`)
+      .send({
+        attested: true,
+        medicalHistory: 'Vertigo',
+        cstResult: 'normal',
+        recommendation: 'Rest',
+        signature: { signerName: 'x', signerRole: 'doctor', image: null },
+        findings: [
+          finding(again, v.test.id, 'normal'),
+          finding(again, cal, 'normal'),
+        ],
+        correctionsSeen: 1,
+      });
+    expect(noAnswer.status).toBe(400);
+    expect(noAnswer.body.message).toBe('Write the Answer before signing.');
+
     const signed = ok<ApiOrder>(
       await rachel()
         .post(`/orders/${o.id}/report/finalize`)
@@ -148,6 +167,7 @@ describe("The lab's own specialist sends back and signs (e2e, L1 to L5)", () => 
           attested: true,
           medicalHistory: 'Vertigo',
           cstResult: 'normal',
+          answer: 'No vestibular loss.',
           recommendation: 'Rest',
           signature: {
             signerName: 'From the request',
@@ -167,6 +187,9 @@ describe("The lab's own specialist sends back and signs (e2e, L1 to L5)", () => 
     expect(signed.report?.signerLicence).toEqual(LICENCE);
     const text = await v.reportText(signed);
     for (const needle of [
+      'Answer: ',
+      'No vestibular loss.',
+      'Next step: ',
       'LAB SPECIALIST',
       'Rachel Stein',
       'Audiologist, licence TX AUD-0000-',

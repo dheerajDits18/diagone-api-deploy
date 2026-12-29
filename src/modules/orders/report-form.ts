@@ -5,6 +5,7 @@ import type {
   OrderEntity,
   OrderTestEntity,
 } from '../../database/entities';
+import { pdfText } from './services/pdf-text';
 import { testingContent } from './test-record';
 
 /**
@@ -27,6 +28,7 @@ export const EMPTY_DIAGNOSIS: DiagnosisForm = {
   rightAmplitude: '',
   leftAmplitude: '',
   ecochgImpression: '',
+  answer: '',
   recommendation: '',
 };
 
@@ -51,7 +53,12 @@ function fieldsOf(o: ReportOrder): Field[] {
   if (o.reportFormat === 'fixed')
     return Object.keys(EMPTY_DIAGNOSIS) as Field[];
   const cst: Field[] = ['cstOption', 'cstImpression', 'cstResult'];
-  return ['medicalHistory', ...(o.cstSection ? cst : []), 'recommendation'];
+  return [
+    'medicalHistory',
+    ...(o.cstSection ? cst : []),
+    'answer',
+    'recommendation',
+  ];
 }
 
 /** The saved form with the given changes. A field that is not on this order's form is left out. */
@@ -66,12 +73,47 @@ export function pickForm(
   return { ...EMPTY_DIAGNOSIS, ...saved, ...Object.fromEntries(changes) };
 }
 
-/** P1: the fields a report cannot be signed without (the same ones the screen requires). */
+/** P9: the two lines a report opens with, by the name the signer sees. Only the signer writes them. */
+const OPENING_LINES = [
+  ['answer', 'Answer'],
+  ['recommendation', 'Next step'],
+] as const;
+/** The longest a line may be when the report is signed. A longer draft is kept whole, never cut. */
+export const OPENING_LINE_MAX = 300;
+
+/** Nothing the report would print: also true for characters the PDF leaves out. */
+const isBlank = (v?: string) => !pdfText(v ?? '').trim();
+const lengthOf = (v?: string) => (v ?? '').trim().length;
+
+/** What stops signing because of an opening line, naming each one. */
+export function openingLineProblems(f: DiagnosisForm): {
+  fields: string[];
+  message: string;
+} {
+  const missing = OPENING_LINES.filter(([k]) => isBlank(f[k]));
+  const long = OPENING_LINES.filter(([k]) => lengthOf(f[k]) > OPENING_LINE_MAX);
+  const said = [
+    ...(missing.length
+      ? [
+          `Write the ${missing.map(([, name]) => name).join(' and the ')} before signing.`,
+        ]
+      : []),
+    ...long.map(
+      ([k, name]) =>
+        `Shorten the ${name} to ${OPENING_LINE_MAX} characters before signing. It has ${lengthOf(f[k])}.`,
+    ),
+  ];
+  return {
+    fields: [...missing, ...long].map(([k]) => k),
+    message: said.join(' '),
+  };
+}
+
+/** P1: the fields a report cannot be signed without (the same ones the screen requires), besides the opening lines. */
 export function missingRequired(f: DiagnosisForm): string[] {
   const out: string[] = [];
   if (!f.medicalHistory?.trim()) out.push('medicalHistory');
   if (!f.cstResult) out.push('cstResult');
-  if (!f.recommendation?.trim()) out.push('recommendation');
   if (f.ctsibInterpretation && !f.ctsibResult) out.push('ctsibResult');
   if (f.tympInterpretation && !f.tympResult) out.push('tympResult');
   if (f.abrInterpretation && !f.abrResult) out.push('abrResult');
@@ -139,16 +181,24 @@ export function testsWithoutFinding(
   });
 }
 
-/** Why a report cannot be signed yet, naming every test without a finding. */
-export function refusalMessage(names: string[], hasOtherFields: boolean) {
-  if (!names.length) return 'Complete the required fields before finalizing.';
+/** Why a report cannot be signed yet, naming every test without a finding and each opening line at fault. */
+export function refusalMessage(
+  names: string[],
+  hasOtherFields: boolean,
+  openingLines = '',
+) {
+  if (!names.length && !openingLines)
+    return 'Complete the required fields before finalizing.';
   const list = [names.slice(0, -1).join(', '), names.at(-1)]
     .filter(Boolean)
     .join(' and ');
   const others = hasOtherFields
     ? ' Complete the other required fields too.'
     : '';
-  return `Add a finding for ${list} before signing.${others}`;
+  const findings = names.length
+    ? `Add a finding for ${list} before signing.`
+    : '';
+  return [openingLines, findings].filter(Boolean).join(' ') + others;
 }
 
 /**

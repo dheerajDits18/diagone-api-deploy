@@ -274,6 +274,87 @@ describe("The doctor's report and Send back (e2e, TB5, TB6)", () => {
     });
   });
 
+  describe('the report opens with the Answer and the Next step (P9)', () => {
+    const LONG = 'x'.repeat(412);
+    /** Refused with the line named, and nothing is signed. */
+    const refusedLines = async (o: ApiOrder, findings: object[]) => {
+      const lines = async (body: object, message: string, fields: string[]) =>
+        expect(
+          await refused(v.finalize(o, { findings, ...body }), 400, message),
+        ).toEqual({ fields });
+      await lines({ answer: '' }, 'Write the Answer before', ['answer']);
+      await lines({ recommendation: '  ' }, 'Write the Next step before', [
+        'recommendation',
+      ]);
+      await lines(
+        { answer: '', recommendation: '' },
+        'Write the Answer and the Next step before signing.',
+        ['answer', 'recommendation'],
+      );
+      await lines(
+        { recommendation: LONG },
+        'Shorten the Next step to 300 characters before signing. It has 412.',
+        ['recommendation'],
+      );
+      const after = await v.get(o, 'doctor');
+      expect(after.report!.finalizedAt).toBeUndefined();
+      expect(after.documents.some((d) => d.kind === 'final_report')).toBe(
+        false,
+      );
+    };
+    const opensWithLines = async (o: ApiOrder) => {
+      const text = (await v.reportText(o)).replace(/\s+/g, ' ');
+      const at = [
+        `Order ${o.orderNumber}`,
+        'Answer: Left vestibular loss.',
+        'Next step: Rest',
+        'PATIENT AND VISIT',
+      ].map((needle) => text.indexOf(needle));
+      expect(at).not.toContain(-1);
+      expect(at).toEqual([...at].sort((a, b) => a - b));
+      expect(text).not.toContain('Recommendation');
+    };
+
+    it('needs both to sign, on the per-test form', async () => {
+      const o = await submitted();
+      await refusedLines(o, both(o));
+      await opensWithLines(ok(await v.finalize(o, { findings: both(o) })));
+    });
+
+    it('needs both to sign, on the form of an order placed earlier', async () => {
+      const o = await submitted(await older());
+      await refusedLines(o, both(o));
+      await opensWithLines(ok(await v.finalize(o, { findings: both(o) })));
+    });
+
+    it('a draft saves with them empty or too long, whole, and only the signer sees it', async () => {
+      const o = await submitted();
+      const empty = ok(await save(o, { answer: '', recommendation: '' }));
+      expect(empty.report).toMatchObject({ answer: '', recommendation: '' });
+      const long = ok(await save(o, { recommendation: LONG }));
+      expect(long.report!.recommendation).toBe(LONG);
+      for (const who of ['clinic', 'tech', 'ops'] as const)
+        expect((await v.get(o, who)).report).toBeUndefined();
+      // Never filled in from the results.
+      expect(long.report!.answer).toBe('');
+    });
+
+    it('a report signed before them opens as it was, with the same file', async () => {
+      const o = await submitted();
+      const signed = ok(await v.finalize(o, { findings: both(o) }));
+      const before = await v.reportFile(signed);
+      await v.ds.query(
+        `UPDATE report SET form = form - 'answer' WHERE order_id = $1`,
+        [o.id],
+      );
+      const later = await v.get(o, 'clinic');
+      expect(later.report!.finalizedAt).toBe(signed.report!.finalizedAt);
+      expect(later.report!.answer).toBeUndefined();
+      expect((await v.reportFile(later)).equals(before)).toBe(true);
+      await refused(save(o, { answer: 'Added later' }), 409);
+    });
+  });
+
   describe('every performed test needs a finding before signing', () => {
     const optional = {
       ...PROFILE,
@@ -298,7 +379,7 @@ describe("The doctor's report and Send back (e2e, TB5, TB6)", () => {
         ),
       ).toEqual({ fields: [], orderTestIds: [v.testOf(o, cal).id] });
       await refused(
-        v.finalize(o, { recommendation: '' }),
+        v.finalize(o, { medicalHistory: '' }),
         400,
         'Add a finding for Head Impulse and Calorics before signing. Complete',
       );
