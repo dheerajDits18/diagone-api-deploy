@@ -319,7 +319,7 @@ export class SlotConfigEntity {
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
-/** Platform settings (slot windows, hold rules). Shared by every company. */
+/** Platform settings (holidays, decline reasons, CST options). Shared by every company; a company's own deadlines are in `company_deadline`. */
 @Entity('app_setting')
 export class AppSettingEntity {
   @PrimaryColumn({ type: 'varchar', length: 80 }) key!: string;
