@@ -3182,6 +3182,54 @@ describe('Diagone API (e2e)', () => {
       ).toBe(404);
     });
 
+    it('a clinic changes its own practice and opens its own documents; nobody outside can', async () => {
+      const own = `/practices/${S('pr_lakeside')}`;
+      const saved = await as('clinic')
+        .patch(own)
+        .send({ website: 'https://lakeside.example', taxId: null });
+      expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+      expect(saved.body.data.website).toBe('https://lakeside.example');
+      expect(saved.body.data.taxId).toBeUndefined();
+      // Status and billing stay with the company.
+      expect(
+        (await as('clinic').patch(own).send({ status: 'inactive' })).status,
+      ).toBe(403);
+
+      const up = await as('clinic')
+        .post(`${own}/documents`)
+        .field('kind', 'referral')
+        .attach('file', PDF, {
+          filename: 'agreement.pdf',
+          contentType: 'application/pdf',
+        });
+      expect(up.status, JSON.stringify(up.body)).toBe(201);
+      const doc = (
+        up.body.data.documents as { id: string; fileName: string }[]
+      ).find((d) => d.fileName === 'agreement.pdf')!;
+      const path = `${own}/documents/${doc.id}/download`;
+      const file = await as('clinic').get(path);
+      expect(file.status).toBe(200);
+      expect(file.headers['content-type']).toContain('application/pdf');
+      expect(file.headers['content-disposition']).toContain('agreement.pdf');
+
+      expect((await as('nbOps').get(path)).status).toBe(404);
+      expect(
+        (
+          await as('ops').get(
+            `/practices/${S('pr_hillcountry')}/documents/${doc.id}/download`,
+          )
+        ).status,
+      ).toBe(404);
+      expect(
+        (
+          await as('clinic').get(
+            `/practices/${S('pr_hillcountry')}/documents/${doc.id}/download`,
+          )
+        ).status,
+      ).toBe(404);
+      expect((await as('doctor').get(path)).status).toBe(403);
+    });
+
     it('a Super Admin sees no company records (D2, U3)', async () => {
       // The platform role holds no order or patient permission, so these are refused outright.
       expect((await as('super').get('/orders?limit=100')).status).toBe(403);
