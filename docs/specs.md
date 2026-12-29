@@ -84,6 +84,7 @@ Read from the API code and the hosted documentation (`/api/docs`) on 22 Dec. I d
 | 1    | `GET /reference`                                                                    | Tests, locations, technicians, ICD-10 list, windows, hold rules                                       |
 | 1    | `GET /patients`, `POST /patients`, `GET /providers`                                 | Find or add a patient; pick a provider                                                                |
 | 1    | `GET /scheduling/suggestions`, `GET /scheduling/availability`                       | Closest locations; windows                                                                            |
+| 1    | `GET /scheduling/no-free-time`                                                      | Why nothing is free there, and another location with a time (O3). Names no technician                 |
 | 1    | `POST /orders`, `PATCH /orders/{id}`, `POST /orders/{id}/submit`                    | Draft, edit, submit                                                                                   |
 | 1    | `POST /orders/{id}/documents`, `GET .../documents/{docId}/download`                 | Order documents (PDF, PNG, JPEG)                                                                      |
 | 1    | `GET /orders`, `GET /orders/{id}`                                                   | List and detail                                                                                       |

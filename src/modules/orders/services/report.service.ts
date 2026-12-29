@@ -53,6 +53,7 @@ import { OrderStore } from './order-store.service';
 import { loadReportImages } from './report-images';
 import { assertMaySign, licenceOf, ranTheTest } from './report-signer';
 import { buildReportPdf, type PdfSignature } from './report-pdf';
+import { orderForSigner } from './signer-view';
 
 const SEX_LABEL = { F: 'Female', M: 'Male', X: 'Not specified' } as const;
 /** Doctor's diagnosis, attestation, finalisation and report delivery (LLD §5.5). */
@@ -117,7 +118,9 @@ export class ReportService {
         m,
       );
     });
-    return toOrderDto(await this.store.load(this.ds.manager, user, id));
+    // L3: with the licence check, as when the order is opened, so the page keeps its warning.
+    const m = this.ds.manager;
+    return orderForSigner(m, user, await this.store.load(m, user, id));
   }
 
   async finalize(

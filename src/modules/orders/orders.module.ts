@@ -8,6 +8,7 @@ import { AvailabilityService } from './services/availability.service';
 import { BookingService } from './services/booking.service';
 import { DeliveryGateway } from './services/delivery.gateway';
 import { IntakeService } from './services/intake.service';
+import { NoFreeTimeService } from './services/no-free-time.service';
 import { OrderStore } from './services/order-store.service';
 import { OrderVersionsService } from './services/order-versions.service';
 import { OrdersService } from './services/orders.service';
@@ -29,6 +30,7 @@ import { TestingService } from './services/testing.service';
     OrderVersionsService,
     OrdersService,
     AvailabilityService,
+    NoFreeTimeService,
     BookingService,
     TestingService,
     ReportService,

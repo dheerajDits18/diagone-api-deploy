@@ -960,6 +960,22 @@ export interface CapacityWindow {
   free: number;
 }
 
+/**
+ * Why a location has no free time for a set of tests (GET /scheduling/no-free-time). `reason` is null
+ * when a time is free after all.
+ * - no_trained_technician: nobody there is trained in the tests named in `tests`.
+ * - no_technician_for_all: each test has someone, but nobody can do every one, and a visit has one technician.
+ * - fully_booked: someone can do them all, but is booked or away on every day looked at.
+ */
+export interface NoFreeTime {
+  reason:
+    'no_trained_technician' | 'no_technician_for_all' | 'fully_booked' | null;
+  /** Names of the tests nobody at the location is trained in. */
+  tests: string[];
+  /** Another location of the company with a free time for all the tests: same state first, then nearest. */
+  suggestion: DiagoneLocation | null;
+}
+
 export interface CapacityDay {
   date: ISODate;
   /** A closed day that still has visits. It has no free sessions. Closed days without visits are left out. */

@@ -2810,6 +2810,15 @@ describe('Diagone API (e2e)', () => {
       const warned = (await rachel.get(`/orders/${id}`)).body.data;
       expect(warned.signerCheck.code).toBe('LICENCE_INVALID');
       expect(warned.signerCheck.message).toContain('expired on 01/31/2020');
+      // Saving the draft answers with the same check, so the page keeps its warning.
+      const saved = await rachel
+        .put(`/orders/${id}/report`)
+        .send({ recommendation: 'Draft under an expired licence.' });
+      expectOk(saved);
+      expect(saved.body.data.report.recommendation).toBe(
+        'Draft under an expired licence.',
+      );
+      expect(saved.body.data.signerCheck).toEqual(warned.signerCheck);
       // Only a lab specialist is told; the referring doctor is not.
       expect(
         (await as('doctor').get(`/orders/${id}`)).body.data.signerCheck,
@@ -2822,6 +2831,12 @@ describe('Diagone API (e2e)', () => {
       expectOk(
         await as('owner').patch(`/users/${steinId}`).send({ licence: valid }),
       );
+      // With a valid licence the next save has no warning.
+      const cleared = await rachel
+        .put(`/orders/${id}/report`)
+        .send({ recommendation: '' });
+      expectOk(cleared);
+      expect(cleared.body.data.signerCheck).toBeUndefined();
 
       // The form's required fields still apply.
       expect(

@@ -27,6 +27,7 @@ import {
 import { WindowPickDto } from '../dto/common.dto';
 import { AvailabilityService } from '../services/availability.service';
 import { BookingService } from '../services/booking.service';
+import { NoFreeTimeService } from '../services/no-free-time.service';
 
 @ApiTags('Scheduling')
 @ApiBearerAuth()
@@ -35,6 +36,7 @@ export class SchedulingController {
   constructor(
     private readonly availability: AvailabilityService,
     private readonly booking: BookingService,
+    private readonly noFreeTime: NoFreeTimeService,
   ) {}
 
   @Get('scheduling/suggestions')
@@ -65,6 +67,30 @@ export class SchedulingController {
     @Query() q: AvailabilityQueryDto,
   ) {
     return this.availability.availability(
+      user,
+      q.locationId,
+      q.testIds,
+      q.from,
+      q.days ?? 10,
+      q.excludeOrderId,
+    );
+  }
+
+  @Get('scheduling/no-free-time')
+  @RequireAnyPermission(
+    'order:create',
+    'booking:confirm',
+    'booking:direct_book',
+  )
+  @ApiOperation({
+    summary:
+      'Why a location has no free time for these tests, and another location of the company that has one. Names no technician.',
+  })
+  whyNoFreeTime(
+    @CurrentUser() user: AuthUser,
+    @Query() q: AvailabilityQueryDto,
+  ) {
+    return this.noFreeTime.explain(
       user,
       q.locationId,
       q.testIds,
