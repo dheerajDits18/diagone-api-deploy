@@ -48,7 +48,13 @@ import type {
   TestInsuranceDto,
   UpdateOrderDto,
 } from '../dto/order.dto';
-import { documentDto, toOrderDto, type OrderDto } from '../order.mapper';
+import type { OrderSummary } from '../../../contracts/domain';
+import {
+  documentDto,
+  toOrderDto,
+  toOrderSummary,
+  type OrderDto,
+} from '../order.mapper';
 import {
   CANCELLABLE,
   assertTransition,
@@ -89,7 +95,10 @@ export class OrdersService {
     private readonly versions: OrderVersionsService,
   ) {}
 
-  async list(user: AuthUser, q: ListOrdersQueryDto): Promise<Paged<OrderDto>> {
+  async list(
+    user: AuthUser,
+    q: ListOrdersQueryDto,
+  ): Promise<Paged<OrderSummary>> {
     const qb = this.ds
       .getRepository(OrderEntity)
       .createQueryBuilder('o')
@@ -128,11 +137,7 @@ export class OrdersService {
     const orders = await this.store.loadMany(this.ds.manager, user, ids);
     const byId = new Map(orders.map((o) => [o.id, o]));
     return new Paged(
-      ids.map((id) => {
-        const order = toOrderDto(byId.get(id)!);
-        delete order.historyForm;
-        return order;
-      }),
+      ids.map((id) => toOrderSummary(byId.get(id)!)),
       total,
       q.limit,
       q.offset,

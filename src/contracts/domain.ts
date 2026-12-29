@@ -832,6 +832,35 @@ export interface Order {
   nextStep?: NextStep;
 }
 
+/**
+ * An order as `GET /orders` sends it: only what a list of orders shows. Signatures, notes, history,
+ * file details and the report's text come with the order itself. Every `Order` is also one of these.
+ */
+export interface OrderSummary extends Pick<
+  Order,
+  | 'id'
+  | 'orderNumber'
+  | 'status'
+  | 'practiceId'
+  | 'patientId'
+  | 'diagoneLocationId'
+  | 'createdAt'
+  | 'appointment'
+  | 'reportSigner'
+  | 'nextStep'
+> {
+  tests: (Pick<OrderTest, 'id' | 'testId' | 'status'> & {
+    test: Pick<OrderTestInfo, 'code' | 'name'>;
+    insurance: Pick<TestInsurance, 'result' | 'verifiedAt'>;
+  })[];
+  documents: Pick<OrderDocument, 'id' | 'kind'>[];
+  results?: Pick<ResultsSubmission, 'submittedAt' | 'dueDate' | 'dueStatus'>;
+  report?: Pick<
+    DiagnosisReport,
+    'attested' | 'finalizedAt' | 'signerKind' | 'deliveries'
+  >;
+}
+
 /* ----------------------------------------------------------------------------
  * Intake, billing, activity, notifications
  * ------------------------------------------------------------------------- */

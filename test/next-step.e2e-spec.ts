@@ -1,7 +1,9 @@
+import { PostgresQueryRunner } from 'typeorm/driver/postgres/PostgresQueryRunner.js';
+import { vi } from 'vitest';
 import { seedId as S } from '../src/common/utils/ids';
 import { addDays } from '../src/common/utils/dates';
 import { todayIn } from '../src/common/utils/time-zones';
-import type { TestProfile } from '../src/contracts/domain';
+import type { OrderSummary, TestProfile } from '../src/contracts/domain';
 import {
   AppointmentEntity,
   BookingHoldEntity,
@@ -25,7 +27,7 @@ describe('The next step of an order (e2e, NS1 to NS5)', () => {
   /** What a role is told, the same on the order and in the list. */
   const step = async (o: ApiOrder, who: Who) => {
     const one = (await v.get(o, who)).nextStep!;
-    const list = ok<ApiOrder[]>(await v.as(who).get('/orders?limit=200'));
+    const list = ok<OrderSummary[]>(await v.as(who).get('/orders?limit=200'));
     expect(list.find((x) => x.id === o.id)!.nextStep).toEqual(one);
     return [one.code, one.who, ...one.actions.map((a) => a.key)];
   };
@@ -201,5 +203,86 @@ describe('The next step of an order (e2e, NS1 to NS5)', () => {
     expect((await v.as('otherOwner').get(`/orders/${o.id}`)).status).toBe(404);
     const list = await v.as('otherOwner').get('/orders?limit=200');
     expect(JSON.stringify(list.body)).not.toContain(o.id);
+  });
+
+  it('a list holds only what it shows, and hides the same things as the order (NS7)', async () => {
+    const listed = async (o: ApiOrder, who: Who) =>
+      ok<OrderSummary[]>(await v.as(who).get('/orders?limit=200')).find(
+        (x) => x.id === o.id,
+      )!;
+    // Every value in the list is the one the order has.
+    const same = async (o: ApiOrder, who: Who) => {
+      const row = await listed(o, who);
+      expect(await v.get(o, who)).toMatchObject(row);
+      return row;
+    };
+    const o = await submitted(await v.visit());
+    const row = await same(o, 'doctor');
+    expect(Object.keys(row).sort()).toEqual(
+      [
+        'appointment',
+        'createdAt',
+        'diagoneLocationId',
+        'documents',
+        'id',
+        'nextStep',
+        'orderNumber',
+        'patientId',
+        'practiceId',
+        'report',
+        'reportSigner',
+        'results',
+        'status',
+        'tests',
+      ].sort(),
+    );
+    const text = JSON.stringify(row);
+    for (const heavy of [
+      'data:image',
+      'signature',
+      'medicalHistory',
+      'answers',
+    ])
+      expect(text).not.toContain(heavy);
+
+    // B8: a draft report is only for who writes it. O3: clinic staff never see the technician.
+    expect(row.report).toMatchObject({ attested: false });
+    const clinic = await same(o, 'clinic');
+    expect(clinic.report).toBeUndefined();
+    expect(clinic.appointment!.technicianId).toBeUndefined();
+    expect((await same(o, 'tech')).report).toBeUndefined();
+    expect((await same(o, 'ops')).appointment!.technicianId).toBe(
+      S('t_jordan'),
+    );
+
+    const findings = o.tests.map((t) => ({
+      orderTestId: t.id,
+      result: 'normal',
+      impression: '',
+    }));
+    ok(await v.finalize(o, { findings }));
+    const signed = await same(o, 'clinic');
+    expect(signed.report!.finalizedAt).toBeTruthy();
+    expect(signed.documents.map((d) => d.kind)).toContain('final_report');
+  });
+
+  it('a longer list takes no more queries (NS7)', async () => {
+    const queries = async () => {
+      const spy = vi.spyOn(PostgresQueryRunner.prototype, 'query');
+      const rows = ok<OrderSummary[]>(
+        await v.as('ops').get('/orders?limit=200'),
+      );
+      const sent = spy.mock.calls.length;
+      spy.mockRestore();
+      expect(sent).toBeGreaterThan(0);
+      return { sent, rows: rows.length };
+    };
+    const before = await queries();
+    await v.order();
+    await v.order();
+    expect(await queries()).toEqual({
+      sent: before.sent,
+      rows: before.rows + 2,
+    });
   });
 });

@@ -170,6 +170,16 @@ Added 29 Dec 2026. What it must do is in [frd.md](frd.md), section 7d.
 - **Insurance after a change of tests (F1):** changing the tests of a submitted order sets `new` or `insurance_verified` again from the tests. `POST /orders/{id}/confirm` also checks every test itself, and answers `INSURANCE_NOT_VERIFIED`.
 - **Release:** API first, then the frontend. There is no migration.
 
+### Lists of orders (NS7)
+
+Added 29 Dec 2026.
+
+- **Response:** `GET /orders` sends `OrderSummary` (in `domain.ts`), not the whole order: number, status, patient, practice, location, visit, test codes and insurance result, kinds of documents, results and due dates, report signing and delivery, and `nextStep`. Signatures, notes, history, file details and the report's text come only with `GET /orders/{id}`.
+- **Same names, same rules:** each field has the same name and value as on the order, so the response interceptor hides the same things (technicians, draft reports).
+- **Loading:** `OrderStore.loadMany` reads the columns named in `LIST_SELECT` (`order.mapper.ts`). Tests, documents and deliveries are read apart, because joining them repeats the order for every combination. To show something new in a list, add it to the select and to `OrderSummary`; a column that is not selected does not compile.
+- **Measured** on a local database with 1,007 made-up orders and pad signatures of about 16 KB. The whole list for operations (954 orders, five requests) went from 5.8 s and 37.6 MB to about 0.15 s and 1.3 MB.
+- **Release:** the frontend works with either API, so the order does not matter. There is no migration.
+
 ## 4. Faults to fix in the code
 
 These come from reading the code. "Needed by" is the date the plan depends on it.
