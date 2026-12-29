@@ -58,6 +58,7 @@ Where documents disagree, the Dated Plan wins. Where a document and the code dis
 - **Hand-written in the migration:** the `audit_event` append-only trigger and the two role triggers. Everything else is generated from the entities: `npm run typeorm -- schema:log` must report no changes.
 
 - **Closed modules (D4):** intake, billing, messages, tasks, notifications, the old dashboard and training are not registered and answer 404.
+- **Unfinished screens (SA14):** `GET` and `PATCH /admin/features` read and set `{ fax, invoice }`, kept in the `app_setting` row `features` (no row means off) and sent to every user as `SessionProfile.features`. In the frontend a route names its switch with `feature` in `lib/routes.ts`. The switches only show or hide screens: they still hold sample data, and the closed modules stay closed.
 
 ## 2. Order status
 
