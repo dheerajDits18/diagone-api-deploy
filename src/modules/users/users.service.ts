@@ -249,10 +249,14 @@ export class UsersService {
         if (u.role.kind === 'platform' && role.kind !== 'platform')
           await this.assertNotLastSuperAdmin(m, u.id);
         patch.roleId = role.id;
+        // A field that was not sent is still on the DTO, as undefined. It must not hide the saved link.
+        const sent = Object.fromEntries(
+          Object.entries(dto).filter(([, value]) => value !== undefined),
+        );
         this.assertScopeLinks(role, {
           ...u,
           ...userLocations(u.locations),
-          ...dto,
+          ...sent,
         } as UserFieldsDto);
       }
       if (dto.email && dto.email.toLowerCase() !== u.email) {

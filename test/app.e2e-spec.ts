@@ -2744,6 +2744,43 @@ describe('Diagone API (e2e)', () => {
       expect(u.body.data.licence).toBeUndefined();
     });
 
+    it('changes a role with only the changed fields sent, using the links the user already has', async () => {
+      const change = (user: string, body: object) =>
+        as('owner')
+          .patch(`/users/${S(user)}`)
+          .send(body);
+      const before = (await as('owner').get(`/users/${S('us_nora')}`)).body
+        .data;
+      expectOk(await change('us_nora', { locationIds: [S('dl_austin_n')] }));
+
+      // The web app leaves out a location that was already ticked, and an unchanged technician profile.
+      const lab = await change('us_nora', { roleKey: 'lab_specialist' });
+      expectOk(lab);
+      expect(lab.body.data).toMatchObject({
+        roleKey: 'lab_specialist',
+        locationIds: [S('dl_austin_n')],
+        technicianId: S('t_nora'),
+      });
+      const back = await change('us_nora', { roleKey: 'technician' });
+      expectOk(back);
+      expect(back.body.data).toMatchObject({
+        roleKey: 'technician',
+        technicianId: S('t_nora'),
+      });
+
+      // Still refused when the link is taken away in the same save, or was never there.
+      const none = await change('us_nora', {
+        roleKey: 'lab_specialist',
+        locationIds: [],
+      });
+      expect(none.status).toBe(400);
+      expect(none.body.message).toContain('at least one Diagone location');
+      const noProfile = await change('us_stein', { roleKey: 'technician' });
+      expect(noProfile.status).toBe(400);
+      expect(noProfile.body.message).toContain('technician profile');
+      expectOk(await change('us_nora', { locationIds: before.locationIds }));
+    });
+
     it('needs a valid licence to sign, then signs: the signer and licence come from the account, and the report never changes', async () => {
       const steinId = S('us_stein');
       const rachel = call(await token('rachel.stein@diagone.example'));
