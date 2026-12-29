@@ -362,6 +362,34 @@ describe('Order warnings and the visit day (e2e, NS8 to NS11, NS13, NS14)', () =
       expect(await warned(await confirm(moved), 'clinic')).toEqual([NOT_GIVEN]);
     });
 
+    it('asks again when the patient or the location changes, and not when they stay the same', async () => {
+      const o = await v.order([v.test.id]);
+      const same = {
+        patientId: o.patientId,
+        diagoneLocationId: o.diagoneLocationId,
+      };
+      const change = async (body: object) =>
+        ok(await v.as('ops').patch(`/orders/${o.id}`).send(body));
+      const patients = ok<{ id: string; practiceId: string }[]>(
+        await v.as('ops').get('/patients?limit=100'),
+      );
+      const other = patients.find(
+        (p) => p.practiceId === o.practiceId && p.id !== o.patientId,
+      )!;
+      for (const [body, field] of [
+        [{ patientId: other.id }, 'patientId'],
+        [{ diagoneLocationId: S('dl_austin_n') }, 'diagoneLocationId'],
+      ] as const) {
+        const given = ok(await give(o)).preparationGiven;
+        expect(given, field).toBeDefined();
+        expect((await change(same)).preparationGiven, field).toEqual(given);
+        const changed = await change(body);
+        expect(changed).toMatchObject(body);
+        expect(changed.preparationGiven, field).toBeUndefined();
+        await change(same);
+      }
+    });
+
     it('asks again when the tests change, and not when they stay the same', async () => {
       const o = await v.order([v.test.id]);
       const given = ok(await give(o, 'clinic', 'printed')).preparationGiven;
