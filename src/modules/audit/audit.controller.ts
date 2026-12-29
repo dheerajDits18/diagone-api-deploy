@@ -1,20 +1,60 @@
-import { Body, Controller, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiProperty, ApiPropertyOptional, ApiTags } from '@nestjs/swagger';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  Param,
+  Post,
+  Query,
+} from '@nestjs/common';
+import {
+  ApiBearerAuth,
+  ApiOperation,
+  ApiProperty,
+  ApiPropertyOptional,
+  ApiTags,
+} from '@nestjs/swagger';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { IsIn, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
+import {
+  IsIn,
+  IsOptional,
+  IsString,
+  Matches,
+  MaxLength,
+} from 'class-validator';
 import { DataSource } from 'typeorm';
 import type { AuthUser } from '../../common/auth-user';
-import { CurrentUser, RequireAnyPermission, RequirePermissions } from '../../common/decorators';
+import {
+  CurrentUser,
+  RequireAnyPermission,
+  RequirePermissions,
+} from '../../common/decorators';
 import { PaginationQueryDto } from '../../common/dto/pagination.dto';
 import { Paged } from '../../common/interceptors/response.interceptor';
 import { AuditService } from '../../core/audit.service';
 import { AuditEventEntity } from '../../database/entities';
 import { OrderStore } from '../orders/services/order-store.service';
 
-const CATEGORIES = ['order', 'booking', 'insurance', 'testing', 'signature', 'report', 'phi_access', 'intake', 'billing', 'session', 'admin', 'access_refused'];
+const CATEGORIES = [
+  'order',
+  'booking',
+  'insurance',
+  'testing',
+  'signature',
+  'report',
+  'phi_access',
+  'intake',
+  'billing',
+  'session',
+  'admin',
+  'access_refused',
+];
 
 class AuditQueryDto extends PaginationQueryDto {
-  @ApiPropertyOptional({ enum: CATEGORIES }) @IsOptional() @IsIn(CATEGORIES) category?: string;
+  @ApiPropertyOptional({ enum: CATEGORIES })
+  @IsOptional()
+  @IsIn(CATEGORIES)
+  category?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() entityId?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() actorUserId?: string;
 }
@@ -24,7 +64,9 @@ class RefusedScreenDto {
   @ApiProperty({ example: 'Orders' })
   @IsString()
   @MaxLength(60)
-  @Matches(/^[A-Za-z0-9 &'(),./-]+$/, { message: 'screen must be a screen title' })
+  @Matches(/^[A-Za-z0-9 &'(),./-]+$/, {
+    message: 'screen must be a screen title',
+  })
   screen!: string;
 }
 
@@ -45,8 +87,13 @@ export class AuditController {
    */
   @Post('audit/refusals')
   @HttpCode(201)
-  @ApiOperation({ summary: 'Record a screen the web app refused the signed-in user.' })
-  async refusedScreen(@CurrentUser() user: AuthUser, @Body() dto: RefusedScreenDto) {
+  @ApiOperation({
+    summary: 'Record a screen the web app refused the signed-in user.',
+  })
+  async refusedScreen(
+    @CurrentUser() user: AuthUser,
+    @Body() dto: RefusedScreenDto,
+  ) {
     await this.audit.log(user, {
       category: 'access_refused',
       action: 'Access refused',
@@ -61,19 +108,39 @@ export class AuditController {
   async list(@CurrentUser() user: AuthUser, @Query() q: AuditQueryDto) {
     // A company sees its own events; a Super Admin sees platform events (no company).
     const qb = this.ds.getRepository(AuditEventEntity).createQueryBuilder('e');
-    if (user.companyId) qb.where('e.companyId = :company', { company: user.companyId });
+    if (user.companyId)
+      qb.where('e.companyId = :company', { company: user.companyId });
     else qb.where('e.companyId IS NULL');
     if (q.category) qb.andWhere('e.category = :c', { c: q.category });
     if (q.entityId) qb.andWhere('e.entityId = :id', { id: q.entityId });
     if (q.actorUserId) qb.andWhere('e.actorUserId = :a', { a: q.actorUserId });
-    if (q.q) qb.andWhere('(e.action ILIKE :q OR e.detail ILIKE :q OR e.actorName ILIKE :q)', { q: `%${q.q}%` });
-    const [rows, total] = await qb.orderBy('e.at', 'DESC').skip(q.offset).take(q.limit).getManyAndCount();
-    return new Paged(await this.audit.toDtos(rows, user.companyId), total, q.limit, q.offset);
+    if (q.q)
+      qb.andWhere(
+        '(e.action ILIKE :q OR e.detail ILIKE :q OR e.actorName ILIKE :q)',
+        { q: `%${q.q}%` },
+      );
+    const [rows, total] = await qb
+      .orderBy('e.at', 'DESC')
+      .skip(q.offset)
+      .take(q.limit)
+      .getManyAndCount();
+    return new Paged(
+      await this.audit.toDtos(rows, user.companyId),
+      total,
+      q.limit,
+      q.offset,
+    );
   }
 
   @Get('orders/:id/activity')
-  @RequireAnyPermission('order:view_all', 'order:view_own_practice', 'order:view_assigned')
-  @ApiOperation({ summary: 'Activity for one order (PHI-access reads excluded).' })
+  @RequireAnyPermission(
+    'order:view_all',
+    'order:view_own_practice',
+    'order:view_assigned',
+  )
+  @ApiOperation({
+    summary: 'Activity for one order (PHI-access reads excluded).',
+  })
   async orderActivity(@CurrentUser() user: AuthUser, @Param('id') id: string) {
     await this.store.load(this.ds.manager, user, id);
     // Only the caller's company's events: another company's refused attempt on this ID stays theirs (Fix 2).
@@ -81,7 +148,9 @@ export class AuditController {
       .getRepository(AuditEventEntity)
       .createQueryBuilder('e')
       .where('e.entityId = :id', { id })
-      .andWhere('e.companyId IS NOT DISTINCT FROM :company', { company: user.companyId })
+      .andWhere('e.companyId IS NOT DISTINCT FROM :company', {
+        company: user.companyId,
+      })
       .andWhere("e.category <> 'phi_access'")
       .orderBy('e.at', 'DESC')
       .take(500)
