@@ -133,7 +133,7 @@ export class DiagnosisFormDto {
   @ApiPropertyOptional({
     type: [TestFindingDto],
     description:
-      'Orders on the per-test form only. A performed test left out keeps its saved finding.',
+      'One for each performed test. On the earlier fixed form, only for a test without a field of its own. A test left out keeps its saved finding.',
   })
   @IsOptional()
   @IsArray()

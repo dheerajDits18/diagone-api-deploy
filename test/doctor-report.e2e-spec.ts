@@ -274,18 +274,209 @@ describe("The doctor's report and Send back (e2e, TB5, TB6)", () => {
     });
   });
 
+  describe('every performed test needs a finding before signing', () => {
+    const optional = {
+      ...PROFILE,
+      report: { ...PROFILE.report, resultRequired: false },
+    };
+    /** An order whose company test may be signed without choosing normal or abnormal. */
+    const unticked = async (profile: TestProfile = optional) => {
+      await v.publish(profile);
+      const o = await submitted();
+      await v.publish(PROFILE);
+      return o;
+    };
+
+    it('names the test without one, and signs once it is filled in', async () => {
+      const o = await submitted();
+      const filled = [finding(o, v.test.id, 'normal')];
+      expect(
+        await refused(
+          v.finalize(o, { findings: filled }),
+          400,
+          'Add a finding for Calorics before signing.',
+        ),
+      ).toEqual({ fields: [], orderTestIds: [v.testOf(o, cal).id] });
+      await refused(
+        v.finalize(o, { recommendation: '' }),
+        400,
+        'Add a finding for Head Impulse and Calorics before signing. Complete',
+      );
+      // Writing is not enough where a choice is required.
+      const written = finding(o, cal, null, 'Looks fine');
+      await refused(
+        v.finalize(o, { findings: [...filled, written] }),
+        400,
+        'Calorics',
+      );
+      // A draft with an empty finding still saves.
+      ok(await save(o, { findings: [...filled, finding(o, cal, null)] }));
+      ok(await v.finalize(o, { findings: [finding(o, cal, 'abnormal')] }));
+    });
+
+    it('without a required choice, a written impression will do but nothing will not', async () => {
+      const o = await unticked();
+      const cals = finding(o, cal, 'normal');
+      const name = 'Add a finding for Head Impulse before signing.';
+      // The report's own fixed wording is not a finding.
+      expect(v.testOf(o).record!.wording.text).toBe('Tested in six canals.');
+      await refused(v.finalize(o, { findings: [cals] }), 400, name);
+      const blank = finding(o, v.test.id, null, '  ');
+      await refused(v.finalize(o, { findings: [cals, blank] }), 400, name);
+      const written = finding(o, v.test.id, null, 'Reduced gain');
+      const signed = ok(await v.finalize(o, { findings: [cals, written] }));
+      expect(await v.reportText(signed)).toContain('Reduced gain');
+    });
+
+    it('needs the choice when the report leaves the impression out', async () => {
+      const parts = reportParts(PROFILE.report).map((p) => ({
+        ...p,
+        isOn: p.kind !== 'impression',
+      }));
+      const o = await unticked({
+        ...optional,
+        report: { ...optional.report, parts },
+      });
+      const given = (result: TestFinding['result']) => ({
+        findings: [
+          finding(o, cal, 'normal'),
+          finding(o, v.test.id, result, 'Never printed'),
+        ],
+      });
+      await refused(v.finalize(o, given(null)), 400, 'Head Impulse');
+      ok(await v.finalize(o, given('normal')));
+    });
+
+    it('a test that was not performed needs a reason, not a finding', async () => {
+      const o = await v.visit();
+      ok(await v.outcome(o, v.test.id, recorded(1)));
+      await refused(v.outcome(o, cal, { status: 'skipped' }), 400, 'reason');
+      ok(
+        await v.outcome(o, cal, {
+          status: 'declined',
+          declination: {
+            reason: 'Patient refused',
+            explanation: 'Dizzy',
+            signature: v.signatures()[0],
+          },
+        }),
+      );
+      // Skipping a declined test keeps the reason and the patient's signature.
+      const skipped = ok(await v.outcome(o, cal, { status: 'skipped' }));
+      expect(v.testOf(skipped, cal)).toMatchObject({
+        status: 'skipped',
+        declination: { reason: 'Patient refused', explanation: 'Dizzy' },
+      });
+      ok(await v.upload(o));
+      ok(await v.sign(o));
+      ok(await v.submit(o));
+      await refused(v.finalize(o, {}), 400, 'for Head Impulse before');
+      const signed = ok(
+        await v.finalize(o, { findings: [finding(o, v.test.id, 'normal')] }),
+      );
+      expect(await v.reportText(signed)).toContain('Patient refused. Dizzy');
+    });
+  });
+
   describe('orders placed before the per-test form', () => {
+    /** An old order with every one of these tests performed, except the skipped one. */
+    const performedOld = async (ids: string[], skipped?: string) => {
+      // The seeded clinic does not offer every standard test.
+      for (const id of ids.filter((x) => x !== cal))
+        ok(
+          await v
+            .as('owner')
+            .put(`/company/tests/${id}/availability`)
+            .send({
+              clinics: [{ practiceId: S('pr_lakeside'), price: 10000 }],
+              technicianIds: [S('t_jordan')],
+            }),
+        );
+      const o = await v.visit(await older(ids));
+      for (const id of ids) {
+        ok(
+          await v.outcome(
+            o,
+            id,
+            id === skipped
+              ? {
+                  status: 'skipped',
+                  declination: {
+                    reason: 'Patient refused',
+                    explanation: 'Dizzy',
+                    signature: v.signatures()[0],
+                  },
+                }
+              : { status: 'performed' },
+          ),
+        );
+        if (id !== skipped) ok(await v.upload(o, id));
+      }
+      ok(await v.sign(o));
+      ok(await v.submit(o));
+      return v.get(o, 'doctor');
+    };
+
+    it('need a finding for each performed test, in its field or its own entry', async () => {
+      const [tymp, oae] = [S('tymp'), S('oae')];
+      const o = await performedOld([cal, tymp, oae]);
+      expect(o.reportForm?.format).toBe('fixed');
+      const cals = finding(o, cal, 'abnormal', 'Weak on the left');
+      // Tympanometry has a field, so it takes no entry; an OAE tick is not a finding.
+      await refused(save(o, { findings: [finding(o, tymp, 'normal')] }), 400);
+      expect(
+        await refused(
+          v.finalize(o, { oaeInterpretation: true, findings: [cals] }),
+          400,
+          'Add a finding for Tympanometry & Reflexes and Otoacoustic Emissions before signing.',
+        ),
+      ).toEqual({
+        fields: [],
+        orderTestIds: expect.arrayContaining([
+          v.testOf(o, tymp).id,
+          v.testOf(o, oae).id,
+        ]),
+      });
+      const draft = ok(
+        await save(o, { findings: [cals, finding(o, oae, null)] }),
+      );
+      expect(found(draft, cal)?.impression).toBe('Weak on the left');
+      const signed = ok(
+        await v.finalize(o, {
+          tympInterpretation: true,
+          tympResult: 'normal',
+          findings: [finding(o, oae, 'normal')],
+        }),
+      );
+      const text = await v.reportText(signed);
+      for (const needle of ['Calorics result', 'Weak on the left'])
+        expect(text, needle).toContain(needle);
+    });
+
+    it('show why a skipped test was not performed, and sign without it', async () => {
+      const oae = S('oae');
+      const o = await performedOld([cal, oae], oae);
+      const signed = ok(
+        await v.finalize(o, { findings: [finding(o, cal, 'normal')] }),
+      );
+      expect(await v.reportText(signed)).toContain(
+        'Skipped: Patient refused (Dizzy)',
+      );
+    });
+
     it('keep the fixed form and have no Send back', async () => {
       const o = await submitted(await older());
       expect(o.reportForm?.format).toBe('fixed');
-      await refused(save(o, { findings: both(o) }), 400);
       await refused(sendBack(o, correct(o)), 409, 'earlier report form');
+      const findings = both(o);
       const missing = await refused(
-        v.finalize(o, { ctsibInterpretation: true }),
+        v.finalize(o, { ctsibInterpretation: true, findings }),
         400,
       );
       expect(missing).toEqual({ fields: ['ctsibResult'] });
-      const signed = ok(await v.finalize(o, { ctsibResult: 'abnormal' }));
+      const signed = ok(
+        await v.finalize(o, { ctsibResult: 'abnormal', findings }),
+      );
       expect(signed.report!.ctsibResult).toBe('abnormal');
       const text = await v.reportText(signed);
       expect(text).toContain('CTSIB result');

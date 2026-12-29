@@ -124,6 +124,23 @@ describe("The lab's own specialist sends back and signs (e2e, L1 to L5)", () => 
     // A resubmitted report keeps its signer.
     expect(again.report?.signerKind).toBe('lab_specialist');
 
+    // The same rule as for the referring doctor: every performed test needs a finding.
+    const early = await rachel()
+      .post(`/orders/${o.id}/report/finalize`)
+      .send({
+        attested: true,
+        medicalHistory: 'Vertigo',
+        cstResult: 'normal',
+        recommendation: 'Rest',
+        signature: { signerName: 'x', signerRole: 'doctor', image: null },
+        findings: [finding(again, v.test.id, 'normal')],
+        correctionsSeen: 1,
+      });
+    expect(early.status).toBe(400);
+    expect(early.body.message).toBe(
+      'Add a finding for Calorics before signing.',
+    );
+
     const signed = ok<ApiOrder>(
       await rachel()
         .post(`/orders/${o.id}/report/finalize`)

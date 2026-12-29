@@ -268,19 +268,32 @@ export class TestingService {
           'VALIDATION_FAILED',
           'A declined test needs a reason, explanation and the patient’s signature.',
         );
+      // The report shows why a test was not performed, so a skipped one keeps the reason it was declined for.
+      const keepsReason =
+        dto.status === 'skipped' && !dto.declination && !!t.declineReason;
+      if (dto.status === 'skipped' && !dto.declination && !keepsReason)
+        throw badRequest(
+          'VALIDATION_FAILED',
+          'A skipped test needs a reason, explanation and the patient’s signature.',
+        );
       const { code } = t.test;
       const recorded = await this.recorded(m, o, t, dto);
-      await m.getRepository(SignatureEntity).delete({
-        orderId: o.id,
-        orderTestId: t.id,
-        purpose: 'declination',
-        locked: false,
-      });
+      if (!keepsReason)
+        await m.getRepository(SignatureEntity).delete({
+          orderId: o.id,
+          orderTestId: t.id,
+          purpose: 'declination',
+          locked: false,
+        });
       await m.getRepository(OrderTestEntity).update(t.id, {
         ...recorded,
         notes: dto.notes ?? t.notes,
-        declineReason: dto.declination?.reason ?? null,
-        declineExplanation: dto.declination?.explanation ?? null,
+        ...(keepsReason
+          ? {}
+          : {
+              declineReason: dto.declination?.reason ?? null,
+              declineExplanation: dto.declination?.explanation ?? null,
+            }),
         resolvedAt: dto.status === 'pending' ? null : new Date(),
       } as never);
       // Signatures cover what was recorded, so a change to it needs new ones.

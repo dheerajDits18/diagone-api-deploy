@@ -4,14 +4,16 @@ import {
   EMPTY_DIAGNOSIS,
   mergeFindings,
   missingFields,
-  missingResults,
   pickForm,
+  refusalMessage,
   signedReport,
+  testsWithoutFinding,
 } from './report-form';
 
 const test = (id: string, status = 'performed', resultRequired = true) => ({
   id,
   status,
+  test: { code: id },
   position: id.charCodeAt(0),
   testVersion: { profile: { report: { resultRequired } } },
 });
@@ -68,18 +70,77 @@ describe('the per-test report form', () => {
     expect(mergeFindings(order(), [], [finding('x')])).toBeNull();
     expect(mergeFindings(order(), [], [finding('c')])).toBeNull();
     expect(mergeFindings(order(), [], [finding('a'), finding('a')])).toBeNull();
-    const fixed = order({ reportFormat: 'fixed' });
-    expect(mergeFindings(fixed, [], [finding('a')])).toBeNull();
-    expect(mergeFindings(fixed, [], [])).toEqual([]);
   });
 
-  it('asks for a result only where the company requires one', () => {
-    expect(missingResults(order(), [finding('a'), finding('b')])).toEqual([
-      'b',
-    ]);
+  const open = (o: OrderEntity, ...findings: ReturnType<typeof finding>[]) =>
+    testsWithoutFinding(o, EMPTY_DIAGNOSIS, findings).map((t) => t.id);
+
+  it('asks for a finding for every performed test, and a choice where the company requires one', () => {
+    // a: the choice may be left out. b: it may not. c: declined.
+    expect(open(order(), finding('a'), finding('b'))).toEqual(['a', 'b']);
+    expect(open(order())).toEqual(['a', 'b']);
+    const written = [finding('a', null, 'Text'), finding('b', null, 'Text')];
+    expect(open(order(), ...written)).toEqual(['b']);
+    const chosen = [finding('a', 'normal'), finding('b', 'abnormal')];
+    expect(open(order(), ...chosen)).toEqual([]);
     expect(
-      missingResults(order(), [finding('a'), finding('b', 'abnormal')]),
-    ).toEqual([]);
+      open(order(), finding('a', null, ' \n '), finding('b', 'normal')),
+    ).toEqual(['a']);
+  });
+
+  describe('on the fixed form', () => {
+    const coded = (code: string, status = 'performed') => ({
+      ...test(code, status),
+      test: { code },
+    });
+    const fixed = (...tests: object[]) =>
+      order({ reportFormat: 'fixed', tests });
+
+    it('reads the finding of a test from its field, when it has one', () => {
+      const fields = {
+        CTSIB: 'ctsibResult',
+        Tymp: 'tympResult',
+        ABR: 'abrResult',
+        oVEMP: 'ovempResult',
+        ECochG: 'ecochgImpression',
+      };
+      for (const [code, field] of Object.entries(fields)) {
+        const o = fixed(coded(code));
+        expect(open(o), code).toEqual([code]);
+        const form = { ...EMPTY_DIAGNOSIS, [field]: 'normal' };
+        expect(testsWithoutFinding(o, form, []), code).toEqual([]);
+        expect(mergeFindings(o, [], []), code).toEqual([]);
+        expect(mergeFindings(o, [], [finding(code)]), code).toBeNull();
+      }
+    });
+
+    it('gives every other test an entry of its own. A tick is not a finding', () => {
+      for (const code of ['Calorics', 'cVEMP', 'AHR', 'OAE']) {
+        const o = fixed(coded(code), coded('x', 'skipped'));
+        expect(mergeFindings(o, [], []), code).toEqual([finding(code)]);
+        const ticked = { ...EMPTY_DIAGNOSIS, oaeInterpretation: true };
+        expect(testsWithoutFinding(o, ticked, []), code).toHaveLength(1);
+        expect(open(o, finding(code, 'normal')), code).toEqual([]);
+      }
+    });
+
+    it('names a performed test once, not its field as well', () => {
+      const form = { ...EMPTY_DIAGNOSIS, ctsibInterpretation: true };
+      expect(missingFields(fixed(coded('CTSIB')), form)).not.toContain(
+        'ctsibResult',
+      );
+      expect(missingFields(fixed(coded('OAE')), form)).toContain('ctsibResult');
+    });
+  });
+
+  it('names every test in the refusal', () => {
+    expect(refusalMessage(['Calorics'], false)).toBe(
+      'Add a finding for Calorics before signing.',
+    );
+    expect(refusalMessage(['A', 'B', 'C'], true)).toBe(
+      'Add a finding for A, B and C before signing. Complete the other required fields too.',
+    );
+    expect(refusalMessage([], true)).toContain('required fields');
   });
 
   it('the signature covers values, limits, test versions, findings and corrections', () => {
@@ -109,8 +170,14 @@ describe('the per-test report form', () => {
       signed({}, 'abnormal'),
     ];
     expect(new Set(all).size).toBe(all.length);
-    // The fixed form signs what it always did.
+    // The fixed form also signs the findings of the tests it has no field for.
     expect(JSON.parse(signed({}, 'normal', 'fixed'))).toEqual({
+      form: EMPTY_DIAGNOSIS,
+      version: 1,
+      findings: [finding('a', 'normal')],
+    });
+    const o = order({ reportFormat: 'fixed' });
+    expect(signedReport(o, 1, EMPTY_DIAGNOSIS, [])).toEqual({
       form: EMPTY_DIAGNOSIS,
       version: 1,
     });
