@@ -17,6 +17,7 @@ import {
   Min,
   ValidateNested,
 } from 'class-validator';
+import { PageQueryDto } from '../../common/dto/pagination.dto';
 import { AddressDto } from '../patients/patient.dto';
 
 const PHONE = /^[\d\s()+\-.]{7,20}$/;
@@ -147,6 +148,10 @@ export class ContactDto {
   @ValidateNested()
   @Type(() => NotifyPrefsDto)
   notify!: NotifyPrefsDto;
+}
+
+export class ListProvidersQueryDto extends PageQueryDto {
+  @ApiPropertyOptional() @IsOptional() @IsString() practiceId?: string;
 }
 
 export class ProviderDto {

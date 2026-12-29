@@ -16,7 +16,9 @@ import {
   type RoleKind,
 } from '../../contracts/rbac';
 import { assertPlatformAdmin, type AuthUser } from '../../common/auth-user';
+import type { PageQueryDto } from '../../common/dto/pagination.dto';
 import { badRequest, conflict, forbidden, notFound } from '../../common/errors';
+import { Paged } from '../../common/interceptors/response.interceptor';
 import { newId } from '../../common/utils/ids';
 import { AuditService } from '../../core/audit.service';
 import {
@@ -99,25 +101,33 @@ export class RbacService implements OnApplicationBootstrap {
   /** In a company, user counts are that company's users; in the platform view, every user of each role. */
   async listRoles(
     set: RoleSet,
-  ): Promise<(RoleDefinition & { userCount: number })[]> {
+    q: PageQueryDto,
+  ): Promise<Paged<RoleDefinition & { userCount: number }>> {
     const counts = this.users
       .createQueryBuilder('u')
       .select('u.roleId', 'roleId')
       .addSelect('COUNT(*)::int', 'n');
     if (set) counts.where('u.companyId = :set', { set });
-    const [rows, n] = await Promise.all([
-      this.roles.find({
+    const [[rows, total], n] = await Promise.all([
+      this.roles.findAndCount({
         where: visible(set),
         relations: { permissions: true },
-        order: { builtIn: 'DESC', createdAt: 'ASC' },
+        order: { builtIn: 'DESC', createdAt: 'ASC', id: 'ASC' },
+        skip: q.offset,
+        take: q.limit,
       }),
       counts.groupBy('u.roleId').getRawMany<{ roleId: string; n: number }>(),
     ]);
     const byRole = new Map(n.map((c) => [c.roleId, c.n]));
-    return rows.map((r) => ({
-      ...toRoleDefinition(r),
-      userCount: byRole.get(r.id) ?? 0,
-    }));
+    return new Paged(
+      rows.map((r) => ({
+        ...toRoleDefinition(r),
+        userCount: byRole.get(r.id) ?? 0,
+      })),
+      total,
+      q.limit,
+      q.offset,
+    );
   }
 
   async getRole(set: RoleSet, key: string): Promise<RoleDefinition> {

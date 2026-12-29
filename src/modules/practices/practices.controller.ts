@@ -25,12 +25,14 @@ import {
   RequireAnyPermission,
   RequirePermissions,
 } from '../../common/decorators';
+import { PageQueryDto } from '../../common/dto/pagination.dto';
 import { DOCUMENT_TYPES, uploadOptions } from '../../common/upload';
 import type { DocumentKind } from '../../database/entities';
 import {
   BundleDto,
   ContactDto,
   CreatePracticeDto,
+  ListProvidersQueryDto,
   PanelEntryPatchDto,
   PracticeLocationDto,
   ProviderDto,
@@ -59,8 +61,8 @@ export class PracticesController {
     summary:
       'Practices in scope (practice users see their own) with locations, panel, bundles, contacts and documents.',
   })
-  list(@CurrentUser() user: AuthUser) {
-    return this.practices.list(user);
+  list(@CurrentUser() user: AuthUser, @Query() q: PageQueryDto) {
+    return this.practices.list(user, q);
   }
 
   @Get('practices/:id')
@@ -153,11 +155,8 @@ export class PracticesController {
   @ApiOperation({
     summary: 'Referring providers (practice users see their own practice).',
   })
-  providers(
-    @CurrentUser() user: AuthUser,
-    @Query('practiceId') practiceId?: string,
-  ) {
-    return this.practices.listProviders(user, practiceId);
+  providers(@CurrentUser() user: AuthUser, @Query() q: ListProvidersQueryDto) {
+    return this.practices.listProviders(user, q);
   }
 
   @Post('providers')

@@ -22,6 +22,7 @@ import {
   ConfirmBookingDto,
   CreateSlotConfigDto,
   EligibleQueryDto,
+  ListSlotConfigsQueryDto,
   MoveToTodayDto,
   SuggestionsQueryDto,
 } from '../dto/booking.dto';
@@ -197,9 +198,9 @@ export class SchedulingController {
   @RequirePermissions('schedule:view')
   listSlotConfigs(
     @CurrentUser() user: AuthUser,
-    @Query('locationId') locationId?: string,
+    @Query() q: ListSlotConfigsQueryDto,
   ) {
-    return this.booking.listSlotConfigs(user, locationId);
+    return this.booking.listSlotConfigs(user, q);
   }
 
   @Post('slot-configs')

@@ -7,6 +7,7 @@ import {
   Patch,
   Post,
   Put,
+  Query,
   Res,
   StreamableFile,
   UploadedFile,
@@ -23,6 +24,7 @@ import {
 import type { Response } from 'express';
 import type { AuthUser } from '../../common/auth-user';
 import { CurrentUser, RequirePermissions } from '../../common/decorators';
+import { PageQueryDto } from '../../common/dto/pagination.dto';
 import { FileTypePipe, uploadOptions } from '../../common/upload';
 import { CompanyFormsService } from './company-forms.service';
 import { CompanyTestsService } from './company-tests.service';
@@ -61,8 +63,8 @@ export class TestBuilderController {
   @ApiOperation({
     summary: "Your company's tests: Diagone's standard ones and your own.",
   })
-  list(@CurrentUser() user: AuthUser) {
-    return this.tests.list(user);
+  list(@CurrentUser() user: AuthUser, @Query() q: PageQueryDto) {
+    return this.tests.list(user, q);
   }
 
   @Post('tests')

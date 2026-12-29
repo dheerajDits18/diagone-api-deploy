@@ -29,7 +29,10 @@ import {
   RequireAnyPermission,
   RequirePermissions,
 } from '../../common/decorators';
-import { PaginationQueryDto } from '../../common/dto/pagination.dto';
+import {
+  PageQueryDto,
+  PaginationQueryDto,
+} from '../../common/dto/pagination.dto';
 import { Paged } from '../../common/interceptors/response.interceptor';
 import { AuditService } from '../../core/audit.service';
 import { AuditEventEntity } from '../../database/entities';
@@ -141,10 +144,14 @@ export class AuditController {
   @ApiOperation({
     summary: 'Activity for one order (PHI-access reads excluded).',
   })
-  async orderActivity(@CurrentUser() user: AuthUser, @Param('id') id: string) {
+  async orderActivity(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Query() q: PageQueryDto,
+  ) {
     await this.store.load(this.ds.manager, user, id);
     // Only the caller's company's events: another company's refused attempt on this ID stays theirs (Fix 2).
-    const rows = await this.ds
+    const [rows, total] = await this.ds
       .getRepository(AuditEventEntity)
       .createQueryBuilder('e')
       .where('e.entityId = :id', { id })
@@ -153,8 +160,15 @@ export class AuditController {
       })
       .andWhere("e.category <> 'phi_access'")
       .orderBy('e.at', 'DESC')
-      .take(500)
-      .getMany();
-    return this.audit.toDtos(rows, user.companyId);
+      .addOrderBy('e.id', 'DESC')
+      .skip(q.offset)
+      .take(q.limit)
+      .getManyAndCount();
+    return new Paged(
+      await this.audit.toDtos(rows, user.companyId),
+      total,
+      q.limit,
+      q.offset,
+    );
   }
 }

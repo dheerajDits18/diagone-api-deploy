@@ -7,7 +7,9 @@ import {
   hasPermission,
   type AuthUser,
 } from '../../common/auth-user';
+import type { PageQueryDto } from '../../common/dto/pagination.dto';
 import { badRequest, conflict, forbidden, notFound } from '../../common/errors';
+import { Paged } from '../../common/interceptors/response.interceptor';
 import { NO_ID, newId } from '../../common/utils/ids';
 import {
   AccessPolicyService,
@@ -32,6 +34,7 @@ import type {
   BundleDto,
   ContactDto,
   CreatePracticeDto,
+  ListProvidersQueryDto,
   PanelEntryPatchDto,
   PracticeLocationDto,
   ProviderDto,
@@ -162,19 +165,28 @@ export class PracticesService {
       .find({ order: { createdAt: 'ASC' } });
   }
 
-  async list(user: AuthUser): Promise<Practice[]> {
+  async list(user: AuthUser, q: PageQueryDto): Promise<Paged<Practice>> {
     const company = companyKey(user);
     const where =
       user.scope === 'practice' && !user.isSuperAdmin
         ? { id: user.practiceId ?? NO_ID, companyId: company }
         : { companyId: company };
-    const [rows, tests] = await Promise.all([
-      this.ds
-        .getRepository(PracticeEntity)
-        .find({ where, relations: RELATIONS, order: { name: 'ASC' } }),
+    const [[rows, total], tests] = await Promise.all([
+      this.ds.getRepository(PracticeEntity).findAndCount({
+        where,
+        relations: RELATIONS,
+        order: { name: 'ASC', id: 'ASC' },
+        skip: q.offset,
+        take: q.limit,
+      }),
       this.tests(),
     ]);
-    return rows.map((p) => practiceDto(p, tests));
+    return new Paged(
+      rows.map((p) => practiceDto(p, tests)),
+      total,
+      q.limit,
+      q.offset,
+    );
   }
 
   async get(user: AuthUser, id: string): Promise<Practice> {
@@ -524,20 +536,24 @@ export class PracticesService {
 
   async listProviders(
     user: AuthUser,
-    practiceId?: string,
-  ): Promise<ReferringProvider[]> {
+    q: ListProvidersQueryDto,
+  ): Promise<Paged<ReferringProvider>> {
     const scoped =
       user.scope === 'practice' && !user.isSuperAdmin
         ? (user.practiceId ?? NO_ID)
-        : practiceId;
+        : q.practiceId;
     const company = companyKey(user);
-    const rows = await this.ds.getRepository(ReferringProviderEntity).find({
-      where: scoped
-        ? { practiceId: scoped, companyId: company }
-        : { companyId: company },
-      order: { name: 'ASC' },
-    });
-    return rows.map(providerDto);
+    const [rows, total] = await this.ds
+      .getRepository(ReferringProviderEntity)
+      .findAndCount({
+        where: scoped
+          ? { practiceId: scoped, companyId: company }
+          : { companyId: company },
+        order: { name: 'ASC', id: 'ASC' },
+        skip: q.offset,
+        take: q.limit,
+      });
+    return new Paged(rows.map(providerDto), total, q.limit, q.offset);
   }
 
   async addProvider(
