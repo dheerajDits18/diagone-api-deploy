@@ -18,7 +18,10 @@ import {
 import {
   AppointmentRecordEntity,
   DiagoneLocationEntity,
+  DocumentEntity,
   OrderEntity,
+  OrderTestEntity,
+  ReportDeliveryEntity,
   ReportFindingEntity,
   ResultRevisionEntity,
   SignatureEntity,
@@ -29,11 +32,27 @@ import {
 } from '../../../database/entities';
 import type { SignatureInputDto } from '../dto/common.dto';
 import { nextStepOf } from '../next-step';
-import { ORDER_RELATIONS } from '../order.mapper';
+import {
+  LIST_DOCUMENT_SELECT,
+  LIST_SELECT,
+  LIST_TEST_SELECT,
+  ORDER_RELATIONS,
+  type ListedOrder,
+} from '../order.mapper';
 import { licenceOf, ranTheTest, signerCheck } from './report-signer';
 
 /** Visits that still hold their time. */
 const STANDING = new Set(['requested', 'scheduled', 'in_progress']);
+
+function groupBy<T, K>(rows: T[], keyOf: (row: T) => K): Map<K, T[]> {
+  const groups = new Map<K, T[]>();
+  for (const row of rows) {
+    const group = groups.get(keyOf(row));
+    if (group) group.push(row);
+    else groups.set(keyOf(row), [row]);
+  }
+  return groups;
+}
 
 /** Shared loading, locking and history helpers for every order workflow. */
 @Injectable()
@@ -149,16 +168,45 @@ export class OrderStore {
     });
   }
 
-  /** Orders by id with all children, for a list the caller has already limited to its scope. */
+  /**
+   * Orders by id with only what a list shows (`LIST_SELECT`), for a list the caller has already limited
+   * to its scope. The number of queries does not grow with the number of orders.
+   */
   async loadMany(
     m: EntityManager,
     user: AuthUser,
     ids: string[],
-  ): Promise<OrderEntity[]> {
+  ): Promise<ListedOrder[]> {
     if (!ids.length) return [];
-    const orders = await m
-      .getRepository(OrderEntity)
-      .find({ where: { id: In(ids) }, relations: ORDER_RELATIONS });
+    const orderId = In(ids);
+    const [rows, tests, documents, deliveries] = await Promise.all([
+      m.getRepository(OrderEntity).find({
+        where: { id: orderId },
+        relations: { appointment: true, hold: true, report: true },
+        select: LIST_SELECT,
+      }),
+      m
+        .getRepository(OrderTestEntity)
+        .find({ where: { orderId }, select: LIST_TEST_SELECT }),
+      m
+        .getRepository(DocumentEntity)
+        .find({ where: { orderId }, select: LIST_DOCUMENT_SELECT }),
+      m
+        .getRepository(ReportDeliveryEntity)
+        .find({ where: { report: { orderId } } }),
+    ]);
+    const testsOf = groupBy(tests, (t) => t.orderId);
+    const documentsOf = groupBy(documents, (d) => d.orderId);
+    const deliveriesOf = groupBy(deliveries, (d) => d.reportId);
+    const orders: ListedOrder[] = rows.map((o) => ({
+      ...o,
+      tests: testsOf.get(o.id) ?? [],
+      documents: documentsOf.get(o.id) ?? [],
+      report: o.report && {
+        ...o.report,
+        deliveries: deliveriesOf.get(o.report.id) ?? [],
+      },
+    }));
     await this.addTestDetails(m, orders);
     await this.addDateMarks(m, orders);
     await this.addNextSteps(m, user, orders);
@@ -168,7 +216,7 @@ export class OrderStore {
   /** Marks reports that are nearly late or late, and visits whose day was closed after booking. */
   private async addDateMarks(
     m: EntityManager,
-    orders: OrderEntity[],
+    orders: ListedOrder[],
   ): Promise<void> {
     const locations = await m.getRepository(DiagoneLocationEntity).find({
       where: { id: In(orders.map((o) => o.diagoneLocationId)) },
@@ -197,7 +245,7 @@ export class OrderStore {
   private async addNextSteps(
     m: EntityManager,
     user: AuthUser,
-    orders: OrderEntity[],
+    orders: ListedOrder[],
   ): Promise<void> {
     const toSign = hasPermission(user, 'report:sign_lab')
       ? orders.filter(
@@ -234,7 +282,7 @@ export class OrderStore {
    */
   private async addTestDetails(
     m: EntityManager,
-    orders: OrderEntity[],
+    orders: ListedOrder[],
     withProfile = false,
   ): Promise<void> {
     const all = orders.flatMap((o) => o.tests);

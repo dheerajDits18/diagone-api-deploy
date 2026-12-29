@@ -232,14 +232,15 @@ Added 29 Dec 2026. This replaces the sample dashboards of every company role.
 
 Added 29 Dec 2026, Anirudh. Built in steps; the table lists what works now. Where the older sections disagree, this one wins.
 
-| ID  | Requirement                                                                                                                                            | How to check                                          | API today |
-| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------- | --------- |
-| NS1 | Every order has one next step, with who has to do it, by fixed rules in the API. No AI, and no screen works it out for itself.                         | Read an order in each status                          | Yes       |
-| NS2 | The step comes with buttons only for what the signed-in person's role may do. Everyone else sees who they are waiting for.                             | Read the same order as operations and as clinic staff | Yes       |
-| NS3 | The order page, the lists and the reply to every change give the same step for the same person.                                                        | Compare the list with the order                       | Yes       |
-| NS4 | "Today" is the date at the order's location.                                                                                                           | Compare a location in another time zone               | Yes       |
-| NS5 | The step names a role, never a technician. Clinic staff are not told that results were sent back: they read "The technician is finishing the results". | Send results back; read the order as clinic staff     | Yes       |
-| NS6 | The order page shows the step at the top, with its buttons.                                                                                            | Take an order from draft to signed                    | Yes       |
+| ID  | Requirement                                                                                                                                                  | How to check                                          | API today |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------- | --------- |
+| NS1 | Every order has one next step, with who has to do it, by fixed rules in the API. No AI, and no screen works it out for itself.                               | Read an order in each status                          | Yes       |
+| NS2 | The step comes with buttons only for what the signed-in person's role may do. Everyone else sees who they are waiting for.                                   | Read the same order as operations and as clinic staff | Yes       |
+| NS3 | The order page, the lists and the reply to every change give the same step for the same person.                                                              | Compare the list with the order                       | Yes       |
+| NS4 | "Today" is the date at the order's location.                                                                                                                 | Compare a location in another time zone               | Yes       |
+| NS5 | The step names a role, never a technician. Clinic staff are not told that results were sent back: they read "The technician is finishing the results".       | Send results back; read the order as clinic staff     | Yes       |
+| NS6 | The order page shows the step at the top, with its buttons.                                                                                                  | Take an order from draft to signed                    | Yes       |
+| NS7 | A list of orders loads only what it shows, with the same values and the same hiding rules as the order itself. A longer list takes no more database queries. | Compare the list with the order for each role         | Yes       |
 
 ## 8. Requirements for every flow
 
