@@ -9,7 +9,11 @@ import type {
   OrderSummary,
   TestProfile,
 } from '../src/contracts/domain';
-import { AppointmentEntity, OrderEntity } from '../src/database/entities';
+import {
+  AppointmentEntity,
+  AuditEventEntity,
+  OrderEntity,
+} from '../src/database/entities';
 import { ok, Visits, type ApiOrder, type Who } from './visit';
 
 // The clock moves to a working day in this file, so the sessions must outlive it. Read when AppModule loads.
@@ -26,7 +30,7 @@ const PROFILE: TestProfile = {
   report: { heading: 'VHIT', text: '', phrases: [], resultRequired: true },
 };
 
-describe('Order warnings and the visit day (e2e, NS8 to NS11)', () => {
+describe('Order warnings and the visit day (e2e, NS8 to NS11, NS13)', () => {
   let v: Visits;
   const today = () => todayIn('America/Chicago');
 
@@ -54,8 +58,9 @@ describe('Order warnings and the visit day (e2e, NS8 to NS11)', () => {
     return one;
   };
   // Only Jordan can do the company's own test, so its first open time is one when Jordan is free.
-  const confirmed = async (testId = v.test.id): Promise<ApiOrder> => {
-    const o = await v.order([testId]);
+  const confirmed = async (testId = v.test.id) =>
+    confirm(await v.order([testId]));
+  const confirm = async (o: ApiOrder): Promise<ApiOrder> => {
     const at = `/orders/${o.id}`;
     ok(
       await v
@@ -297,6 +302,91 @@ describe('Order warnings and the visit day (e2e, NS8 to NS11)', () => {
     expect(await figures()).toMatchObject({
       waiting: before.waiting,
       signedLate: before.signedLate + 1,
+    });
+  });
+
+  describe('preparation instructions (NS13)', () => {
+    const NOT_GIVEN = 'preparation_not_given: mark_preparation_given';
+    const give = (o: ApiOrder, who: Who = 'clinic', how = 'phone') =>
+      v.as(who).post(`/orders/${o.id}/preparation-given`).send({ how });
+
+    /** Moves the visit to a time today when Jordan is free. */
+    const isHere = async (o: ApiOrder) => {
+      const { windows } = ok<MoveToTodayOptions>(
+        await v.as('ops').get(`/orders/${o.id}/move-to-today`),
+      );
+      const { windowId } = windows.find((w) =>
+        w.technicians.some((t) => t.id === S('t_jordan')),
+      )!;
+      return ok(await toToday(o, { windowId }));
+    };
+
+    beforeAll(() => v.publish({ ...PROFILE, preparation: 'Stop caffeine.' }));
+
+    it('warns from the confirmed booking until staff mark them as given', async () => {
+      const booked = await v.order([v.test.id]);
+      expect(await warned(booked, 'clinic')).toEqual([]);
+      const o = await confirm(booked);
+      expect(await warned(o, 'clinic')).toEqual([NOT_GIVEN]);
+      expect(await warned(o, 'ops')).toEqual([NOT_GIVEN]);
+      expect(await warned(o, 'doctor')).toEqual([]);
+      expect(await warned(o, 'tech', [])).toEqual(['visit_not_today: ']);
+
+      expect((await give(o, 'tech')).status).toBe(403);
+      expect((await give(o, 'otherOwner')).status).toBe(404);
+      expect((await give(o, 'clinic', 'email')).status).toBe(400);
+      expect((await v.get(o, 'ops')).preparationGiven).toBeUndefined();
+
+      const given = ok(await give(o));
+      expect(given.preparationGiven).toEqual({
+        at: new Date().toISOString(),
+        by: 'Ana Torres',
+        how: 'phone',
+      });
+      expect(await warned(o, 'clinic')).toEqual([]);
+      expect(await warned(o, 'ops')).toEqual([]);
+      await refused(give(o, 'ops', 'printed'), 'ORDER_INVALID_STATE');
+      const log = await v.ds
+        .getRepository(AuditEventEntity)
+        .findBy({ entityId: o.id, action: 'Preparation marked as given' });
+      expect(log.map((e) => e.detail)).toEqual(['How: phone.']);
+
+      // The patient is here now, so moving to today keeps the record. Another time does not.
+      const today = await isHere(o);
+      expect(today.preparationGiven).toEqual(given.preparationGiven);
+      const { date, windowId } = o.appointment!;
+      const moved = ok(
+        await v.as('ops').post(`/orders/${o.id}/move`).send({ date, windowId }),
+      );
+      expect(moved.preparationGiven).toBeUndefined();
+      expect(await warned(await confirm(moved), 'clinic')).toEqual([NOT_GIVEN]);
+    });
+
+    it('asks again when the tests change, and not when they stay the same', async () => {
+      const o = await v.order([v.test.id]);
+      const given = ok(await give(o, 'clinic', 'printed')).preparationGiven;
+      const change = async (body: object) =>
+        ok(await v.as('ops').patch(`/orders/${o.id}`).send(body))
+          .preparationGiven;
+      expect(await change({ testIds: [v.test.id] })).toEqual(given);
+      expect(await change({ clinicalNote: 'Uses a cane' })).toEqual(given);
+      expect(await change({ testIds: [v.test.id, S('cal')] })).toBeUndefined();
+      ok(await give(o, 'ops', 'other'));
+      expect(await change({ testIds: [v.test.id] })).toBeUndefined();
+    });
+
+    it('is only for a visit still to come whose tests have instructions', async () => {
+      const o = await confirmed();
+      await isHere(o);
+      expect(await warned(o, 'clinic')).toEqual([NOT_GIVEN]);
+      ok(await v.as('tech').post(`/orders/${o.id}/start`));
+      expect(await warned(o, 'clinic')).toEqual([]);
+      await refused(give(o), 'ORDER_INVALID_STATE');
+
+      await v.publish(PROFILE);
+      const none = await confirmed();
+      expect(await warned(none, 'clinic')).toEqual([]);
+      await refused(give(none), 'ORDER_INVALID_STATE');
     });
   });
 });

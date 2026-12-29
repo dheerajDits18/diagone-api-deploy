@@ -38,7 +38,11 @@ import {
 } from '../../../database/entities';
 import type { CreateSlotConfigDto } from '../dto/booking.dto';
 import { toOrderDto, type OrderDto } from '../order.mapper';
-import { assertTransition, isInsuranceSettled } from '../order-state';
+import {
+  assertTransition,
+  isInsuranceSettled,
+  NO_PREPARATION_GIVEN,
+} from '../order-state';
 import { AvailabilityService } from './availability.service';
 import { OrderStore } from './order-store.service';
 
@@ -263,6 +267,7 @@ export class BookingService {
       await this.store.touch(m, order, {
         status: nextStatus,
         patientCallConfirmed: false,
+        ...NO_PREPARATION_GIVEN,
       });
       await this.store.pushHistory(m, order, 'rescheduled', user, {
         date,
@@ -324,7 +329,8 @@ export class BookingService {
 
   /**
    * NS11: the patient is here on another day than the booked one. The visit stays confirmed, and the
-   * patient call, the time and the technician are kept unless another time or technician is given.
+   * patient call, the preparation given, the time and the technician are kept, unless another time or
+   * technician is given.
    */
   async moveToToday(
     user: AuthUser,

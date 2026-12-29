@@ -24,6 +24,8 @@ const order = (status: OrderStatus, over: Partial<Input> = {}) =>
     report: null,
     reportDueDate: null,
     reportDueStatus: null,
+    hasInstructions: false,
+    preparationGivenAt: null,
     ...over,
   }) as Input;
 
@@ -52,7 +54,7 @@ const report = (
     report: { signerKind, finalizedAt: null },
   });
 
-describe('order warnings (NS8 to NS10)', () => {
+describe('order warnings (NS8 to NS10, NS13)', () => {
   it('sends a late report to its signer and to operations', () => {
     const late = report('pending_result', 'overdue');
     expect(seen(late, 'doctor')).toEqual(['report_late: write_report']);
@@ -108,5 +110,26 @@ describe('order warnings (NS8 to NS10)', () => {
     expect(seen(coming, 'technician', { isOpened: false })).toEqual([]);
     expect(seen(coming, 'operations')).toEqual([]);
     expect(seen(order('scheduled'), 'technician')).toEqual([]);
+  });
+
+  it('asks clinic staff and operations for the instructions of a confirmed visit', () => {
+    const waiting = { hasInstructions: true };
+    const button = ['preparation_not_given: mark_preparation_given'];
+    for (const isOpened of [true, false])
+      for (const role of ['clinic', 'operations'])
+        expect(
+          seen(order('scheduled', waiting), role, { isOpened }),
+          role,
+        ).toEqual(button);
+    for (const role of ['doctor', 'technician', 'lab_specialist'])
+      expect(seen(order('scheduled', waiting), role), role).toEqual([]);
+    for (const status of ['insurance_verified', 'no_show', 'test_in_progress'])
+      expect(
+        seen(order(status as OrderStatus, waiting), 'clinic'),
+        status,
+      ).toEqual([]);
+    expect(seen(order('scheduled'), 'clinic')).toEqual([]);
+    const given = { ...waiting, preparationGivenAt: new Date() };
+    expect(seen(order('scheduled', given), 'clinic')).toEqual([]);
   });
 });

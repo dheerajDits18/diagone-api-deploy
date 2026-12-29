@@ -17,6 +17,7 @@ import type {
   OrderSource,
   OrderStatus,
   OrderTestStatus,
+  PreparationHow,
   ReportSigner,
   PracticeContact,
   Signature,
@@ -102,6 +103,7 @@ export const VALUES = {
     'cancelled',
   ]),
   paymentType: every<'insurance' | 'self_pay'>()(['insurance', 'self_pay']),
+  preparationHow: every<PreparationHow>()(['printed', 'phone', 'other']),
   orderTestStatus: every<OrderTestStatus>()([
     'pending',
     'performed',

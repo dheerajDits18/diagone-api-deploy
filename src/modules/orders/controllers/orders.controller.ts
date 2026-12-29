@@ -37,7 +37,9 @@ import {
   sniffContentType,
   uploadOptions,
 } from '../../../common/upload';
+import type { PreparationHow } from '../../../contracts/domain';
 import type { DocumentKind } from '../../../database/entities';
+import { VALUES } from '../../../database/entities/columns';
 import { FlagDto, ReasonDto } from '../dto/common.dto';
 import {
   CreateOrderDto,
@@ -59,6 +61,11 @@ const KINDS: DocumentKind[] = [
 ];
 class DocumentKindDto {
   @ApiProperty({ enum: KINDS }) @IsIn(KINDS) kind!: DocumentKind;
+}
+class PreparationHowDto {
+  @ApiProperty({ enum: VALUES.preparationHow })
+  @IsIn(VALUES.preparationHow)
+  how!: PreparationHow;
 }
 
 const VIEW_ORDERS = [
@@ -213,6 +220,22 @@ export class OrdersController {
     res.setHeader('Content-Disposition', `inline; filename="${f.fileName}"`);
     res.setHeader('Cache-Control', 'no-store');
     return new StreamableFile(f.data);
+  }
+
+  @Post(':id/preparation-given')
+  @RequirePermissions('order:create')
+  @HttpCode(200)
+  @ResponseMessage('Marked as given.')
+  @ApiOperation({
+    summary:
+      'Record that the patient got the preparation instructions, and how. Nothing is sent. Cleared when the visit moves or its tests change.',
+  })
+  markPreparationGiven(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Body() dto: PreparationHowDto,
+  ) {
+    return this.preparation.markGiven(user, id, dto.how);
   }
 
   @Get(':id/tests/:orderTestId/result-files/:fileId/download')

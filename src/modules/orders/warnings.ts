@@ -2,6 +2,7 @@ import type { OrderWarning, StepAction } from '../../contracts/domain';
 import { hasPermission } from '../../common/auth-user';
 import { usDate } from '../../common/utils/dates';
 import type { OrderEntity } from '../../database/entities';
+import { hasPreparation } from './order-state';
 import {
   mayWriteReport,
   offered,
@@ -10,12 +11,19 @@ import {
 } from './next-step';
 
 /**
- * What is wrong with an order now, for the caller (NS8 to NS10). Fixed rules, worked out on each read by
+ * What is wrong with an order now, for the caller (NS8 to NS10, NS13). Fixed rules, worked out on each read by
  * `OrderStore`, beside the next step. Pure. A warning goes to the people who can fix it, and to
  * operations. It blocks nothing by itself.
  */
 
-export type WarningOrder = StepOrder & Pick<OrderEntity, 'reportDueStatus'>;
+export type WarningOrder = StepOrder &
+  Pick<
+    OrderEntity,
+    | 'reportDueStatus'
+    | 'reportDueDate'
+    | 'hasInstructions'
+    | 'preparationGivenAt'
+  >;
 
 export interface WarningContext extends StepContext {
   /** The order was opened on its own. A list never warns about visits that are only still to come. */
@@ -23,10 +31,14 @@ export interface WarningContext extends StepContext {
 }
 
 export function warningsOf(
-  o: WarningOrder & Pick<OrderEntity, 'reportDueDate'>,
+  o: WarningOrder,
   ctx: WarningContext,
 ): OrderWarning[] {
-  return [reportWarning(o, ctx), visitWarning(o, ctx)].filter((w) => !!w);
+  return [
+    reportWarning(o, ctx),
+    visitWarning(o, ctx),
+    preparationWarning(o, ctx),
+  ].filter((w) => !!w);
 }
 
 const isOperations = (ctx: StepContext) =>
@@ -34,7 +46,7 @@ const isOperations = (ctx: StepContext) =>
 
 /** From the saved warning date until the report is signed, also while the technician corrects results. */
 function reportWarning(
-  o: WarningOrder & Pick<OrderEntity, 'reportDueDate'>,
+  o: WarningOrder,
   ctx: WarningContext,
 ): OrderWarning | null {
   if (!o.reportDueStatus || !o.reportDueDate) return null;
@@ -90,4 +102,25 @@ function visitWarning(
         actions: [],
       }
     : null;
+}
+
+/**
+ * From the confirmed booking until staff record that the patient got the instructions, or the visit starts.
+ * Doctors may order tests as clinic staff do, but giving instructions is not their work.
+ */
+function preparationWarning(
+  o: WarningOrder,
+  ctx: WarningContext,
+): OrderWarning | null {
+  if (o.status !== 'scheduled' || !hasPreparation(o) || o.preparationGivenAt)
+    return null;
+  const isClinicStaff =
+    hasPermission(ctx.user, 'order:create') &&
+    !hasPermission(ctx.user, 'report:diagnose');
+  if (!isClinicStaff && !isOperations(ctx)) return null;
+  return {
+    code: 'preparation_not_given',
+    title: 'Preparation instructions are not marked as given to the patient',
+    actions: offered(ctx.user, ['mark_preparation_given']),
+  };
 }

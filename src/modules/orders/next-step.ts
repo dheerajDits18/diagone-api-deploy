@@ -51,6 +51,7 @@ const ACTIONS: Record<StepAction, { label: string; needs: Permission[] }> = {
   },
   move_visit: { label: 'Move visit', needs: ['booking:confirm'] },
   move_to_today: { label: 'Move to today', needs: ['booking:confirm'] },
+  mark_preparation_given: { label: 'Mark as given', needs: ['order:create'] },
   cancel_order: {
     label: 'Cancel order',
     needs: ['order:cancel', 'order:create'],

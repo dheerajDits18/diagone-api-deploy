@@ -69,20 +69,20 @@ export function openCorrection(
   return o.status === 'test_in_progress' ? o.corrections.at(-1) : undefined;
 }
 
-/**
- * Whether the order has a preparation sheet: a visit still to come, and instructions for a test. Only for
- * an order loaded on its own, because a list does not load what each version of a test says.
- */
-export function hasPreparation(
-  o: Pick<OrderEntity, 'status' | 'tests'>,
-): boolean {
-  return (
-    ['new', 'insurance_verified', 'scheduled'].includes(o.status) &&
-    o.tests.some(
-      (t) => t.testVersionId && t.testVersion?.profile?.preparation.trim(),
-    )
-  );
-}
+/** Whether the order has a preparation sheet: a visit still to come, and instructions for a test. */
+export const hasPreparation = (
+  o: Pick<OrderEntity, 'status' | 'hasInstructions'>,
+): boolean =>
+  !!o.hasInstructions &&
+  ['new', 'insurance_verified', 'scheduled'].includes(o.status);
+
+/** The instructions were for another visit or other tests, so the patient needs the new ones (NS13). */
+export const NO_PREPARATION_GIVEN = {
+  preparationGivenAt: null,
+  preparationGivenHow: null,
+  preparationGivenBy: null,
+  preparationGivenById: null,
+} satisfies Partial<OrderEntity>;
 
 /** Orders that still occupy a technician session or hold. */
 export const OPEN_BOOKING_STATUSES: OrderStatus[] = [
