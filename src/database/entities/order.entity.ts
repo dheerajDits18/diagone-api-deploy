@@ -496,6 +496,8 @@ export interface DiagnosisForm {
   /** "Answer" and "Next step", the report's opening lines (P9). A form saved before them has no `answer`. */
   answer?: string;
   recommendation: string;
+  /** "Summary of findings" (AI1): optional, on the per-test form only. */
+  findingsSummary?: string;
 }
 
 /** Doctor's diagnosis report (current version) for an order. */
@@ -533,6 +535,12 @@ export class ReportEntity {
   /** The specialist's licence when they signed (L3). */
   @Column({ type: 'jsonb', nullable: true })
   signerLicence!: SignerLicence | null;
+  /**
+   * How many AI summary drafts were asked for (AI8). Null: none. Never loaded or written with the
+   * report: only `SummaryDraftService` reads and counts it.
+   */
+  @Column({ type: 'int', nullable: true, select: false, insert: false })
+  summaryDrafts!: number | null;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
   @VersionColumn() version!: number;
 }

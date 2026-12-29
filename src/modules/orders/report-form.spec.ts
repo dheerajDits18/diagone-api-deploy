@@ -42,6 +42,18 @@ describe('the per-test report form', () => {
     expect(pick({ reportFormat: 'fixed' }).ctsibResult).toBe('normal');
   });
 
+  it('takes a summary of findings on the per-test form only, and never requires it (AI1)', () => {
+    const pick = (over: object, findingsSummary?: string) =>
+      pickForm(order(over), { findingsSummary }, EMPTY_DIAGNOSIS)
+        .findingsSummary;
+    expect(pick({}, 'Weak on the left.')).toBe('Weak on the left.');
+    expect(pick({ reportFormat: 'fixed' }, 'Weak')).toBeUndefined();
+    expect(pick({})).toBeUndefined();
+    expect(missingFields(order(), EMPTY_DIAGNOSIS)).not.toContain(
+      'findingsSummary',
+    );
+  });
+
   it('asks for a CST result only when the order has the section', () => {
     const missing = (over: object) =>
       missingFields(order(over), EMPTY_DIAGNOSIS);

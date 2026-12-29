@@ -64,6 +64,7 @@ import { AvailabilityService } from './availability.service';
 import { OrderStore } from './order-store.service';
 import { OrderVersionsService } from './order-versions.service';
 import { orderForSigner } from './signer-view';
+import { SummaryDraftService } from './summary-draft.service';
 
 const EDITABLE_BY_PRACTICE = new Set([
   'draft',
@@ -93,6 +94,7 @@ export class OrdersService {
     private readonly storage: StorageService,
     private readonly availability: AvailabilityService,
     private readonly versions: OrderVersionsService,
+    private readonly drafts: SummaryDraftService,
   ) {}
 
   async list(
@@ -153,7 +155,7 @@ export class OrdersService {
       entityId: id,
       sensitive: true,
     });
-    return orderForSigner(order);
+    return this.drafts.withDrafts(user, order, orderForSigner(order));
   }
 
   async create(user: AuthUser, dto: CreateOrderDto): Promise<OrderDto> {

@@ -619,6 +619,24 @@ export interface TestFinding {
   impression: string;
 }
 
+/** One sentence of an AI summary draft, and the tests whose findings it was written from. */
+export interface DraftSentence {
+  text: string;
+  orderTestIds: string[];
+}
+
+/** An AI summary draft (AI1 to AI9). It is shown once and never stored; the signer decides what to use. */
+export interface SummaryDraft {
+  /** For "Summary of findings". At most 2. */
+  summary: DraftSentence[];
+  /** For "Next step". */
+  recommendation: DraftSentence | null;
+  /** Performed tests that no sentence was written from. */
+  notMentioned: string[];
+  /** Drafts left for this order. */
+  left: number;
+}
+
 /** What was recorded for a test when the doctor sent it back. */
 export interface EarlierRecord {
   orderTestId: string;
@@ -675,6 +693,8 @@ export interface DiagnosisReport {
   answer?: string;
   /** The report's second line, "Next step": what the signer recommends the referring doctor does (P9). */
   recommendation: string;
+  /** "Summary of findings": optional, `by_test` only, printed only when filled in (AI1). */
+  findingsSummary?: string;
   /** `by_test` only. Not sent in lists. */
   findings?: TestFinding[];
   attested: boolean;
@@ -870,6 +890,11 @@ export interface Order {
    * but not sign until their licence is fixed. Absent when they may sign.
    */
   signerCheck?: SignerCheck;
+  /**
+   * Sent only while the AI summary draft is switched on, to someone who may sign this open `by_test`
+   * report: how many drafts are left for the order (AI8). Absent: show no draft button.
+   */
+  summaryDraft?: { left: number };
   report?: DiagnosisReport;
   invoiceId?: string;
   cancelReason?: string;

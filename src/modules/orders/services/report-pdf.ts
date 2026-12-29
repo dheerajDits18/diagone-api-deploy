@@ -489,6 +489,8 @@ export function buildReportPdf(data: ReportPdfData): Promise<Buffer> {
       /* ---------------------------------------------------------------- diagnosis */
       const f = d.form;
       heading(d.byTest ? 'Summary' : 'Diagnosis');
+      if (f.findingsSummary?.trim())
+        row('Summary of findings', text(f.findingsSummary));
       row('Medical history', text(f.medicalHistory));
       if (d.byTest?.cstSection ?? true) {
         row('CST option', text(f.cstOption));

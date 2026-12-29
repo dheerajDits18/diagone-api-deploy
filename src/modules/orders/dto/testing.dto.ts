@@ -225,6 +225,14 @@ export class DiagnosisFormDto {
   @IsString()
   @MaxLength(8000)
   recommendation?: string;
+  @ApiPropertyOptional({
+    description:
+      '"Summary of findings", optional. Printed on the report only when filled in. Not on the earlier fixed form.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(4000)
+  findingsSummary?: string;
 }
 
 export class SendBackDto {
