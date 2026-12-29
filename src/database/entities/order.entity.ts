@@ -217,6 +217,8 @@ export class OrderEntity {
   onClosedDay?: boolean;
   /** A test on the order has preparation instructions, in the version the order keeps. */
   hasInstructions?: boolean;
+  /** A test on the order needs a hearing test document, in the version the order keeps. */
+  needsHearingTest?: boolean;
   /** For the caller the order was loaded for. */
   signerCheck?: SignerCheck | null;
   nextStep?: NextStep;

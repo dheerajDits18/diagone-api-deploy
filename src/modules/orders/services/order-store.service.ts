@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { createHash } from 'node:crypto';
-import { In, Raw, type EntityManager } from 'typeorm';
+import { In, type EntityManager } from 'typeorm';
 import type { AppointmentRecord } from '../../../contracts/domain';
 import { hasPermission, type AuthUser } from '../../../common/auth-user';
 import { conflict, notFound } from '../../../common/errors';
@@ -288,7 +288,7 @@ export class OrderStore {
     const all = orders.flatMap((o) => o.tests);
     if (!all.length) return;
     const fixed = all.flatMap((t) => t.testVersionId ?? []);
-    const [tests, versions, instructed] = await Promise.all([
+    const [tests, versions, needs] = await Promise.all([
       m
         .getRepository(TestTypeEntity)
         .find({ where: { id: In(all.map((t) => t.testId)) } }),
@@ -303,26 +303,34 @@ export class OrderStore {
           profile: withProfile,
         },
       }),
-      // Asked in the database, so that a list knows it without loading the profiles.
-      m.getRepository(TestVersionEntity).find({
-        where: {
-          id: In(fixed),
-          profile: Raw((column) => `${column} ->> 'preparation' ~ '\\S'`),
-        },
-        select: { id: true },
-      }),
+      // Asked in the database, so that a list knows both without loading the profiles.
+      m
+        .getRepository(TestVersionEntity)
+        .createQueryBuilder('v')
+        .select('v.id', 'id')
+        .addSelect(`v.profile ->> 'preparation' ~ '\\S'`, 'hasInstructions')
+        .addSelect(
+          `v.profile ->> 'needsHearingTest' = 'true'`,
+          'needsHearingTest',
+        )
+        .where('v.id = ANY(:fixed)', { fixed })
+        .getRawMany<{
+          id: string;
+          hasInstructions: boolean | null;
+          needsHearingTest: boolean | null;
+        }>(),
     ]);
     const testById = new Map(tests.map((t) => [t.id, t]));
     const versionById = new Map(versions.map((v) => [v.id, v]));
-    const hasInstructions = new Set(instructed.map((v) => v.id));
+    const needsById = new Map(needs.map((v) => [v.id, v]));
     const latest = new Map<string, CatalogTest[]>();
     for (const o of orders) {
       const { companyId } = o;
       if (!latest.has(companyId) && o.tests.some((t) => !t.testVersionId))
         latest.set(companyId, await this.catalog.list(m, companyId));
-      o.hasInstructions = o.tests.some(
-        (t) => t.testVersionId && hasInstructions.has(t.testVersionId),
-      );
+      const its = o.tests.map((t) => needsById.get(t.testVersionId ?? ''));
+      o.hasInstructions = its.some((v) => v?.hasInstructions);
+      o.needsHearingTest = its.some((v) => v?.needsHearingTest);
       for (const t of o.tests) {
         t.test = testById.get(t.testId)!;
         t.testVersion = t.testVersionId

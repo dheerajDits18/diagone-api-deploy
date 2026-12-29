@@ -96,6 +96,7 @@ export type ListedOrder = Pick<
   | 'reportDueStatus'
   | 'onClosedDay'
   | 'hasInstructions'
+  | 'needsHearingTest'
   | 'signerCheck'
   | 'nextStep'
   | 'warnings'

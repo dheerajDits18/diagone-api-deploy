@@ -282,6 +282,8 @@ export interface TestProfile {
   /** The medical history questions this test needs. */
   historyQuestionIds: string[];
   preparation: string;
+  /** NS14: an order with this test needs a hearing test document. Left out: it does not. */
+  needsHearingTest?: boolean;
   report: TestReportWording;
 }
 
@@ -758,6 +760,7 @@ export type StepAction =
   | 'move_visit'
   | 'move_to_today'
   | 'mark_preparation_given'
+  | 'upload_hearing_test'
   | 'cancel_order'
   | 'record_call'
   | 'assign_technician'
@@ -783,6 +786,7 @@ export interface NextStep {
 
 export type WarningCode =
   | 'preparation_not_given'
+  | 'hearing_test_missing'
   | 'report_due_soon'
   | 'report_late'
   | 'visit_not_today';

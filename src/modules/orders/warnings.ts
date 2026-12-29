@@ -1,7 +1,11 @@
-import type { OrderWarning, StepAction } from '../../contracts/domain';
+import type {
+  OrderStatus,
+  OrderWarning,
+  StepAction,
+} from '../../contracts/domain';
 import { hasPermission } from '../../common/auth-user';
 import { usDate } from '../../common/utils/dates';
-import type { OrderEntity } from '../../database/entities';
+import type { DocumentEntity, OrderEntity } from '../../database/entities';
 import { hasPreparation } from './order-state';
 import {
   mayWriteReport,
@@ -11,7 +15,7 @@ import {
 } from './next-step';
 
 /**
- * What is wrong with an order now, for the caller (NS8 to NS10, NS13). Fixed rules, worked out on each read by
+ * What is wrong with an order now, for the caller (NS8 to NS10, NS13, NS14). Fixed rules, worked out on each read by
  * `OrderStore`, beside the next step. Pure. A warning goes to the people who can fix it, and to
  * operations. It blocks nothing by itself.
  */
@@ -23,7 +27,8 @@ export type WarningOrder = StepOrder &
     | 'reportDueDate'
     | 'hasInstructions'
     | 'preparationGivenAt'
-  >;
+    | 'needsHearingTest'
+  > & { documents: Pick<DocumentEntity, 'kind'>[] };
 
 export interface WarningContext extends StepContext {
   /** The order was opened on its own. A list never warns about visits that are only still to come. */
@@ -37,12 +42,18 @@ export function warningsOf(
   return [
     reportWarning(o, ctx),
     visitWarning(o, ctx),
+    hearingTestWarning(o, ctx),
     preparationWarning(o, ctx),
   ].filter((w) => !!w);
 }
 
 const isOperations = (ctx: StepContext) =>
   hasPermission(ctx.user, 'booking:confirm');
+
+/** Doctors may order tests as clinic staff do, but the paperwork of an order is not their work. */
+const isClinicStaff = (ctx: StepContext) =>
+  hasPermission(ctx.user, 'order:create') &&
+  !hasPermission(ctx.user, 'report:diagnose');
 
 /** From the saved warning date until the report is signed, also while the technician corrects results. */
 function reportWarning(
@@ -106,7 +117,6 @@ function visitWarning(
 
 /**
  * From the confirmed booking until staff record that the patient got the instructions, or the visit starts.
- * Doctors may order tests as clinic staff do, but giving instructions is not their work.
  */
 function preparationWarning(
   o: WarningOrder,
@@ -114,13 +124,41 @@ function preparationWarning(
 ): OrderWarning | null {
   if (o.status !== 'scheduled' || !hasPreparation(o) || o.preparationGivenAt)
     return null;
-  const isClinicStaff =
-    hasPermission(ctx.user, 'order:create') &&
-    !hasPermission(ctx.user, 'report:diagnose');
-  if (!isClinicStaff && !isOperations(ctx)) return null;
+  if (!isClinicStaff(ctx) && !isOperations(ctx)) return null;
   return {
     code: 'preparation_not_given',
     title: 'Preparation instructions are not marked as given to the patient',
     actions: offered(ctx.user, ['mark_preparation_given']),
+  };
+}
+
+/** Results sent back were submitted once already, so they do not bring it back. */
+const BEFORE_RESULTS: OrderStatus[] = [
+  'new',
+  'insurance_verified',
+  'scheduled',
+  'no_show',
+  'test_in_progress',
+  'test_performed',
+];
+
+/** From submit until a hearing test is attached or the results are submitted, if the company asks for one. */
+function hearingTestWarning(
+  o: WarningOrder,
+  ctx: WarningContext,
+): OrderWarning | null {
+  if (
+    !o.needsHearingTest ||
+    !BEFORE_RESULTS.includes(o.status) ||
+    o.resultsSubmittedAt ||
+    o.documents.some((d) => d.kind === 'hearing_test')
+  )
+    return null;
+  const isTechnician = hasPermission(ctx.user, 'testing:perform');
+  if (!isClinicStaff(ctx) && !isTechnician && !isOperations(ctx)) return null;
+  return {
+    code: 'hearing_test_missing',
+    title: 'The required hearing test is missing',
+    actions: offered(ctx.user, ['upload_hearing_test']),
   };
 }

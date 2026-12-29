@@ -176,7 +176,7 @@ Added 29 Dec 2026. What it must do is in [frd.md](frd.md), section 7d.
 
 Added 29 Dec 2026.
 
-- **Response:** `warnings` on every order, in lists too: `code` (`report_due_soon`, `report_late`, `visit_not_today`, and `preparation_not_given` from NS13), `title` and `actions`, like those of the next step. The list is empty when there is nothing this person should know.
+- **Response:** `warnings` on every order, in lists too: `code` (`report_due_soon`, `report_late`, `visit_not_today`, `preparation_not_given` from NS13, and `hearing_test_missing` from NS14), `title` and `actions`, like those of the next step. The list is empty when there is nothing this person should know.
 - **Rules:** `diagone-api/src/modules/orders/warnings.ts`, a pure function run by `OrderStore` beside the next step. It adds no query.
 - **Only on the opened order:** a technician's warning about a visit that is still to come. In a list, every coming visit would have it.
 - **Late:** `reportDueStatus` and `UNSIGNED_REPORT` (`common/utils/deadline-rules.ts`) are the one rule for the order, the lists and the owner's figures. Results sent back are included, because the due date stays.
@@ -206,6 +206,16 @@ Added 29 Dec 2026.
 - **In lists:** `OrderStore` asks the database which test versions have instructions, in one more query whatever the number of orders. `hasPreparation` uses the same answer.
 - **Data:** four nullable columns on `patient_order`: `preparation_given_at`, `_how`, `_by` and `_by_id`.
 - **Release:** deploy the API first, with its migration `1799900000000-PreparationGiven`, then the frontend. Visits that are already confirmed show the warning until someone marks them.
+
+### Required hearing test (NS14)
+
+Added 29 Dec 2026.
+
+- **Setting:** `needsHearingTest` in a test version's `profile`. It is optional, and left out means no, so every older version means no. An order keeps the version it was submitted with. It is on the Details section of the test's page.
+- **Warning:** `hearing_test_missing`, with the button `upload_hearing_test`, for `order:create` without `report:diagnose`, `testing:perform` and `booking:confirm`. Results sent back do not bring it back.
+- **Upload:** the existing `POST /orders/{id}/documents` with the kind `hearing_test`. `HearingTestDialog` opens from the order, the lists and the schedule.
+- **In lists:** the query for preparation instructions (NS13) answers this too, so there is no extra query.
+- **Release:** deploy the API first: the old API refuses the setting when a test is saved. There is no migration.
 
 ### Lists of orders (NS7)
 
