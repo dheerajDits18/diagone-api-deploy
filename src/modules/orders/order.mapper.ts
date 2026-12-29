@@ -334,5 +334,6 @@ export function toOrderDto(o: OrderEntity): OrderDto {
     ...(o.invoiceId ? { invoiceId: o.invoiceId } : {}),
     ...(o.cancelReason ? { cancelReason: o.cancelReason } : {}),
     ...(o.missingInfo ? { missingInfo: o.missingInfo } : {}),
+    ...(o.nextStep ? { nextStep: o.nextStep } : {}),
   };
 }

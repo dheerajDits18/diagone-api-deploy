@@ -23,6 +23,7 @@ import type {
   HoldStatus,
   Icd10Code,
   InsuranceResult,
+  NextStep,
   OrderSource,
   ReportSigner,
   SignerLicence,
@@ -34,6 +35,7 @@ import type {
   ReportDueStatus,
   ReportFormat,
   Signature,
+  SignerCheck,
 } from '../../contracts/domain';
 import {
   PatientEntity,
@@ -191,8 +193,13 @@ export class OrderEntity {
   clinicianDiagnoses!: ClinicianDiagnosisEntity[];
 
   /** Not columns: worked out by `OrderStore` for the location's date and the company's closed days. */
+  /** Today's date at the order's location. */
+  today?: string;
   reportDueStatus?: ReportDueStatus | null;
   onClosedDay?: boolean;
+  /** For the caller the order was loaded for. */
+  signerCheck?: SignerCheck | null;
+  nextStep?: NextStep;
 }
 
 @Entity('order_test')

@@ -2,9 +2,10 @@ import { Injectable } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { In, type EntityManager } from 'typeorm';
 import type { AppointmentRecord } from '../../../contracts/domain';
-import type { AuthUser } from '../../../common/auth-user';
+import { hasPermission, type AuthUser } from '../../../common/auth-user';
 import { conflict, notFound } from '../../../common/errors';
 import { CompanyCalendarService } from '../../../core/company-calendar.service';
+import { todayISO } from '../../../common/utils/dates';
 import { reportDueStatus } from '../../../common/utils/deadline-rules';
 import { todayIn } from '../../../common/utils/time-zones';
 import { newId } from '../../../common/utils/ids';
@@ -23,10 +24,13 @@ import {
   SignatureEntity,
   TestTypeEntity,
   TestVersionEntity,
+  UserEntity,
   type SignaturePurpose,
 } from '../../../database/entities';
 import type { SignatureInputDto } from '../dto/common.dto';
+import { nextStepOf } from '../next-step';
 import { ORDER_RELATIONS } from '../order.mapper';
+import { licenceOf, ranTheTest, signerCheck } from './report-signer';
 
 /** Visits that still hold their time. */
 const STANDING = new Set(['requested', 'scheduled', 'in_progress']);
@@ -91,7 +95,10 @@ export class OrderStore {
         .getRepository(ReportFindingEntity)
         .findBy({ reportId: order.report.id });
     // A locked load is for a change; what the caller is shown is loaded again afterwards.
-    if (!opts.lock) await this.addDateMarks(m, [order]);
+    if (!opts.lock) {
+      await this.addDateMarks(m, [order]);
+      if (user) await this.addNextSteps(m, user, [order]);
+    }
     return order;
   }
 
@@ -143,13 +150,18 @@ export class OrderStore {
   }
 
   /** Orders by id with all children, for a list the caller has already limited to its scope. */
-  async loadMany(m: EntityManager, ids: string[]): Promise<OrderEntity[]> {
+  async loadMany(
+    m: EntityManager,
+    user: AuthUser,
+    ids: string[],
+  ): Promise<OrderEntity[]> {
     if (!ids.length) return [];
     const orders = await m
       .getRepository(OrderEntity)
       .find({ where: { id: In(ids) }, relations: ORDER_RELATIONS });
     await this.addTestDetails(m, orders);
     await this.addDateMarks(m, orders);
+    await this.addNextSteps(m, user, orders);
     return orders;
   }
 
@@ -165,7 +177,8 @@ export class OrderStore {
     const today = new Map(locations.map((l) => [l.id, todayIn(l.timeZone)]));
     const closed = new Map<string, ReadonlySet<string>>();
     for (const o of orders) {
-      o.reportDueStatus = reportDueStatus(o, today.get(o.diagoneLocationId)!);
+      o.today = today.get(o.diagoneLocationId)!;
+      o.reportDueStatus = reportDueStatus(o, o.today);
       const a = o.appointment;
       if (!a || o.status === 'draft' || !STANDING.has(a.status)) continue;
       if (!closed.has(o.companyId))
@@ -175,6 +188,42 @@ export class OrderStore {
         );
       o.onClosedDay = closed.get(o.companyId)!.has(a.date);
     }
+  }
+
+  /**
+   * NS1: the next step of each order, for this caller. Runs after `addDateMarks`. At most one query,
+   * whatever the number of orders: the caller's own licence, for reports the lab signs (L3, L4).
+   */
+  private async addNextSteps(
+    m: EntityManager,
+    user: AuthUser,
+    orders: OrderEntity[],
+  ): Promise<void> {
+    const toSign = hasPermission(user, 'report:sign_lab')
+      ? orders.filter(
+          ({ report: r }) =>
+            r && !r.finalizedAt && r.signerKind === 'lab_specialist',
+        )
+      : [];
+    if (toSign.length) {
+      const licence = licenceOf(
+        await m.getRepository(UserEntity).findOneByOrFail({ id: user.id }),
+      );
+      for (const o of toSign)
+        o.signerCheck = signerCheck(user, 'lab_specialist', {
+          ranTest: ranTheTest(user, o),
+          licence,
+          today: todayISO(),
+        });
+    }
+    const now = new Date();
+    for (const o of orders)
+      o.nextStep = nextStepOf(o, {
+        user,
+        now,
+        today: o.today!,
+        signerCheck: o.signerCheck,
+      });
   }
 
   /**

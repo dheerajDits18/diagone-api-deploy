@@ -26,7 +26,7 @@ import {
 } from '../../../database/entities';
 import type { CreateSlotConfigDto } from '../dto/booking.dto';
 import { toOrderDto, type OrderDto } from '../order.mapper';
-import { assertTransition } from '../order-state';
+import { assertTransition, isInsuranceSettled } from '../order-state';
 import { AvailabilityService } from './availability.service';
 import { OrderStore } from './order-store.service';
 
@@ -97,7 +97,12 @@ export class BookingService {
           'HOLD_EXPIRED',
           'The hold was released. Move the order to a new window first.',
         );
-      if (order.status !== 'insurance_verified') {
+      // F1: asked of the tests too, because the status alone once missed a test added later.
+      if (
+        order.status !== 'insurance_verified' ||
+        !order.tests.length ||
+        !order.tests.every(isInsuranceSettled)
+      ) {
         throw conflict(
           'INSURANCE_NOT_VERIFIED',
           'Verify insurance (or agree self-pay) for every test before confirming.',
@@ -219,10 +224,7 @@ export class BookingService {
           { date, windowId },
         );
 
-      const allVerified = order.tests.every(
-        (t) =>
-          t.insuranceResult === 'covered' || t.insuranceResult === 'self_pay',
-      );
+      const allVerified = order.tests.every(isInsuranceSettled);
       const nextStatus = allVerified ? 'insurance_verified' : 'new';
       assertTransition(order.status, nextStatus);
       await m.getRepository(AppointmentEntity).upsert(

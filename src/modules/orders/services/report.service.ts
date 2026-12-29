@@ -120,7 +120,7 @@ export class ReportService {
     });
     // L3: with the licence check, as when the order is opened, so the page keeps its warning.
     const m = this.ds.manager;
-    return orderForSigner(m, user, await this.store.load(m, user, id));
+    return orderForSigner(await this.store.load(m, user, id));
   }
 
   async finalize(

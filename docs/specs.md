@@ -155,6 +155,21 @@ Added 29 Dec 2026. What it must do is in [frd.md](frd.md), section 7c.
 - **Revenue (OP9):** the routes are gone from `lib/routes.ts`; `RevenueView.tsx` is kept, unused.
 - **Release:** deploy the API first, then the frontend. There is no migration.
 
+### Next step of an order (NS1 to NS5)
+
+Added 29 Dec 2026. What it must do is in [frd.md](frd.md), section 7d.
+
+- **Response:** `nextStep` on every order, in `GET /orders`, `GET /orders/{id}` and the reply to each change: `code`, `title`, `who` (null when nothing is left) and `actions` (`key`, `label`), the main one first.
+- **Rules:** `diagone-api/src/modules/orders/next-step.ts`, a pure function of the order, the caller, the time and today's date at the location. Nothing is stored, so a step that depends on the date is right after midnight.
+- **Where it runs:** `OrderStore.load` and `loadMany`, after the date marks. It adds at most one query to a list, whatever its length: the caller's licence, only for a lab specialist with unsigned reports.
+- **Buttons are not security.** Each route still checks its own permission.
+- **Insurance** is read from the tests, not from the status, so a test added after verification asks for insurance again.
+- **Sent back** is read as `test_in_progress` with `results_submitted_at` set, because lists do not load the corrections.
+- **No button** on Received, Needs information (only intake makes them, and it is closed) or Delivery failed (delivery is a stand-in, B10).
+- **Order page:** `diagone-frontend/features/orders/NextStepCard.tsx` shows the step and only decides where each button goes. It replaced the page's own banners and header buttons.
+- **Insurance after a change of tests (F1):** changing the tests of a submitted order sets `new` or `insurance_verified` again from the tests. `POST /orders/{id}/confirm` also checks every test itself, and answers `INSURANCE_NOT_VERIFIED`.
+- **Release:** API first, then the frontend. There is no migration.
+
 ## 4. Faults to fix in the code
 
 These come from reading the code. "Needed by" is the date the plan depends on it.

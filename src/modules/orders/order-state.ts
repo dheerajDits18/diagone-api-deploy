@@ -2,6 +2,7 @@ import type { OrderStatus } from '../../contracts/domain';
 import { conflict } from '../../common/errors';
 import type {
   OrderEntity,
+  OrderTestEntity,
   ResultRevisionEntity,
 } from '../../database/entities';
 
@@ -54,6 +55,12 @@ export function assertTransition(from: OrderStatus, to: OrderStatus): void {
     );
   }
 }
+
+/** Covered or self-pay. A booking is confirmed only when every test is (F1). */
+export const isInsuranceSettled = (
+  t: Pick<OrderTestEntity, 'insuranceResult'>,
+): boolean =>
+  t.insuranceResult === 'covered' || t.insuranceResult === 'self_pay';
 
 /** The "Send back" the technician is correcting now, if any. A first visit has none. */
 export function openCorrection(
