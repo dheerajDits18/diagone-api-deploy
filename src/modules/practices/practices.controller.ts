@@ -7,6 +7,8 @@ import {
   Patch,
   Post,
   Query,
+  Res,
+  StreamableFile,
   UploadedFile,
   UseInterceptors,
 } from '@nestjs/common';
@@ -19,6 +21,7 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { IsIn } from 'class-validator';
+import type { Response } from 'express';
 import type { AuthUser } from '../../common/auth-user';
 import {
   CurrentUser,
@@ -26,7 +29,11 @@ import {
   RequirePermissions,
 } from '../../common/decorators';
 import { PageQueryDto } from '../../common/dto/pagination.dto';
-import { DOCUMENT_TYPES, uploadOptions } from '../../common/upload';
+import {
+  DOCUMENT_TYPES,
+  sniffContentType,
+  uploadOptions,
+} from '../../common/upload';
 import type { DocumentKind } from '../../database/entities';
 import {
   BundleDto,
@@ -149,6 +156,25 @@ export class PracticesController {
     @UploadedFile(DOCUMENT_TYPES) file: Express.Multer.File,
   ) {
     return this.practices.addDocument(user, id, dto.kind, file);
+  }
+
+  @Get('practices/:id/documents/:docId/download')
+  @RequireAnyPermission('practice:admin', 'practice:manage')
+  @ApiOperation({ summary: "One of the practice's own documents." })
+  async downloadDocument(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Param('docId') docId: string,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const f = await this.practices.downloadDocument(user, id, docId);
+    res.setHeader('Content-Type', sniffContentType(f.data));
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${encodeURIComponent(f.fileName)}"`,
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    return new StreamableFile(f.data);
   }
 
   @Get('providers')
