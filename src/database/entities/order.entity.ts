@@ -31,6 +31,7 @@ import type {
   QuestionAnswer,
   QuestionnaireResponse,
   RecordedValue,
+  ReportDueStatus,
   ReportFormat,
   Signature,
 } from '../../contracts/domain';
@@ -156,6 +157,8 @@ export class OrderEntity {
   @Column({ type: 'jsonb', nullable: true })
   resultsMedicalHistory!: QuestionnaireResponse | null;
   @DateColumn({ nullable: true }) reportDueDate!: string | null;
+  /** "Due soon" shows from this day. Null: no warning. Saved with the due date, so neither moves later. */
+  @DateColumn({ nullable: true }) reportWarningDate!: string | null;
   @UuidColumn({ nullable: true }) invoiceId!: string | null;
   @ManyToOne(() => InvoiceEntity, { onDelete: 'SET NULL' })
   @JoinColumn({ name: 'invoice_id' })
@@ -186,6 +189,10 @@ export class OrderEntity {
   corrections!: ResultRevisionEntity[];
   @OneToMany(() => ClinicianDiagnosisEntity, (d) => d.order)
   clinicianDiagnoses!: ClinicianDiagnosisEntity[];
+
+  /** Not columns: worked out by `OrderStore` for the location's date and the company's closed days. */
+  reportDueStatus?: ReportDueStatus | null;
+  onClosedDay?: boolean;
 }
 
 @Entity('order_test')

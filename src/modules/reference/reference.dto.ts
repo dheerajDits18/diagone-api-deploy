@@ -7,6 +7,8 @@ import {
   IsDefined,
   IsIn,
   IsInt,
+  IsLatitude,
+  IsLongitude,
   IsOptional,
   IsString,
   IsUUID,
@@ -133,8 +135,8 @@ export class DiagoneLocationDto {
   @ApiProperty() @IsString() city!: string;
   @ApiProperty() @Matches(/^[A-Z]{2}$/) state!: string;
   @ApiProperty() @Matches(/^\d{5}$/) zip!: string;
-  @ApiProperty() @Type(() => Number) lat!: number;
-  @ApiProperty() @Type(() => Number) lng!: number;
+  @ApiProperty() @Type(() => Number) @IsLatitude() lat!: number;
+  @ApiProperty() @Type(() => Number) @IsLongitude() lng!: number;
   @ApiProperty() @IsString() phone!: string;
   @ApiPropertyOptional() @IsOptional() @IsString() region?: string;
 }

@@ -13,11 +13,14 @@ import {
   notFound,
 } from '../../../common/errors';
 import { Paged } from '../../../common/interceptors/response.interceptor';
-import { addBusinessDays, todayISO } from '../../../common/utils/dates';
+import { addBusinessDays, todayISO, usDate } from '../../../common/utils/dates';
 import { newId } from '../../../common/utils/ids';
-import { HOLD_RULES, computeHold } from '../../../common/utils/scheduling';
+import { bookingNoticeDays } from '../../../common/utils/deadline-rules';
+import { todayIn } from '../../../common/utils/time-zones';
+import { assertHoldLasts, computeHold } from '../../../common/utils/scheduling';
 import { AccessPolicyService } from '../../../core/access-policy.service';
 import { AuditService } from '../../../core/audit.service';
+import { CompanyCalendarService } from '../../../core/company-calendar.service';
 import { CounterService } from '../../../core/counter.service';
 import { NotifyService } from '../../../core/notify.service';
 import { StorageService } from '../../../core/storage.service';
@@ -73,6 +76,7 @@ export class OrdersService {
   constructor(
     @InjectDataSource() private readonly ds: DataSource,
     private readonly store: OrderStore,
+    private readonly calendars: CompanyCalendarService,
     private readonly access: AccessPolicyService,
     private readonly audit: AuditService,
     private readonly notify: NotifyService,
@@ -344,17 +348,28 @@ export class OrdersService {
           'VALIDATION_FAILED',
           'Pick a date and time window before submitting.',
         );
+      const calendar = await this.calendars.load(m, order.companyId, {
+        lock: true,
+      });
+      const timeZone = await this.calendars.timeZone(
+        m,
+        order.diagoneLocationId,
+      );
+      const notice = bookingNoticeDays(calendar.rules);
       const earliest = addBusinessDays(
-        todayISO(),
-        HOLD_RULES.portalMinLeadBusinessDays,
+        todayIn(timeZone),
+        notice,
+        calendar.closed,
       );
       if (appt.date < earliest && !hasPermission(user, 'booking:direct_book')) {
         throw badRequest(
           'WINDOW_TOO_SOON',
-          `Portal windows start ${HOLD_RULES.portalMinLeadBusinessDays} business days out (${earliest} or later). Call Diagone for urgent cases.`,
+          `Portal windows start ${notice} business days out (${usDate(earliest)} or later). Call Diagone for urgent cases.`,
           { earliest },
         );
       }
+      const hold = computeHold(appt.date, { ...calendar, timeZone });
+      assertHoldLasts(hold);
       await this.versions.fix(m, order);
       // Serialise holds on this location/date/window, then check pooled capacity.
       await this.availability.lockWindow(
@@ -369,6 +384,7 @@ export class OrdersService {
         order.tests.map((t) => t.testId),
         appt.date,
         appt.windowId,
+        calendar.closed,
         order.id,
       );
       if (cap <= 0)
@@ -378,7 +394,6 @@ export class OrdersService {
           { date: appt.date, windowId: appt.windowId },
         );
 
-      const hold = computeHold(appt.date);
       await m.getRepository(BookingHoldEntity).upsert(
         {
           id: order.hold?.id ?? newId(),
@@ -396,7 +411,7 @@ export class OrdersService {
         submittedAt: new Date(),
       });
       await this.store.pushHistory(m, order, 'new', user);
-      const verifyBy = hold.verifyBy.toISOString().slice(0, 10);
+      const verifyBy = todayIn(timeZone, hold.verifyBy);
       await this.audit.log(
         user,
         {
@@ -419,7 +434,7 @@ export class OrdersService {
         m,
         ['operations'],
         `Verify insurance for ${order.orderNumber}`,
-        addBusinessDays(todayISO(), HOLD_RULES.verifyWithinBusinessDays),
+        verifyBy,
         order.id,
         'verify_insurance',
       );
@@ -882,7 +897,7 @@ export class OrdersService {
         m,
         ['operations'],
         `Call patient and confirm ${order.id}`,
-        todayISO(),
+        await this.calendars.today(m, order.diagoneLocationId),
         order.id,
         'call_patient',
       );

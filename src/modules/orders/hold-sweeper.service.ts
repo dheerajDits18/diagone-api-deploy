@@ -13,7 +13,7 @@ import {
 } from '../../database/entities';
 
 /**
- * FR-08 hold sweep: an unconfirmed hold is released 1 business day before the
+ * FR-08 hold sweep: an unconfirmed hold is released at its saved `releaseAt`, before the
  * visit. The slot is freed, the order stays open and the clinic is told to re-pick.
  * Runs every minute; a Postgres advisory lock keeps it single-instance.
  */
@@ -46,14 +46,12 @@ export class HoldSweeper {
         .getRepository(BookingHoldEntity)
         .find({ where: { status: 'active', releaseAt: LessThan(now) } });
       if (!holds.length) return [];
-      const orders = await m
-        .getRepository(OrderEntity)
-        .find({
-          where: {
-            id: In(holds.map((h) => h.orderId)),
-            status: In(['new', 'insurance_verified']),
-          },
-        });
+      const orders = await m.getRepository(OrderEntity).find({
+        where: {
+          id: In(holds.map((h) => h.orderId)),
+          status: In(['new', 'insurance_verified']),
+        },
+      });
       for (const o of orders) {
         const hold = holds.find((h) => h.orderId === o.id)!;
         await m

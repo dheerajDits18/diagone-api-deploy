@@ -116,6 +116,28 @@ The signed PDF needs no route of its own. Stored as an order document, it downlo
 
 **Response rules:** success is `{ success, data, message?, meta? }`; errors add `error: { code, details, requestId }`. Lists use `limit` and `offset`. An order's `version` goes in the request body, and only `PATCH /orders/{id}` checks it.
 
+### Company deadlines (DL1 to DL9)
+
+Added 29 Dec 2026. What it must do is in [frd.md](frd.md), section 7b.
+
+| Route                                             | Use                                                                                                                            |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `GET /company/deadlines`                          | The rules, defaults, limits, closed days, shared holidays and location time zones                                              |
+| `PUT /company/deadlines`                          | Save the four numbers. Send `version`; `VERSION_CONFLICT` (409) when someone else saved first                                  |
+| `GET /company/deadlines/history`                  | Who changed what, newest first (`limit`, `offset`)                                                                             |
+| `PUT /company/deadlines/locations/{id}/time-zone` | Set a location's time zone                                                                                                     |
+| `POST /company/deadlines/closed-days`             | Close a day. `CLOSED_DAY_HAS_VISITS` (409) lists the visits in `details.visits`; send `confirmVisits: true` to close it anyway |
+| `DELETE /company/deadlines/closed-days/{id}`      | Open the day again                                                                                                             |
+
+- **Access:** the routes need `company:profile` and the built-in `company_owner` role. The permission alone is not enough, because an owner can give it to a custom role.
+- **Storage:** `company_deadline` (one row per company; no row means the defaults) and `company_closed_day`. The database checks the same limits as `common/utils/deadline-rules.ts`. `diagone_location.time_zone` holds the zone. The shared holidays stay in `app_setting`, key `holidays`.
+- **Reading them:** `CompanyCalendarService.load(m, companyId)` reads the database each time, so a change applies at once. Booking uses `{ lock: true }`, so a visit cannot slip onto a day while the owner is closing it.
+- **Saved dates:** the three hold times are saved when the hold is made, and `report_due_date` and `report_warning_date` when the results are submitted. Nothing recomputes them later, except that moving a visit makes a new hold. Results sent back and submitted again keep their first due date.
+- **Reports already waiting** when this was released have no warning date, so they show "overdue" but never "due soon".
+- **What the API returns:** `results.dueStatus` (`due_soon` or `overdue`), `appointment.onClosedDay`, `closed` on each capacity day, and `timeZone` on each location. The frontend shows these and does not work them out.
+- **Not marked:** the clinic and technician calendars (`GET /scheduling/calendar`) do not say that a day is closed.
+- **Release:** deploy the API first, with its migrations `1799700000000-CompanyDeadlines` and `1799800000000-ReportWarningDate`, then the frontend. Existing locations start on Chicago time, so each owner must check theirs.
+
 ## 4. Faults to fix in the code
 
 These come from reading the code. "Needed by" is the date the plan depends on it.
@@ -172,9 +194,9 @@ No live keys, tokens or hosted database addresses were found in either zip. The 
 - **H1. File storage.** See B4. Needed for order documents, results and PDFs. [Render free plan](https://render.com/docs/free) clears local files at each restart.
 - **H2. Database.** If it is a free Render database, it expires 30 days after creation: **about 16 Jan** if it was created on 17 Dec, as the progress note suggests. Check this week.
 - **H3. Slow first load.** A free Render service sleeps after 15 minutes and takes about a minute to wake. Open it before a demo, or pay for the month.
-- **H4. Booking dates.** Clinics can book only from 3 business days ahead. **This does not block the demo:** the API lets a technician start any `scheduled` visit, whatever its date, so one order can run through all four flows in one sitting. The lead time and hold rules are fixed in the code (`common/utils/scheduling.ts`), not settings. Leave them.
+- **H4. Booking dates.** Clinics can book only from the company's booking notice: 3 business days ahead by default. **This does not block the demo:** the API lets a technician start any `scheduled` visit, whatever its date, so one order can run through all four flows in one sitting. The company owner can change the deadlines (section 3, Company deadlines).
 - **H5. Seeding.** The hosted app runs as production, where the seed is refused. It has to be run from a developer's machine against the hosted database. `seed:reset` **deletes everything first**, so take care which database it points to.
-- **H6. Time zone.** The API takes "today" in UTC, so from 6 pm in Texas it is already tomorrow. The earliest bookable date can then be a day later than expected.
+- **H6. Time zone.** Settled 29 Dec. For bookings, holds and reports, "today" is the date at the location and deadlines are at 5:00 PM there. Before, the API used UTC. Signer licence dates still use UTC.
 
 **Seed data**
 

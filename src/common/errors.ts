@@ -34,6 +34,7 @@ export type ErrorCode =
   | 'UNSUPPORTED_MEDIA_TYPE'
   | 'RATE_LIMITED'
   | 'COMPANY_SUSPENDED'
+  | 'CLOSED_DAY_HAS_VISITS'
   | 'INTERNAL';
 
 export class AppException extends HttpException {
@@ -47,9 +48,17 @@ export class AppException extends HttpException {
   }
 }
 
-export const notFound = (what = 'Record') => new AppException('NOT_FOUND', `${what} not found.`, HttpStatus.NOT_FOUND);
-export const forbidden = (message = 'You do not have permission to do that.') => new AppException('FORBIDDEN', message, HttpStatus.FORBIDDEN);
-export const conflict = (code: ErrorCode, message: string, details?: Record<string, unknown>) =>
-  new AppException(code, message, HttpStatus.CONFLICT, details);
-export const badRequest = (code: ErrorCode, message: string, details?: Record<string, unknown>) =>
-  new AppException(code, message, HttpStatus.BAD_REQUEST, details);
+export const notFound = (what = 'Record') =>
+  new AppException('NOT_FOUND', `${what} not found.`, HttpStatus.NOT_FOUND);
+export const forbidden = (message = 'You do not have permission to do that.') =>
+  new AppException('FORBIDDEN', message, HttpStatus.FORBIDDEN);
+export const conflict = (
+  code: ErrorCode,
+  message: string,
+  details?: Record<string, unknown>,
+) => new AppException(code, message, HttpStatus.CONFLICT, details);
+export const badRequest = (
+  code: ErrorCode,
+  message: string,
+  details?: Record<string, unknown>,
+) => new AppException(code, message, HttpStatus.BAD_REQUEST, details);
