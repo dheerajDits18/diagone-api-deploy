@@ -81,7 +81,7 @@ export class DeadlineSettingsService {
       if ((row?.version ?? 0) !== dto.version)
         throw conflict(
           'VERSION_CONFLICT',
-          'These settings were changed by someone else. Reload and try again.',
+          'Someone else changed these settings. Check the latest values and try again.',
         );
       const detail = describeDeadlineChange(
         toRules(row ?? DEFAULT_DEADLINE_RULES),
