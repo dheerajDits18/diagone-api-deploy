@@ -43,7 +43,6 @@ import type {
   CreateOrderDto,
   InsuranceDetailsDto,
   ListOrdersQueryDto,
-  OrderFieldsDto,
   OrderNoteDto,
   TestInsuranceDto,
   UpdateOrderDto,
@@ -927,7 +926,7 @@ export class OrdersService {
     m: EntityManager,
     companyId: string,
     practiceId: string,
-    dto: OrderFieldsDto,
+    dto: CreateOrderDto | UpdateOrderDto,
   ): Promise<void> {
     if (
       !(await m
