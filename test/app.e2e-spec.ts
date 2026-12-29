@@ -7,7 +7,7 @@ import { DataSource } from 'typeorm';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
 import { onItsDay } from './support';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
   AuditEventEntity,
   CompanyEntity,
@@ -4230,6 +4230,159 @@ describe('Diagone API (e2e)', () => {
       const r = await as('ops').get('/audit?category=phi_access&limit=50');
       expect(r.status).toBe(200);
       expect((r.body.data as unknown[]).length).toBeGreaterThan(0);
+    });
+
+    it('search finds the words the activity list shows, and the saved ones (N7)', async () => {
+      const ds = app.get(DataSource);
+      const { companyId } = await ds
+        .getRepository(UserEntity)
+        .findOneByOrFail({ email: 'owner@diagone.example' });
+      const id = randomUUID();
+      /** [saved by, action, detail, what a person reads on screen and searches for] */
+      const cases: [string, string, string, string[]][] = [
+        [
+          'Auth',
+          'Refresh token reuse',
+          `Token family revoked for user ${id}.`,
+          [
+            'signed out for safety: an old sign-in',
+            'Sign-in system',
+            'token family',
+          ],
+        ],
+        [
+          'Hold sweeper',
+          'Hold released',
+          'No decision before the release time. The window was freed; pick a new one.',
+          [
+            'Reserved time released',
+            'time is free again',
+            'Automatic booking check',
+            'Hold released',
+          ],
+        ],
+        [
+          'Delivery worker',
+          'Fax delivered',
+          'Final report sent.',
+          ['Report delivery'],
+        ],
+        [
+          'Zed Sample',
+          'Impersonation started',
+          `Acting as user ${id} (Zed Role).`,
+          ['Signed in on behalf of', 'Role: Zed Role'],
+        ],
+        [
+          'Zed Sample',
+          'Access refused',
+          'Zed was refused GET /api/v1/orders/:id: it needs order:view_all or order:view_assigned.',
+          ["Zed tried to open something their role doesn't allow (orders)."],
+        ],
+        [
+          'Zed Sample',
+          'Access refused',
+          'Zed was refused PATCH /api/v1/diagone-locations/:id: it needs a:b.',
+          [
+            "Zed tried to do something their role doesn't allow (diagone locations).",
+          ],
+        ],
+        [
+          'Zed Sample',
+          'Access refused',
+          'Zed was refused GET /api/v1/audit: it needs audit:view.',
+          ['allow (activity log)'],
+        ],
+        [
+          'Zed Sample',
+          'Access refused',
+          `Zed was refused order ${id}: outside their scope.`,
+          ['not one of their orders'],
+        ],
+        [
+          'Zed Sample',
+          'Signing refused',
+          'Zed was refused signing the report (LICENCE_EXPIRED): Expired.',
+          ['signing the report: Expired'],
+        ],
+        [
+          'Zed Sample',
+          'Report e-signed',
+          `Attestation recorded as the lab specialist's signature (sha256:${'f8'.repeat(32)}).`,
+          ["Signature recorded as the lab specialist's."],
+        ],
+        [
+          'Zed Sample',
+          'Testing information signed',
+          'Technician signature captured. Document v72 locked.',
+          ['Version 72 signed and can no longer be changed.'],
+        ],
+        [
+          'Zed Sample',
+          'User updated',
+          'User Zed changed: firstName, practiceId, roleId, locationIds. (impersonated by Sam)',
+          ['first name, clinic, role, locations.', 'on their behalf'],
+        ],
+        [
+          'Zed Sample',
+          'Patient details updated',
+          'Changed: dob, lastName.',
+          ['date of birth, last name'],
+        ],
+        [
+          'Zed Sample',
+          'Practice updated',
+          'Zed Clinic: taxId, billingAddress.',
+          ['tax ID, billing address'],
+        ],
+        [
+          'Zed Sample',
+          'Test updated',
+          `${id}: name, cpt`,
+          ['Changed: name, CPT code'],
+        ],
+        [
+          'Zed Sample',
+          'Technician skills updated',
+          `Zed: ${id}, ${id}`,
+          ['Zed: 2 tests'],
+        ],
+        [
+          'Zed Sample',
+          'Role created',
+          'Zed desk (zed_desk), scope practice, 5 permission(s).',
+          ['Zed desk, sees their own clinic only, 5'],
+        ],
+        ['Zed Sample', 'Role deleted', 'Zed desk (zed_desk).', ['Zed desk.']],
+      ];
+      const find = async (who: string, q: string) =>
+        (
+          await as(who).get(`/audit?limit=200&q=${encodeURIComponent(q)}`)
+        ).body.data.map((e: { id: string }) => e.id) as string[];
+      for (const [actorName, action, detail, searches] of cases) {
+        const row = randomUUID();
+        await ds.getRepository(AuditEventEntity).insert({
+          id: row,
+          at: new Date(),
+          companyId,
+          actorName,
+          actorRole: actorName === 'Zed Sample' ? 'Zed Role' : 'System',
+          category: 'admin',
+          action,
+          detail,
+        });
+        for (const q of searches) {
+          expect(await find('owner', q), q).toContain(row);
+          // Another company never finds it.
+          expect(await find('nbOwner', q), q).not.toContain(row);
+        }
+        // Words that are not in the entry do not find it.
+        expect(await find('owner', 'no such words')).not.toContain(row);
+        // The saved record is unchanged.
+        expect(
+          await ds.getRepository(AuditEventEntity).findOneByOrFail({ id: row }),
+        ).toMatchObject({ actorName, action, detail });
+      }
     });
 
     it('clinic users cannot read the audit log', async () => {

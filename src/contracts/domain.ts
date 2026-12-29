@@ -1170,6 +1170,11 @@ export type CompanyProfile = Pick<
   'id' | 'name' | 'version' | 'phone' | 'fax' | 'email' | 'website' | 'hasLogo'
 >;
 
+/** Unfinished screens a Super Admin can show or hide for every company at once (SA14). Off until switched on. */
+export const PLATFORM_FEATURES = ['fax', 'invoice'] as const;
+export type PlatformFeature = (typeof PLATFORM_FEATURES)[number];
+export type PlatformFeatures = Record<PlatformFeature, boolean>;
+
 /** A company's deadlines, in business days. Changing them never moves a date already set on an order. */
 export interface DeadlineRules {
   /** Verify insurance within this many days of the order. */

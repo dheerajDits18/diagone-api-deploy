@@ -15,6 +15,8 @@ import { hasPermission, type AuthUser } from '../../common/auth-user';
 import { AppException, forbidden, notFound } from '../../common/errors';
 import { newId } from '../../common/utils/ids';
 import type { Env } from '../../config/env';
+import type { PlatformFeatures } from '../../contracts/domain';
+import { FeaturesService } from '../../core/features.service';
 import { EmailService } from '../../core/email.service';
 import { passwordResetEmail } from '../../core/email-templates';
 import { AuditService } from '../../core/audit.service';
@@ -71,6 +73,8 @@ export interface SessionProfile {
   role: RoleDefinition;
   /** The user's company; null for a Super Admin. */
   company: { id: string; name: string } | null;
+  /** Which unfinished screens the Super Admin has switched on (SA14). */
+  features: PlatformFeatures;
   impersonatedBy?: string;
 }
 
@@ -124,6 +128,7 @@ export class AuthService implements OnModuleInit {
     private readonly config: ConfigService<Env, true>,
     private readonly audit: AuditService,
     private readonly email: EmailService,
+    private readonly features: FeaturesService,
   ) {}
 
   /** Computes the timing hash at start-up, so the first unknown email is not slower than the rest. */
@@ -738,6 +743,7 @@ export class AuthService implements OnModuleInit {
       },
       role: toRoleDefinition(u.role, persona),
       company: u.company ? { id: u.company.id, name: u.company.name } : null,
+      features: await this.features.get(),
       ...(user.impersonatorId ? { impersonatedBy: user.impersonatorId } : {}),
     };
   }

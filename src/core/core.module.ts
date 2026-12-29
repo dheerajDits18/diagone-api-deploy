@@ -11,6 +11,7 @@ import { AuditService } from './audit.service';
 import { CompanyCalendarService } from './company-calendar.service';
 import { CounterService } from './counter.service';
 import { EmailService } from './email.service';
+import { FeaturesService } from './features.service';
 import { NotifyService } from './notify.service';
 import { SettingsService } from './settings.service';
 import { StorageService } from './storage.service';
@@ -35,6 +36,7 @@ import { TestCatalogService } from './test-catalog.service';
     AccessPolicyService,
     SettingsService,
     EmailService,
+    FeaturesService,
     TestCatalogService,
   ],
   exports: [
@@ -46,6 +48,7 @@ import { TestCatalogService } from './test-catalog.service';
     AccessPolicyService,
     SettingsService,
     EmailService,
+    FeaturesService,
     TestCatalogService,
   ],
 })

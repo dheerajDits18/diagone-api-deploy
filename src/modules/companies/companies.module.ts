@@ -4,6 +4,7 @@ import { CompaniesService } from './companies.service';
 import { CompanyProfileController } from './company-profile.controller';
 import { DeadlineSettingsController } from './deadline-settings.controller';
 import { DeadlineSettingsService } from './deadline-settings.service';
+import { FeaturesController } from './features.controller';
 import { PerformanceController } from './performance.controller';
 import { PerformanceService } from './performance.service';
 
@@ -12,6 +13,7 @@ import { PerformanceService } from './performance.service';
     CompaniesController,
     CompanyProfileController,
     DeadlineSettingsController,
+    FeaturesController,
     PerformanceController,
   ],
   providers: [CompaniesService, DeadlineSettingsService, PerformanceService],
