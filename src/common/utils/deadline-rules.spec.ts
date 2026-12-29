@@ -5,17 +5,16 @@ import {
   decisionDays,
   describeDeadlineChange,
 } from './deadline-rules';
-import { HOLD_RULES } from './scheduling';
 
 describe('deadline rules', () => {
   it("defaults to today's values", () => {
     expect({
-      verifyWithinBusinessDays: D.verifyDays,
-      decisionDeadlineBusinessDaysBefore: decisionDays(D),
-      releaseBusinessDaysBefore: D.releaseDays,
-      portalMinLeadBusinessDays: bookingNoticeDays(D),
-      reportDueBusinessDays: D.reportDueDays,
-    }).toEqual(HOLD_RULES);
+      verify: D.verifyDays,
+      decide: decisionDays(D),
+      release: D.releaseDays,
+      notice: bookingNoticeDays(D),
+      reportDue: D.reportDueDays,
+    }).toEqual({ verify: 1, decide: 2, release: 1, notice: 3, reportDue: 2 });
     expect(deadlineProblem(D)).toBeNull();
   });
 

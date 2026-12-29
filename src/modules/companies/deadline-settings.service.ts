@@ -5,13 +5,7 @@ import { companyOf, type AuthUser } from '../../common/auth-user';
 import type { PaginationQueryDto } from '../../common/dto/pagination.dto';
 import { badRequest, conflict, forbidden, notFound } from '../../common/errors';
 import { Paged } from '../../common/interceptors/response.interceptor';
-import {
-  addDays,
-  getHolidays,
-  isBusinessDay,
-  todayISO,
-  usDate,
-} from '../../common/utils/dates';
+import { addDays, isBusinessDay, usDate } from '../../common/utils/dates';
 import {
   DEADLINE_LIMITS,
   DEFAULT_DEADLINE_RULES,
@@ -20,6 +14,11 @@ import {
   decisionDays,
   describeDeadlineChange,
 } from '../../common/utils/deadline-rules';
+import {
+  DEFAULT_TIME_ZONE,
+  US_TIME_ZONES,
+  todayIn,
+} from '../../common/utils/time-zones';
 import { newId } from '../../common/utils/ids';
 import type {
   ClosedDayVisit,
@@ -27,12 +26,14 @@ import type {
   DeadlineSettings,
 } from '../../contracts/domain';
 import { AuditService } from '../../core/audit.service';
+import { CompanyCalendarService } from '../../core/company-calendar.service';
 import {
   AppointmentEntity,
   AuditEventEntity,
   CompanyClosedDayEntity,
   CompanyDeadlineEntity,
   CompanyEntity,
+  DiagoneLocationEntity,
   OrderEntity,
 } from '../../database/entities';
 import type { ClosedDayDto, DeadlineRulesDto } from './deadline-settings.dto';
@@ -45,6 +46,7 @@ export const CLOSED_DAY_MAX_AHEAD = 730;
 const CHANGED = 'Deadlines changed';
 const CLOSED = 'Closed day added';
 const REOPENED = 'Closed day removed';
+const ZONE = 'Time zone changed';
 
 const toRules = (r: DeadlineRules): DeadlineRules => ({
   verifyDays: r.verifyDays,
@@ -59,6 +61,7 @@ export class DeadlineSettingsService {
   constructor(
     @InjectDataSource() private readonly ds: DataSource,
     private readonly audit: AuditService,
+    private readonly calendars: CompanyCalendarService,
   ) {}
 
   async get(user: AuthUser): Promise<DeadlineSettings> {
@@ -96,13 +99,14 @@ export class DeadlineSettingsService {
   async closeDay(user: AuthUser, dto: ClosedDayDto): Promise<DeadlineSettings> {
     const companyId = await this.ownerCompany(user);
     const { date } = dto;
-    const today = todayISO();
+    const today = await this.today(this.ds.manager, companyId);
     if (date < today || date > addDays(today, CLOSED_DAY_MAX_AHEAD))
       throw badRequest(
         'VALIDATION_FAILED',
         'Choose a day from today up to two years ahead.',
       );
-    if (!isBusinessDay(date))
+    const { holidays } = await this.calendars.load(this.ds.manager, companyId);
+    if (!isBusinessDay(date, new Set(holidays)))
       throw badRequest(
         'VALIDATION_FAILED',
         `${usDate(date)} is a weekend or a holiday, so it is closed already.`,
@@ -156,7 +160,7 @@ export class DeadlineSettingsService {
       const repo = m.getRepository(CompanyClosedDayEntity);
       const day = await repo.findOneBy({ id, companyId });
       if (!day) throw notFound('Closed day');
-      if (day.date < todayISO())
+      if (day.date < (await this.today(m, companyId)))
         throw badRequest(
           'VALIDATION_FAILED',
           'A closed day in the past stays on record.',
@@ -173,6 +177,32 @@ export class DeadlineSettingsService {
     });
   }
 
+  /** For deadlines set from now on. Orders keep the dates and times they have. */
+  async setTimeZone(
+    user: AuthUser,
+    locationId: string,
+    timeZone: string,
+  ): Promise<DeadlineSettings> {
+    const companyId = await this.ownerCompany(user);
+    return this.ds.transaction(async (m) => {
+      await this.lock(m, companyId);
+      const repo = m.getRepository(DiagoneLocationEntity);
+      const location = await repo.findOneBy({ id: locationId, companyId });
+      if (!location) throw notFound('Location');
+      if (location.timeZone !== timeZone) {
+        await repo.update(location.id, { timeZone });
+        await this.log(
+          m,
+          user,
+          companyId,
+          ZONE,
+          `${location.name}: ${location.timeZone} to ${timeZone}.`,
+        );
+      }
+      return this.read(m, companyId);
+    });
+  }
+
   async history(user: AuthUser, q: PaginationQueryDto) {
     const companyId = await this.ownerCompany(user);
     const [rows, total] = await this.ds
@@ -181,7 +211,7 @@ export class DeadlineSettingsService {
         where: {
           companyId,
           entityId: companyId,
-          action: In([CHANGED, CLOSED, REOPENED]),
+          action: In([CHANGED, CLOSED, REOPENED, ZONE]),
         },
         order: { at: 'DESC', id: 'DESC' },
         skip: q.offset,
@@ -199,7 +229,12 @@ export class DeadlineSettingsService {
     m: EntityManager,
     companyId: string,
   ): Promise<DeadlineSettings> {
-    const today = todayISO();
+    const today = await this.today(m, companyId);
+    const { holidays } = await this.calendars.load(m, companyId);
+    const locations = await m.getRepository(DiagoneLocationEntity).find({
+      where: { companyId, isActive: true },
+      order: { name: 'ASC' },
+    });
     const row = await m
       .getRepository(CompanyDeadlineEntity)
       .findOneBy({ companyId });
@@ -216,10 +251,27 @@ export class DeadlineSettingsService {
       bookingNoticeDays: bookingNoticeDays(rules),
       version: row?.version ?? 0,
       closedDays: days.map(({ id, date, reason }) => ({ id, date, reason })),
-      holidays: getHolidays()
-        .filter((d) => d >= today)
-        .sort(),
+      holidays: holidays.filter((d) => d >= today).sort(),
+      locations: locations.map(({ id, name, state, timeZone }) => ({
+        id,
+        name,
+        state,
+        timeZone,
+      })),
+      timeZones: [...US_TIME_ZONES],
     };
+  }
+
+  /** The earliest date it is now at any of the company's locations. */
+  private async today(m: EntityManager, companyId: string): Promise<string> {
+    const locations = await m.getRepository(DiagoneLocationEntity).find({
+      where: { companyId },
+      select: { id: true, timeZone: true },
+    });
+    const zones = locations.map((l) => l.timeZone);
+    return (zones.length ? zones : [DEFAULT_TIME_ZONE])
+      .map((z) => todayIn(z))
+      .sort()[0];
   }
 
   /** Visits that still hold their time on this day, in this company. */

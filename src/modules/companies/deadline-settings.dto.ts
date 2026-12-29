@@ -2,6 +2,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IsBoolean,
   IsDateString,
+  IsIn,
   IsInt,
   IsOptional,
   IsString,
@@ -10,6 +11,7 @@ import {
   Min,
 } from 'class-validator';
 import { DATE_RE } from '../../common/utils/dates';
+import { US_TIME_ZONES } from '../../common/utils/time-zones';
 
 /** All four values together. The service checks the limits, because one depends on another. */
 export class DeadlineRulesDto {
@@ -45,4 +47,10 @@ export class ClosedDayDto {
   @IsOptional()
   @IsBoolean()
   confirmVisits?: boolean;
+}
+
+export class TimeZoneDto {
+  @ApiProperty({ enum: US_TIME_ZONES })
+  @IsIn(US_TIME_ZONES)
+  timeZone!: string;
 }

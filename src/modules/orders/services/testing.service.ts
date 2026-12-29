@@ -14,7 +14,7 @@ import {
 } from '../../../common/errors';
 import { addBusinessDays, todayISO } from '../../../common/utils/dates';
 import { newId } from '../../../common/utils/ids';
-import { HOLD_RULES } from '../../../common/utils/scheduling';
+import { CompanyCalendarService } from '../../../core/company-calendar.service';
 import { AuditService } from '../../../core/audit.service';
 import { NotifyService } from '../../../core/notify.service';
 import { StorageService } from '../../../core/storage.service';
@@ -57,6 +57,7 @@ export class TestingService {
   constructor(
     @InjectDataSource() private readonly ds: DataSource,
     private readonly store: OrderStore,
+    private readonly calendars: CompanyCalendarService,
     private readonly audit: AuditService,
     private readonly notify: NotifyService,
     private readonly storage: StorageService,
@@ -586,9 +587,14 @@ export class TestingService {
           } as never);
       const now = new Date();
       // A correction does not give the report a later due date.
+      const calendar = await this.calendars.load(m, o.companyId);
       const due =
         (correction && o.reportDueDate) ??
-        addBusinessDays(todayISO(), HOLD_RULES.reportDueBusinessDays);
+        addBusinessDays(
+          await this.calendars.today(m, o.diagoneLocationId),
+          calendar.rules.reportDueDays,
+          calendar.closed,
+        );
       const packageNo = o.corrections.length + 1;
       await m
         .getRepository(SignatureEntity)

@@ -1,18 +1,9 @@
 /**
  * Business-day arithmetic used by holds, deadlines and report due dates.
  * Dates are `YYYY-MM-DD` strings, local to the Diagone location (the LLD's
- * convention). Holidays come from the `holidays` app setting.
+ * convention). `closed` holds a company's holidays and closed days (see `CompanyCalendarService`).
  */
 export type ISODate = string;
-
-let holidays: ISODate[] = ['2026-12-25', '2027-01-01'];
-
-export function setHolidays(list: ISODate[]): void {
-  holidays = [...list];
-}
-export function getHolidays(): ISODate[] {
-  return [...holidays];
-}
 
 function toUTC(date: ISODate): Date {
   const [y, m, d] = date.split('-').map(Number);
@@ -28,27 +19,27 @@ export function addDays(date: ISODate, n: number): ISODate {
   return fromUTC(d);
 }
 
-export function isBusinessDay(date: ISODate): boolean {
+export function isBusinessDay(
+  date: ISODate,
+  closed: ReadonlySet<ISODate>,
+): boolean {
   const day = toUTC(date).getUTCDay();
-  return day !== 0 && day !== 6 && !holidays.includes(date);
+  return day !== 0 && day !== 6 && !closed.has(date);
 }
 
-export function addBusinessDays(date: ISODate, n: number): ISODate {
+export function addBusinessDays(
+  date: ISODate,
+  n: number,
+  closed: ReadonlySet<ISODate>,
+): ISODate {
   let cur = date;
   let remaining = Math.abs(n);
   const step = n >= 0 ? 1 : -1;
   while (remaining > 0) {
     cur = addDays(cur, step);
-    if (isBusinessDay(cur)) remaining--;
+    if (isBusinessDay(cur, closed)) remaining--;
   }
   return cur;
-}
-
-export function businessDaysBetween(from: ISODate, to: ISODate): ISODate[] {
-  const out: ISODate[] = [];
-  for (let cur = from; cur <= to; cur = addDays(cur, 1))
-    if (isBusinessDay(cur)) out.push(cur);
-  return out;
 }
 
 export function todayISO(now = new Date()): ISODate {

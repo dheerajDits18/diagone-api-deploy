@@ -15,7 +15,6 @@ import {
   RequirePermissions,
   ResponseMessage,
 } from '../../../common/decorators';
-import { todayISO } from '../../../common/utils/dates';
 import {
   AvailabilityQueryDto,
   CalendarQueryDto,
@@ -69,7 +68,7 @@ export class SchedulingController {
       user,
       q.locationId,
       q.testIds,
-      q.from ?? todayISO(),
+      q.from,
       q.days ?? 10,
       q.excludeOrderId,
     );

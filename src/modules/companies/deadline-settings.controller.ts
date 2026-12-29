@@ -12,7 +12,11 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { AuthUser } from '../../common/auth-user';
 import { CurrentUser, RequirePermissions } from '../../common/decorators';
 import { PaginationQueryDto } from '../../common/dto/pagination.dto';
-import { ClosedDayDto, DeadlineRulesDto } from './deadline-settings.dto';
+import {
+  ClosedDayDto,
+  DeadlineRulesDto,
+  TimeZoneDto,
+} from './deadline-settings.dto';
 import { DeadlineSettingsService } from './deadline-settings.service';
 
 /**
@@ -47,6 +51,19 @@ export class DeadlineSettingsController {
   @ApiOperation({ summary: 'Who changed what, newest first.' })
   history(@CurrentUser() user: AuthUser, @Query() q: PaginationQueryDto) {
     return this.deadlines.history(user, q);
+  }
+
+  @Put('locations/:id/time-zone')
+  @ApiOperation({
+    summary:
+      "Set a location's time zone. Deadlines set from now on use it; those already on orders do not move.",
+  })
+  setTimeZone(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Body() dto: TimeZoneDto,
+  ) {
+    return this.deadlines.setTimeZone(user, id, dto.timeZone);
   }
 
   @Post('closed-days')

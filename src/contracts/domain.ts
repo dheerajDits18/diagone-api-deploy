@@ -32,6 +32,8 @@ export interface DiagoneLocation {
   phone: string;
   /** Who signs the test reports of orders at this location (L1). Default: the referring doctor. */
   reportSigner: ReportSigner;
+  /** The location's deadlines and "today" use this zone, for example "America/Chicago". */
+  timeZone: string;
 }
 
 /** Who signs a location's test reports: the order's referring doctor, or the lab's own specialist. */
@@ -1039,6 +1041,13 @@ export interface ClosedDay {
   reason: string;
 }
 
+export interface LocationTimeZone {
+  id: string;
+  name: string;
+  state: string;
+  timeZone: string;
+}
+
 /** GET /company/deadlines: the owner's Settings tab. */
 export interface DeadlineSettings {
   rules: DeadlineRules;
@@ -1054,6 +1063,10 @@ export interface DeadlineSettings {
   closedDays: ClosedDay[];
   /** The shared holidays from today on. A company cannot change them. */
   holidays: ISODate[];
+  /** The company's active locations, by name. */
+  locations: LocationTimeZone[];
+  /** The zones a location can have. */
+  timeZones: string[];
 }
 
 /** A visit already booked on a day the owner wants to close. */

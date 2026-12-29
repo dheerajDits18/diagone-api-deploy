@@ -4,7 +4,7 @@ import { In, type EntityManager } from 'typeorm';
 import type { AppointmentRecord } from '../../../contracts/domain';
 import type { AuthUser } from '../../../common/auth-user';
 import { conflict, notFound } from '../../../common/errors';
-import { todayISO } from '../../../common/utils/dates';
+import { CompanyCalendarService } from '../../../core/company-calendar.service';
 import { newId } from '../../../common/utils/ids';
 import { AccessPolicyService } from '../../../core/access-policy.service';
 import { AuditService } from '../../../core/audit.service';
@@ -32,6 +32,7 @@ export class OrderStore {
     private readonly access: AccessPolicyService,
     private readonly catalog: TestCatalogService,
     private readonly audit: AuditService,
+    private readonly calendars: CompanyCalendarService,
   ) {}
 
   /** Loads an order with all children, enforcing the caller's scope (404 outside it). */
@@ -125,7 +126,7 @@ export class OrderStore {
       windowId: a.windowId,
       locationId: order.diagoneLocationId,
       assignedTests: order.tests?.length ?? 0,
-      scheduledOn: todayISO(),
+      scheduledOn: await this.calendars.today(m, order.diagoneLocationId),
       status,
       editedAt: new Date(),
       editor: editor.name,

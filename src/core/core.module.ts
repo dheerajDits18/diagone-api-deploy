@@ -8,6 +8,7 @@ import {
 } from '../database/entities';
 import { AccessPolicyService } from './access-policy.service';
 import { AuditService } from './audit.service';
+import { CompanyCalendarService } from './company-calendar.service';
 import { CounterService } from './counter.service';
 import { EmailService } from './email.service';
 import { NotifyService } from './notify.service';
@@ -28,6 +29,7 @@ import { TestCatalogService } from './test-catalog.service';
   providers: [
     AuditService,
     NotifyService,
+    CompanyCalendarService,
     CounterService,
     StorageService,
     AccessPolicyService,
@@ -38,6 +40,7 @@ import { TestCatalogService } from './test-catalog.service';
   exports: [
     AuditService,
     NotifyService,
+    CompanyCalendarService,
     CounterService,
     StorageService,
     AccessPolicyService,

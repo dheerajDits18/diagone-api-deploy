@@ -8,13 +8,12 @@ import {
   addBusinessDays,
   addDays,
   isBusinessDay,
-  todayISO,
+  type ISODate,
 } from '../../../common/utils/dates';
-import {
-  HOLD_RULES,
-  TIME_WINDOWS,
-  distanceMiles,
-} from '../../../common/utils/scheduling';
+import { TIME_WINDOWS, distanceMiles } from '../../../common/utils/scheduling';
+import { bookingNoticeDays } from '../../../common/utils/deadline-rules';
+import { todayIn } from '../../../common/utils/time-zones';
+import { CompanyCalendarService } from '../../../core/company-calendar.service';
 import { badRequest, notFound } from '../../../common/errors';
 import { NO_ID } from '../../../common/utils/ids';
 import {
@@ -60,6 +59,7 @@ export function locationDto(l: DiagoneLocationEntity): DiagoneLocation {
     geo: { lat: l.lat, lng: l.lng },
     phone: l.phone,
     reportSigner: l.reportSigner,
+    timeZone: l.timeZone,
   };
 }
 
@@ -70,7 +70,10 @@ export function locationDto(l: DiagoneLocationEntity): DiagoneLocation {
  */
 @Injectable()
 export class AvailabilityService {
-  constructor(@InjectDataSource() private readonly ds: DataSource) {}
+  constructor(
+    @InjectDataSource() private readonly ds: DataSource,
+    private readonly calendar: CompanyCalendarService,
+  ) {}
 
   /** Transaction-scoped advisory lock on one location/date/window so two holds cannot take the last seat. */
   async lockWindow(
@@ -178,9 +181,10 @@ export class AvailabilityService {
     testIds: string[],
     date: string,
     windowId: string,
+    closed: ReadonlySet<ISODate>,
     excludeOrderId?: string,
   ): Promise<number> {
-    if (!isBusinessDay(date)) return 0;
+    if (!isBusinessDay(date, closed)) return 0;
     const techs = await this.eligibleTechnicians(m, locationId, testIds, date);
     const occ = await this.occupancy(m, locationId, [date], excludeOrderId);
     const free = techs.filter(
@@ -207,28 +211,29 @@ export class AvailabilityService {
     user: AuthUser,
     locationId: string,
     testIds: string[],
-    from: string,
+    fromDate: string | undefined,
     days: number,
     excludeOrderId?: string,
   ): Promise<DayAvailability[]> {
     const m = this.ds.manager;
     // Another company's location is not found; its technicians are never counted.
-    if (
-      !(await m
-        .getRepository(DiagoneLocationEntity)
-        .exists({ where: { id: locationId, companyId: companyKey(user) } }))
-    )
-      throw notFound('Diagone location');
+    const company = companyKey(user);
+    const location = await m
+      .getRepository(DiagoneLocationEntity)
+      .findOne({ where: { id: locationId, companyId: company } });
+    if (!location) throw notFound('Diagone location');
+    const { rules, closed } = await this.calendar.load(m, company);
+    const today = todayIn(location.timeZone);
+    const from = fromDate ?? today;
     const dates: string[] = [];
-    let cur = isBusinessDay(from) ? from : addBusinessDays(from, 1);
+    let cur = isBusinessDay(from, closed)
+      ? from
+      : addBusinessDays(from, 1, closed);
     while (dates.length < days) {
       dates.push(cur);
-      cur = addBusinessDays(cur, 1);
+      cur = addBusinessDays(cur, 1, closed);
     }
-    const earliest = addBusinessDays(
-      todayISO(),
-      HOLD_RULES.portalMinLeadBusinessDays,
-    );
+    const earliest = addBusinessDays(today, bookingNoticeDays(rules), closed);
     const occ = await this.occupancy(m, locationId, dates, excludeOrderId);
     const out: DayAvailability[] = [];
     for (const date of dates) {
@@ -292,9 +297,10 @@ export class AvailabilityService {
       order: { name: 'ASC' },
     });
     if (locationId && !locations.length) throw notFound('Diagone location');
+    const { closed } = await this.calendar.load(m, company);
     const dates: string[] = [];
     for (let d = from; d <= to; d = addDays(d, 1))
-      if (isBusinessDay(d)) dates.push(d);
+      if (isBusinessDay(d, closed)) dates.push(d);
     if (!dates.length || !locations.length)
       return dates.map((date) => ({ date, locations: [] }));
 

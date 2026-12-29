@@ -9,10 +9,15 @@ import {
 } from '../../common/auth-user';
 import { companyKey } from '../../core/access-policy.service';
 import { badRequest, conflict, notFound } from '../../common/errors';
-import { getHolidays } from '../../common/utils/dates';
+import {
+  bookingNoticeDays,
+  decisionDays,
+} from '../../common/utils/deadline-rules';
+import { timeZoneOfState } from '../../common/utils/time-zones';
 import { newId } from '../../common/utils/ids';
-import { HOLD_RULES, TIME_WINDOWS } from '../../common/utils/scheduling';
+import { TIME_WINDOWS } from '../../common/utils/scheduling';
 import { AuditService } from '../../core/audit.service';
+import { CompanyCalendarService } from '../../core/company-calendar.service';
 import { SettingsService } from '../../core/settings.service';
 import {
   TestCatalogService,
@@ -78,6 +83,7 @@ export class ReferenceService {
     private readonly settings: SettingsService,
     private readonly audit: AuditService,
     private readonly catalog: TestCatalogService,
+    private readonly calendars: CompanyCalendarService,
   ) {}
 
   /** The company's tests and question lists, the shared catalog, and its own locations, technicians and leave. */
@@ -93,6 +99,7 @@ export class ReferenceService {
       icd,
       declineReasons,
       cstOptions,
+      calendar,
     ] = await Promise.all([
       this.catalog.list(this.ds.manager, company),
       this.ds.getRepository(DiagoneLocationEntity).find({
@@ -120,7 +127,9 @@ export class ReferenceService {
       this.ds.getRepository(IcdCodeEntity).find({ order: { code: 'ASC' } }),
       this.settings.get<string[]>('declineReasons'),
       this.settings.get<string[]>('cstOptions'),
+      this.calendars.load(this.ds.manager, company),
     ]);
+    const { rules } = calendar;
     return {
       testCatalog: tests.map(testDto),
       diagoneLocations: locations.map(locationDto),
@@ -141,8 +150,14 @@ export class ReferenceService {
       declineReasons: declineReasons ?? [],
       cstOptions: cstOptions ?? [],
       timeWindows: TIME_WINDOWS,
-      holdRules: HOLD_RULES,
-      holidays: getHolidays(),
+      holdRules: {
+        verifyWithinBusinessDays: rules.verifyDays,
+        decisionDeadlineBusinessDaysBefore: decisionDays(rules),
+        releaseBusinessDaysBefore: rules.releaseDays,
+        portalMinLeadBusinessDays: bookingNoticeDays(rules),
+        reportDueBusinessDays: rules.reportDueDays,
+      },
+      holidays: [...calendar.closed].sort(),
     };
   }
 
@@ -485,6 +500,7 @@ export class ReferenceService {
       lng: dto.lng,
       phone: dto.phone,
       region: dto.region ?? '',
+      timeZone: timeZoneOfState(dto.state),
     });
     await this.audit.log(user, {
       category: 'admin',

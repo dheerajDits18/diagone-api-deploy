@@ -1,5 +1,6 @@
 import request from 'supertest';
-import { addBusinessDays, addDays, todayISO } from '../src/common/utils/dates';
+import { addBusinessDays, addDays } from '../src/common/utils/dates';
+import { todayIn } from '../src/common/utils/time-zones';
 import { seedId as S } from '../src/common/utils/ids';
 import type { DeadlineSettings, TestProfile } from '../src/contracts/domain';
 import { AuditEventEntity } from '../src/database/entities';
@@ -20,6 +21,19 @@ const DEFAULTS = {
   reportDueDays: 2,
   reportWarningDays: 1,
 };
+
+/** Every seeded location is on Central time. */
+const today = () => todayIn('America/Chicago');
+/** As in the seed. */
+const HOLIDAYS = new Set([
+  '2026-12-25',
+  '2027-01-01',
+  '2027-05-31',
+  '2027-07-05',
+  '2027-09-06',
+  '2027-11-25',
+  '2027-12-24',
+]);
 
 describe('Company deadlines and closed days (e2e)', () => {
   let v: Visits;
@@ -152,7 +166,7 @@ describe('Company deadlines and closed days (e2e)', () => {
   });
 
   it('adds and removes closed days, for one company only', async () => {
-    const date = addBusinessDays(todayISO(), 40);
+    const date = addBusinessDays(today(), 40, HOLIDAYS);
     const saved = ok<DeadlineSettings>(
       await close({ date, reason: ' Staff training ' }),
     );
@@ -163,15 +177,15 @@ describe('Company deadlines and closed days (e2e)', () => {
 
     // Twice, in the past, too far ahead, on a weekend, not a date, without a reason.
     expect((await close({ date, reason: 'x' })).status).toBe(409);
-    let saturday = todayISO();
+    let saturday = today();
     while (new Date(`${saturday}T00:00:00Z`).getUTCDay() !== 6)
       saturday = addDays(saturday, 1);
     for (const bad of [
-      { date: addDays(todayISO(), -1), reason: 'x' },
-      { date: addDays(todayISO(), 731), reason: 'x' },
+      { date: addDays(today(), -1), reason: 'x' },
+      { date: addDays(today(), 731), reason: 'x' },
       { date: saturday, reason: 'x' },
       { date: '2027-02-30', reason: 'x' },
-      { date: addBusinessDays(todayISO(), 41), reason: '  ' },
+      { date: addBusinessDays(today(), 41, HOLIDAYS), reason: '  ' },
     ])
       expect((await close(bad)).status, JSON.stringify(bad)).toBe(400);
 
