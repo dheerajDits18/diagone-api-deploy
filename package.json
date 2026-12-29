@@ -16,6 +16,7 @@
     "seed": "ts-node src/database/seed.cli.ts",
     "seed:reset": "ts-node src/database/seed.cli.ts --reset",
     "invite": "ts-node src/database/invite.cli.ts",
+    "proof:summary-draft": "ts-node src/modules/orders/summary-draft/proof/proof.cli.ts",
     "test": "vitest run",
     "test:e2e": "vitest run --config vitest.config.e2e.ts",
     "format": "prettier --write .",
