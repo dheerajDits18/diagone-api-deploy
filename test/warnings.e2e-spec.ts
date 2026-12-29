@@ -30,7 +30,7 @@ const PROFILE: TestProfile = {
   report: { heading: 'VHIT', text: '', phrases: [], resultRequired: true },
 };
 
-describe('Order warnings and the visit day (e2e, NS8 to NS11, NS13)', () => {
+describe('Order warnings and the visit day (e2e, NS8 to NS11, NS13, NS14)', () => {
   let v: Visits;
   const today = () => todayIn('America/Chicago');
 
@@ -387,6 +387,97 @@ describe('Order warnings and the visit day (e2e, NS8 to NS11, NS13)', () => {
       const none = await confirmed();
       expect(await warned(none, 'clinic')).toEqual([]);
       await refused(give(none), 'ORDER_INVALID_STATE');
+    });
+  });
+
+  describe('a required hearing test (NS14)', () => {
+    const MISSING = 'hearing_test_missing: upload_hearing_test';
+    const attach = (o: ApiOrder, who: Who, kind = 'hearing_test') =>
+      v
+        .as(who)
+        .post(`/orders/${o.id}/documents`)
+        .field('kind', kind)
+        .attach('file', Buffer.from('%PDF-1.4\n%%EOF\n'), {
+          filename: 'hearing.pdf',
+          contentType: 'application/pdf',
+        });
+
+    it('warns on orders submitted after the company asks for it, until it is attached', async () => {
+      await v.publish(PROFILE);
+      const earlier = await v.order([v.test.id]);
+      await v.publish({ ...PROFILE, needsHearingTest: true });
+      await v.publish(PROFILE);
+      await v.publish({ ...PROFILE, needsHearingTest: true });
+      const log = await v.ds
+        .getRepository(AuditEventEntity)
+        .findBy({ entityId: v.test.id });
+      // Ticked, cleared, ticked: each one is in the log.
+      expect(
+        log.filter(
+          (e) =>
+            e.action === 'Test published' &&
+            e.detail.includes('needsHearingTest'),
+        ),
+      ).toHaveLength(3);
+      expect(await warned(earlier, 'clinic')).toEqual([]);
+
+      const o = await v.order([v.test.id]);
+      expect(await warned(o, 'clinic')).toEqual([MISSING]);
+      expect(await warned(o, 'ops')).toEqual([MISSING]);
+      expect(await warned(o, 'doctor')).toEqual([]);
+      await confirm(o);
+      expect(await warned(o, 'tech', [MISSING])).toEqual([
+        'visit_not_today: ',
+        MISSING,
+      ]);
+
+      expect((await attach(o, 'otherOwner')).status).toBe(404);
+      expect((await attach(o, 'otherTech')).status).toBe(404);
+      ok(await attach(o, 'clinic', 'referral'));
+      expect(await warned(o, 'clinic')).toEqual([MISSING]);
+
+      const { documents } = ok(await attach(o, 'tech'));
+      for (const who of ['clinic', 'ops'] as const)
+        expect(await warned(o, who), who).toEqual([]);
+      expect(await warned(o, 'tech', [])).toEqual(['visit_not_today: ']);
+      const doc = documents.find((d) => d.kind === 'hearing_test')!;
+      ok(await v.as('clinic').delete(`/orders/${o.id}/documents/${doc.id}`));
+      expect(await warned(o, 'clinic')).toEqual([MISSING]);
+    });
+
+    it('blocks nothing, and ends when the results are submitted', async () => {
+      const o = await v.visit();
+      for (const id of [v.test.id, S('cal')]) {
+        ok(await v.outcome(o, id, { status: 'performed' }));
+        ok(await v.upload(o, id));
+      }
+      ok(await v.sign(o));
+      expect(await warned(o, 'tech')).toEqual([MISSING]);
+      ok(await v.submit(o));
+      for (const who of ['clinic', 'ops'] as const)
+        expect(await warned(o, who), who).toEqual([]);
+    });
+
+    it('takes only yes or no for the setting', async () => {
+      const draft = {
+        name: 'Head Impulse',
+        cpt: '92700',
+        description: '',
+        testingPrompt: 'Head impulse done?',
+        savedAt: null,
+      };
+      const save = (who: Who, needsHearingTest: unknown) =>
+        v
+          .as(who)
+          .put(`/company/tests/${v.test.id}/draft`)
+          .send({ ...draft, profile: { ...PROFILE, needsHearingTest } });
+      expect((await save('owner', 'yes')).status).toBe(400);
+      expect((await save('ops', true)).status).toBe(403);
+      expect((await save('otherOwner', true)).status).toBe(404);
+      const saved = ok<{ draft: { profile: TestProfile } }>(
+        await save('owner', true),
+      );
+      expect(saved.draft.profile.needsHearingTest).toBe(true);
     });
   });
 });

@@ -26,6 +26,8 @@ const order = (status: OrderStatus, over: Partial<Input> = {}) =>
     reportDueStatus: null,
     hasInstructions: false,
     preparationGivenAt: null,
+    needsHearingTest: false,
+    documents: [],
     ...over,
   }) as Input;
 
@@ -54,7 +56,7 @@ const report = (
     report: { signerKind, finalizedAt: null },
   });
 
-describe('order warnings (NS8 to NS10, NS13)', () => {
+describe('order warnings (NS8 to NS10, NS13, NS14)', () => {
   it('sends a late report to its signer and to operations', () => {
     const late = report('pending_result', 'overdue');
     expect(seen(late, 'doctor')).toEqual(['report_late: write_report']);
@@ -131,5 +133,25 @@ describe('order warnings (NS8 to NS10, NS13)', () => {
     expect(seen(order('scheduled'), 'clinic')).toEqual([]);
     const given = { ...waiting, preparationGivenAt: new Date() };
     expect(seen(order('scheduled', given), 'clinic')).toEqual([]);
+  });
+
+  it('asks for a required hearing test until it is attached or the results are submitted', () => {
+    const needed = { needsHearingTest: true };
+    const button = ['hearing_test_missing: upload_hearing_test'];
+    for (const status of ['new', 'scheduled', 'test_in_progress'] as const) {
+      for (const role of ['clinic', 'operations', 'technician'])
+        expect(seen(order(status, needed), role), role).toEqual(button);
+      for (const role of ['doctor', 'lab_specialist'])
+        expect(seen(order(status, needed), role), role).toEqual([]);
+      expect(seen(order(status), 'clinic')).toEqual([]);
+    }
+    for (const status of ['draft', 'pending_result', 'cancelled'] as const)
+      expect(seen(order(status, needed), 'clinic'), status).toEqual([]);
+    const sentBack = { ...needed, resultsSubmittedAt: new Date() };
+    expect(seen(order('test_in_progress', sentBack), 'technician')).toEqual([]);
+    const has = (kind: 'hearing_test' | 'referral') =>
+      seen(order('new', { ...needed, documents: [{ kind }] }), 'clinic');
+    expect(has('hearing_test')).toEqual([]);
+    expect(has('referral')).toEqual(button);
   });
 });

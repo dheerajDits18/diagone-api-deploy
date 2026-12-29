@@ -166,6 +166,13 @@ export class TestProfileDto {
   @Matches(ITEM_ID_RE, { each: true })
   historyQuestionIds!: string[];
   @ApiProperty() @IsString() @MaxLength(8000) preparation!: string;
+  @ApiPropertyOptional({
+    description:
+      'Orders with this test need a hearing test document. Left out: no.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  needsHearingTest?: boolean;
   @ApiProperty({ type: ReportWordingDto })
   @IsDefined()
   @ValidateNested()
