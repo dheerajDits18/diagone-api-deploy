@@ -1038,8 +1038,8 @@ export interface CalendarSession {
   orderNumber: string;
   date: ISODate;
   windowId: string;
-  /** Null while the order holds a window without an assigned technician. */
-  technicianId: string | null;
+  /** Null while the order holds a window without an assigned technician. Never sent to clinic staff (O3). */
+  technicianId?: string | null;
   status: AppointmentStatus;
   locationId: string;
   patientId: string;

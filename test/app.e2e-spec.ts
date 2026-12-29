@@ -2007,6 +2007,14 @@ describe('Diagone API (e2e)', () => {
       expect(asClinic.body.data.appointment.technicianId).toBeUndefined();
       const list = await as('clinic').get('/orders?limit=100');
       expect(JSON.stringify(list.body.data)).not.toContain('"technicianId"');
+      const range = '/scheduling/calendar?from=2020-01-01&to=2030-12-31';
+      type Row = { orderId: string; technicianId?: string };
+      const rowFor = async (who: 'clinic' | 'ops') =>
+        ((await as(who).get(range)).body.data as Row[]).find(
+          (r) => r.orderId === orderId,
+        )!;
+      expect(await rowFor('clinic')).not.toHaveProperty('technicianId');
+      expect((await rowFor('ops')).technicianId).toBe(bookedTech);
       expect(
         (await as('ops').get(`/orders/${orderId}`)).body.data.appointment
           .technicianId,
