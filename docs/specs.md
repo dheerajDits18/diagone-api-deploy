@@ -139,6 +139,22 @@ Added 29 Dec 2026. What it must do is in [frd.md](frd.md), section 7b.
 - **Not marked:** the clinic and technician calendars (`GET /scheduling/calendar`) do not say that a day is closed.
 - **Release:** deploy the API first, with its migrations `1799700000000-CompanyDeadlines` and `1799800000000-ReportWarningDate`, then the frontend. Existing locations start on Chicago time, so each owner must check theirs.
 
+### Owner's dashboard (OP1 to OP9)
+
+Added 29 Dec 2026. What it must do is in [frd.md](frd.md), section 7c.
+
+`GET /company/performance?days=7|30|90` (default 30) returns `CompanyPerformance`: `orderToSigned`, `latestSigned`, `reports` and `ordersByClinic`.
+
+- **Access:** as for the deadlines: `company:profile` and the built-in `company_owner` role. The company comes from the token.
+- **Where the times come from:** `patient_order.submitted_at` and `report.finalized_at`. The activity record is not read. Seeded orders have the times but no matching activity records.
+- **Counting:** a few queries, whatever the number of orders, all through `AccessPolicyService.scopeOrders`. They select no patient column. The code is `diagone-api/src/modules/companies/performance.service.ts`.
+- **Late:** "overdue" uses `reportDueStatus` with `todayIn` for the location, the same rule as the orders list. "Signed late" compares the date of signing at the location with `report_due_date`. "Waiting" is `pending_result` or `report_in_progress`. A location's time zone is read now, so changing it can change which past reports count as signed late.
+- **The old `/dashboard/summary`** stays closed (D4). Some of its queries mix companies, so nothing here uses it.
+- **Screen:** `diagone-frontend/features/dashboard/OwnerDashboard.tsx`. Times are in the viewer's time zone, which is shown.
+- **Home page (OP8):** `homeOf` in `diagone-frontend/lib/routes.ts` picks a role's first screen. The API still sends `dashboard` as every role's `home`; nothing was changed in the database.
+- **Revenue (OP9):** the routes are gone from `lib/routes.ts`; `RevenueView.tsx` is kept, unused.
+- **Release:** deploy the API first, then the frontend. There is no migration.
+
 ## 4. Faults to fix in the code
 
 These come from reading the code. "Needed by" is the date the plan depends on it.
