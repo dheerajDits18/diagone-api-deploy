@@ -542,11 +542,11 @@ export type HoldStatus = 'active' | 'confirmed' | 'released' | 'expired';
 export interface BookingHold {
   status: HoldStatus;
   placedAt: ISODateTime;
-  /** Operations aim to verify insurance by this time (1 business day after the request). */
+  /** Operations aim to verify insurance by this time (business days after the request, set by the company). */
   verifyBy: ISODateTime;
-  /** 2 business days before the visit: operator decides self-pay, move or cancel. */
+  /** One business day before `releaseAt`: operator decides self-pay, move or cancel. */
   decisionDeadline: ISODateTime;
-  /** 1 business day before the visit: an unconfirmed hold is released. */
+  /** Business days before the visit, set by the company: an unconfirmed hold is released. */
   releaseAt: ISODateTime;
 }
 
