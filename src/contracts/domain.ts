@@ -774,6 +774,8 @@ export interface NextStep {
   title: string;
   /** Who has to do it, such as "Operations". Never a person's name. Null when nothing is left to do. */
   who: string | null;
+  /** The signed-in person has to do it now. False when they can only wait, or when nothing is left. */
+  isYours: boolean;
   /** Only what the signed-in person may do, the main one first. Empty: they can only wait. */
   actions: { key: StepAction; label: string }[];
 }
@@ -1047,6 +1049,9 @@ export interface CalendarSession {
   orderStatus: OrderStatus;
   patientCallConfirmed: boolean;
   testCount: number;
+  /** The same as in the list of orders, for the same person. */
+  nextStep: NextStep;
+  warnings: OrderWarning[];
 }
 
 /** Technician sessions in one window at one location (`GET /scheduling/capacity`). */

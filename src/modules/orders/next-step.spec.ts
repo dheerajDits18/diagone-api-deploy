@@ -187,4 +187,17 @@ describe('the next step of an order (NS1 to NS5)', () => {
       'rebook_or_cancel | Operations | move_visit cancel_order',
     );
   });
+
+  it("says whether it is the caller's turn", () => {
+    const isYours = (o: StepOrder, role: string) =>
+      nextStepOf(o, { user: as(role), now: NOW, today: TODAY }).isYours;
+    expect(isYours(order('no_show'), 'operations')).toBe(true);
+    expect(isYours(order('no_show'), 'clinic')).toBe(false);
+    // Operations may move a coming visit to today, but do not have to.
+    const coming = order('scheduled', { appointment: { date: '2027-01-06' } });
+    expect(isYours(coming, 'operations')).toBe(false);
+    // A signed report can be read, but nothing is left to do.
+    const signed = order('closed', report('referring_doctor', NOW));
+    expect(isYours(signed, 'doctor')).toBe(false);
+  });
 });
