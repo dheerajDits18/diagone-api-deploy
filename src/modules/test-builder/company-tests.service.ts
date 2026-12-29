@@ -9,7 +9,9 @@ import type {
   TestDraft,
 } from '../../contracts/domain';
 import { companyOf, type AuthUser } from '../../common/auth-user';
+import type { PageQueryDto } from '../../common/dto/pagination.dto';
 import { badRequest, conflict, notFound } from '../../common/errors';
+import { Paged } from '../../common/interceptors/response.interceptor';
 import { newId } from '../../common/utils/ids';
 import { AuditService } from '../../core/audit.service';
 import {
@@ -92,9 +94,26 @@ export class CompanyTestsService {
     private readonly audit: AuditService,
   ) {}
 
-  /** Every test of the company, the never published ones included. */
-  async list(user: AuthUser): Promise<CompanyTestSummary[]> {
-    return this.summaries(this.ds.manager, companyOf(user));
+  /** Every test of the company, the never published ones included. Diagone's standard ones come first. */
+  async list(
+    user: AuthUser,
+    q: PageQueryDto,
+  ): Promise<Paged<CompanyTestSummary>> {
+    const companyId = companyOf(user);
+    const [tests, total] = await this.ds
+      .getRepository(TestTypeEntity)
+      .findAndCount({
+        where: visibleTo(companyId),
+        order: {
+          companyId: { direction: 'ASC', nulls: 'FIRST' },
+          createdAt: 'ASC',
+          id: 'ASC',
+        },
+        skip: q.offset,
+        take: q.limit,
+      });
+    const items = await this.summaries(this.ds.manager, companyId, tests);
+    return new Paged(items, total, q.limit, q.offset);
   }
 
   async get(user: AuthUser, id: string): Promise<CompanyTest> {
@@ -353,49 +372,37 @@ export class CompanyTestsService {
   private async summaries(
     m: EntityManager,
     companyId: string,
-    onlyId?: string,
+    tests: TestTypeEntity[],
   ): Promise<CompanyTestSummary[]> {
-    const where = visibleTo(companyId).map((w) =>
-      onlyId ? { ...w, id: onlyId } : w,
-    );
-    const [tests, offered, drafts, settings, panel, technicians] =
-      await Promise.all([
-        m
-          .getRepository(TestTypeEntity)
-          .find({ where, order: { createdAt: 'ASC' } }),
-        this.catalog.list(m, companyId),
-        m
-          .getRepository(TestVersionEntity)
-          .findBy({ companyId, status: 'draft' }),
-        m.getRepository(CompanyTestEntity).findBy({ companyId }),
-        m
-          .getRepository(PanelEntryEntity)
-          .findBy({ inPanel: true, practice: { companyId } }),
-        m.getRepository(TechnicianEntity).findBy({ companyId }),
-      ]);
-    return tests
-      .map((t) => {
-        const version = offered.find((o) => o.test.id === t.id)?.version;
-        const draft = drafts.find((d) => d.testId === t.id);
-        const shown = version ?? draft ?? t;
-        return {
-          id: t.id,
-          code: t.code,
-          name: shown.name,
-          cpt: shown.cpt,
-          isStandard: !t.companyId,
-          isOn:
-            t.isActive &&
-            settings.find((s) => s.testId === t.id)?.isOn !== false,
-          isRetired: !t.isActive,
-          versionNo: version?.versionNo ?? null,
-          hasDraft: !!draft,
-          clinicCount: panel.filter((p) => p.testId === t.id).length,
-          technicianCount: technicians.filter((x) => x.skills.includes(t.id))
-            .length,
-        };
-      })
-      .sort((a, b) => Number(b.isStandard) - Number(a.isStandard));
+    const [offered, drafts, settings, panel, technicians] = await Promise.all([
+      this.catalog.list(m, companyId),
+      m.getRepository(TestVersionEntity).findBy({ companyId, status: 'draft' }),
+      m.getRepository(CompanyTestEntity).findBy({ companyId }),
+      m
+        .getRepository(PanelEntryEntity)
+        .findBy({ inPanel: true, practice: { companyId } }),
+      m.getRepository(TechnicianEntity).findBy({ companyId }),
+    ]);
+    return tests.map((t) => {
+      const version = offered.find((o) => o.test.id === t.id)?.version;
+      const draft = drafts.find((d) => d.testId === t.id);
+      const shown = version ?? draft ?? t;
+      return {
+        id: t.id,
+        code: t.code,
+        name: shown.name,
+        cpt: shown.cpt,
+        isStandard: !t.companyId,
+        isOn:
+          t.isActive && settings.find((s) => s.testId === t.id)?.isOn !== false,
+        isRetired: !t.isActive,
+        versionNo: version?.versionNo ?? null,
+        hasDraft: !!draft,
+        clinicCount: panel.filter((p) => p.testId === t.id).length,
+        technicianCount: technicians.filter((x) => x.skills.includes(t.id))
+          .length,
+      };
+    });
   }
 
   private async open(
@@ -403,8 +410,11 @@ export class CompanyTestsService {
     companyId: string,
     id: string,
   ): Promise<CompanyTest> {
-    const [summary] = await this.summaries(m, companyId, id);
-    if (!summary) throw notFound('Test');
+    const test = await m
+      .getRepository(TestTypeEntity)
+      .findOneBy(visibleTo(companyId).map((w) => ({ ...w, id })));
+    if (!test) throw notFound('Test');
+    const [summary] = await this.summaries(m, companyId, [test]);
     const [versions, history, clinics, entries, technicians] =
       await Promise.all([
         m.getRepository(TestVersionEntity).find({

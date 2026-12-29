@@ -13,6 +13,7 @@ import type {
 import { isBusinessDay } from '../../../common/utils/dates';
 import type { AuthUser } from '../../../common/auth-user';
 import { badRequest, conflict, notFound } from '../../../common/errors';
+import { Paged } from '../../../common/interceptors/response.interceptor';
 import { newId } from '../../../common/utils/ids';
 import {
   assertHoldLasts,
@@ -36,7 +37,10 @@ import {
   SlotConfigEntity,
   TechnicianEntity,
 } from '../../../database/entities';
-import type { CreateSlotConfigDto } from '../dto/booking.dto';
+import type {
+  CreateSlotConfigDto,
+  ListSlotConfigsQueryDto,
+} from '../dto/booking.dto';
 import { toOrderDto, type OrderDto } from '../order.mapper';
 import {
   assertTransition,
@@ -480,21 +484,23 @@ export class BookingService {
 
   async listSlotConfigs(
     user: AuthUser,
-    locationId?: string,
-  ): Promise<SlotConfig[]> {
+    q: ListSlotConfigsQueryDto,
+  ): Promise<Paged<SlotConfig>> {
     const own = (
       await this.ds
         .getRepository(DiagoneLocationEntity)
         .find({ where: { companyId: companyKey(user) }, select: { id: true } })
     ).map((l) => l.id);
-    const ids = locationId ? own.filter((id) => id === locationId) : own;
-    const rows = ids.length
-      ? await this.ds.getRepository(SlotConfigEntity).find({
+    const ids = q.locationId ? own.filter((id) => id === q.locationId) : own;
+    const [rows, total] = ids.length
+      ? await this.ds.getRepository(SlotConfigEntity).findAndCount({
           where: { locationId: In(ids) },
-          order: { createdAt: 'DESC' },
+          order: { createdAt: 'DESC', id: 'DESC' },
+          skip: q.offset,
+          take: q.limit,
         })
-      : [];
-    return rows.map((c) => ({
+      : [[], 0];
+    const items = rows.map((c) => ({
       id: c.id,
       locationId: c.locationId,
       occurrence: c.occurrence,
@@ -503,6 +509,7 @@ export class BookingService {
       windows: c.windows,
       createdAt: c.createdAt.toISOString(),
     }));
+    return new Paged(items, total, q.limit, q.offset);
   }
 
   async addSlotConfig(

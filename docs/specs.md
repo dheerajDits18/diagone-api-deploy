@@ -117,7 +117,7 @@ Read from the API code and the hosted documentation (`/api/docs`) on 22 Dec. I d
 
 The signed PDF needs no route of its own. Stored as an order document, it downloads through the documents route once B2 is fixed.
 
-**Response rules:** success is `{ success, data, message?, meta? }`; errors add `error: { code, details, requestId }`. Lists use `limit` and `offset`. An order's `version` goes in the request body, and only `PATCH /orders/{id}` checks it.
+**Response rules:** success is `{ success, data, message?, meta? }`; errors add `error: { code, details, requestId }`. Lists use `limit` and `offset`, and `meta` returns them with `total`. `limit` is at most 200. Left out, it is 50, or 200 for `/practices`, `/providers`, `/roles`, `/admin/companies/{id}/roles`, `/company/tests`, `/slot-configs` and `/orders/{id}/activity`, which used to return every row. `/reference`, `/permissions` and the calendar are not paged. An order's `version` goes in the request body, and only `PATCH /orders/{id}` checks it.
 
 ### Company deadlines (DL1 to DL9)
 
