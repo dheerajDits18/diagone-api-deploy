@@ -1804,6 +1804,50 @@ describe('Diagone API (e2e)', () => {
       expect(r.body.data.status).toBe('new');
     });
 
+    it('an order names its clinic location, provider, patient, visit location and tests', async () => {
+      const body: Record<string, unknown> = {
+        practiceLocationId: S('pl_lakeside_austin'),
+        referringProviderId: S('rp_patel'),
+        patientId: S('p_reyes'),
+        diagoneLocationId: S('dl_austin_s'),
+        testIds: [S('cal')],
+      };
+      const refused = (r: request.Response, message: string) => {
+        expect([r.status, r.body.error.code]).toEqual([
+          400,
+          'VALIDATION_FAILED',
+        ]);
+        expect(JSON.stringify(r.body)).toContain(message);
+      };
+      const before = (await as('ops').get(`/orders/${orderId}`)).body.data;
+      for (const [field, message] of [
+        ['practiceLocationId', 'Choose the clinic location.'],
+        ['referringProviderId', 'Choose who requested the order.'],
+        ['patientId', 'Choose a patient.'],
+        ['diagoneLocationId', 'Choose a location for the visit.'],
+        ['testIds', 'Choose at least one test.'],
+      ]) {
+        const empty = field === 'testIds' ? [] : '';
+        for (const value of [undefined, null, empty])
+          refused(
+            await as('clinic')
+              .post('/orders')
+              .send({ ...body, [field]: value }),
+            message,
+          );
+        if (field === 'testIds') continue;
+        for (const value of [null, ''])
+          refused(
+            await as('ops')
+              .patch(`/orders/${orderId}`)
+              .send({ [field]: value }),
+            message,
+          );
+      }
+      const after = (await as('ops').get(`/orders/${orderId}`)).body.data;
+      expect(after).toEqual(before);
+    });
+
     it('a repeat submit is refused and changes nothing (O5, B5, B6)', async () => {
       const again = await as('clinic').post(`/orders/${orderId}/submit`);
       expect(again.status).toBe(409);
