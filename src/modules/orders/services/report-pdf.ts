@@ -48,8 +48,9 @@ export interface ReportPdfData {
     declineReason?: string | null;
     declineExplanation?: string | null;
     files: string[];
-    /** The per-test form only: what was recorded, and the doctor's finding when it was performed. */
+    /** The per-test form only: what was recorded. */
     record?: TestRecord;
+    /** The doctor's finding for a performed test. On the fixed form, only for a test without a field. */
     finding?: { result: string | null; impression: string };
   }[];
   /** The questions as published in the set the patient answered, and their answers. */
@@ -270,9 +271,9 @@ export function buildReportPdf(data: ReportPdfData): Promise<Buffer> {
         tableRow([t.code, t.name, t.cpt, titleCase(t.status)]);
         if (d.byTest) continue; // Each test has its own section below.
         const extra: string[] = [];
-        if (t.status === 'declined')
+        if (t.status !== 'performed')
           extra.push(
-            `Declined: ${t.declineReason ?? ''}${t.declineExplanation ? ` (${t.declineExplanation})` : ''}`,
+            `${titleCase(t.status)}: ${t.declineReason || 'No reason recorded'}${t.declineExplanation ? ` (${t.declineExplanation})` : ''}`,
           );
         if (t.notes) extra.push(`Notes: ${t.notes}`);
         if (t.files.length) extra.push(`Result files: ${t.files.join(', ')}`);
@@ -383,7 +384,7 @@ export function buildReportPdf(data: ReportPdfData): Promise<Buffer> {
             titleCase(t.status),
             [t.declineReason, t.declineExplanation]
               .filter(Boolean)
-              .join('. ') || 'This test was not performed.',
+              .join('. ') || 'No reason recorded',
           );
           return;
         }
@@ -489,6 +490,11 @@ export function buildReportPdf(data: ReportPdfData): Promise<Buffer> {
         row('Right amplitude', text(f.rightAmplitude));
         row('Left amplitude', text(f.leftAmplitude));
         row('Electrocochleography impression', text(f.ecochgImpression));
+        for (const { name, finding } of d.tests) {
+          if (!finding) continue;
+          row(`${name} result`, result(finding.result ?? ''));
+          row(`${name} impression`, text(finding.impression));
+        }
       }
       row('Recommendation', text(f.recommendation));
 

@@ -9,7 +9,7 @@ import { testingContent } from './test-record';
 
 /**
  * The doctor's report form. An order placed before the test builder keeps the fixed form, with fields
- * named after the standard tests. Every later order has one finding for each performed test (TB5).
+ * named after some of the standard tests, and one finding for each other performed test. Every later order has one finding for each performed test (TB5).
  */
 export const EMPTY_DIAGNOSIS: DiagnosisForm = {
   medicalHistory: '',
@@ -32,6 +32,20 @@ export const EMPTY_DIAGNOSIS: DiagnosisForm = {
 
 type Field = keyof DiagnosisForm;
 type ReportOrder = Pick<OrderEntity, 'reportFormat' | 'cstSection' | 'tests'>;
+
+/**
+ * Where the fixed form holds the finding of a standard test. Its other tests (Calorics, cVEMP, Active
+ * Head Rotation, and OAE, which has only a tick) get an entry of their own, as on the per-test form.
+ */
+const FIXED_FIELD: Partial<Record<string, Field>> = {
+  CTSIB: 'ctsibResult',
+  Tymp: 'tympResult',
+  ABR: 'abrResult',
+  oVEMP: 'ovempResult',
+  ECochG: 'ecochgImpression',
+};
+const fixedField = (o: ReportOrder, t: OrderTestEntity): Field | undefined =>
+  o.reportFormat === 'fixed' ? FIXED_FIELD[t.test.code] : undefined;
 
 function fieldsOf(o: ReportOrder): Field[] {
   if (o.reportFormat === 'fixed')
@@ -64,9 +78,13 @@ export function missingRequired(f: DiagnosisForm): string[] {
   return out;
 }
 
+/** Leaves out the field of a performed test: `testsWithoutFinding` reports that by the test's name. */
 export const missingFields = (o: ReportOrder, f: DiagnosisForm): string[] => {
   const onForm: string[] = fieldsOf(o);
-  return missingRequired(f).filter((k) => onForm.includes(k));
+  const ofTests = performed(o.tests).map((t) => fixedField(o, t) as string);
+  return missingRequired(f).filter(
+    (k) => onForm.includes(k) && !ofTests.includes(k),
+  );
 };
 
 const performed = (tests: OrderTestEntity[]) =>
@@ -75,15 +93,15 @@ const performed = (tests: OrderTestEntity[]) =>
     .sort((a, b) => a.position - b.position);
 
 /**
- * One finding for each performed test: the given one, else the saved one, else an empty one. Null when
- * a given finding is not for a performed test of this order, or a test comes twice.
+ * One finding for each performed test without a field of its own: the given one, else the saved one,
+ * else an empty one. Null when a given finding is for any other test, or a test comes twice.
  */
 export function mergeFindings(
   o: ReportOrder,
   saved: TestFinding[],
   given: TestFinding[],
 ): TestFinding[] | null {
-  const tests = o.reportFormat === 'by_test' ? performed(o.tests) : [];
+  const tests = performed(o.tests).filter((t) => !fixedField(o, t));
   const ids = new Set(given.map((f) => f.orderTestId));
   const isKnown = (id: string) => tests.some((t) => t.id === id);
   if (ids.size !== given.length || ![...ids].every(isKnown)) return null;
@@ -91,7 +109,8 @@ export function mergeFindings(
     const f = [...given, ...saved].find((x) => x.orderTestId === id);
     // An impression the report does not print must not be signed unseen.
     const wording = testVersion?.profile?.report;
-    const isPrinted = !wording || hasPart(wording, 'impression');
+    const isPrinted =
+      o.reportFormat === 'fixed' || !wording || hasPart(wording, 'impression');
     return {
       orderTestId: id,
       result: f?.result ?? null,
@@ -100,17 +119,36 @@ export function mergeFindings(
   });
 }
 
-/** The tests whose result the doctor still has to choose. The company decides which need one (A5). */
-export function missingResults(
+/**
+ * The performed tests that still have no finding. A test never passes with nothing entered: where the
+ * company requires a choice (A5) it needs normal or abnormal, elsewhere a written impression will do.
+ */
+export function testsWithoutFinding(
   o: ReportOrder,
+  form: DiagnosisForm,
   findings: TestFinding[],
-): string[] {
-  return findings
-    .filter((f) => {
-      const t = o.tests.find((x) => x.id === f.orderTestId)!;
-      return !f.result && t.testVersion!.profile.report.resultRequired;
-    })
-    .map((f) => f.orderTestId);
+): OrderTestEntity[] {
+  return performed(o.tests).filter((t) => {
+    const field = fixedField(o, t);
+    if (field) return !String(form[field] ?? '').trim();
+    const f = findings.find((x) => x.orderTestId === t.id);
+    if (f?.result) return false;
+    const isChoiceRequired =
+      t.testVersion?.profile.report.resultRequired ?? true;
+    return isChoiceRequired || !f?.impression.trim();
+  });
+}
+
+/** Why a report cannot be signed yet, naming every test without a finding. */
+export function refusalMessage(names: string[], hasOtherFields: boolean) {
+  if (!names.length) return 'Complete the required fields before finalizing.';
+  const list = [names.slice(0, -1).join(', '), names.at(-1)]
+    .filter(Boolean)
+    .join(' and ');
+  const others = hasOtherFields
+    ? ' Complete the other required fields too.'
+    : '';
+  return `Add a finding for ${list} before signing.${others}`;
 }
 
 /**
@@ -123,7 +161,8 @@ export function signedReport(
   form: DiagnosisForm,
   findings: TestFinding[],
 ) {
-  if (o.reportFormat === 'fixed') return { form, version };
+  if (o.reportFormat === 'fixed')
+    return { form, version, ...(findings.length ? { findings } : {}) };
   const tests = [...o.tests].sort((a, b) => a.position - b.position);
   return {
     form,

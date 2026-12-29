@@ -645,7 +645,10 @@ export interface OrderReportForm {
   cstSection: boolean;
 }
 
-/** Doctor's diagnosis form. An order on the `by_test` form uses `findings`, not the fields named after a test. */
+/**
+ * Doctor's diagnosis form. An order on the `by_test` form uses `findings`, not the fields named after a
+ * test. The `fixed` form uses both: `findings` holds the tests that have no field.
+ */
 export interface DiagnosisReport {
   version: number;
   medicalHistory: string;
@@ -957,6 +960,22 @@ export interface CapacityWindow {
   free: number;
 }
 
+/**
+ * Why a location has no free time for a set of tests (GET /scheduling/no-free-time). `reason` is null
+ * when a time is free after all.
+ * - no_trained_technician: nobody there is trained in the tests named in `tests`.
+ * - no_technician_for_all: each test has someone, but nobody can do every one, and a visit has one technician.
+ * - fully_booked: someone can do them all, but is booked or away on every day looked at.
+ */
+export interface NoFreeTime {
+  reason:
+    'no_trained_technician' | 'no_technician_for_all' | 'fully_booked' | null;
+  /** Names of the tests nobody at the location is trained in. */
+  tests: string[];
+  /** Another location of the company with a free time for all the tests: same state first, then nearest. */
+  suggestion: DiagoneLocation | null;
+}
+
 export interface CapacityDay {
   date: ISODate;
   /** A closed day that still has visits. It has no free sessions. Closed days without visits are left out. */
@@ -1092,4 +1111,50 @@ export interface PlatformOverview {
   recentCompanies: Company[];
   /** The latest platform events (no company), newest first. */
   activity: AuditEvent[];
+}
+
+/** The periods the owner can choose, in days. */
+export type PerformanceDays = 7 | 30 | 90;
+
+export interface SignedReportTime {
+  orderId: string;
+  orderNumber: string;
+  clinic: string;
+  submittedAt: ISODateTime;
+  signedAt: ISODateTime;
+  /** Real elapsed time from submitted to signed. */
+  elapsedMinutes: number;
+}
+
+export interface OverdueReport {
+  orderId: string;
+  orderNumber: string;
+  clinic: string;
+  dueDate: ISODate;
+}
+
+/** GET /company/performance: the owner's dashboard. It never holds patient details. */
+export interface CompanyPerformance {
+  /** The period: this many times 24 hours, up to now. */
+  days: PerformanceDays;
+  /** Reports signed in the period. The times are null when there are none. */
+  orderToSigned: {
+    count: number;
+    averageMinutes: number | null;
+    medianMinutes: number | null;
+  };
+  /** The 10 latest reports signed in the period, newest first. */
+  latestSigned: SignedReportTime[];
+  reports: {
+    /** Waiting for a signature now, whatever the period. */
+    waiting: number;
+    /** Of those, past the due date at the order's location. */
+    overdue: number;
+    /** Oldest due date first. */
+    overdueList: OverdueReport[];
+    /** Signed in the period, on a later date than the due date at the order's location. */
+    signedLate: number;
+  };
+  /** Orders submitted in the period, cancelled ones included, highest first. */
+  ordersByClinic: { clinicId: string; clinic: string; orders: number }[];
 }

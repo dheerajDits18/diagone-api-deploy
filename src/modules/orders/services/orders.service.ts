@@ -13,7 +13,7 @@ import {
   notFound,
 } from '../../../common/errors';
 import { Paged } from '../../../common/interceptors/response.interceptor';
-import { addBusinessDays, todayISO, usDate } from '../../../common/utils/dates';
+import { addBusinessDays, usDate } from '../../../common/utils/dates';
 import { newId } from '../../../common/utils/ids';
 import { bookingNoticeDays } from '../../../common/utils/deadline-rules';
 import { todayIn } from '../../../common/utils/time-zones';
@@ -37,7 +37,6 @@ import {
   PracticeEntity,
   PracticeLocationEntity,
   ReferringProviderEntity,
-  UserEntity,
   type DocumentKind,
 } from '../../../database/entities';
 import type {
@@ -54,7 +53,7 @@ import { CANCELLABLE, assertTransition } from '../order-state';
 import { AvailabilityService } from './availability.service';
 import { OrderStore } from './order-store.service';
 import { OrderVersionsService } from './order-versions.service';
-import { licenceOf, ranTheTest, signerCheck } from './report-signer';
+import { orderForSigner } from './signer-view';
 
 const EDITABLE_BY_PRACTICE = new Set([
   'draft',
@@ -145,26 +144,7 @@ export class OrdersService {
       entityId: id,
       sensitive: true,
     });
-    const dto = toOrderDto(order);
-    // L3, L4: tell a lab specialist up front why they cannot write or sign this report.
-    const r = order.report;
-    if (
-      r &&
-      !r.finalizedAt &&
-      r.signerKind === 'lab_specialist' &&
-      hasPermission(user, 'report:sign_lab')
-    ) {
-      const me = await this.ds.manager
-        .getRepository(UserEntity)
-        .findOneByOrFail({ id: user.id });
-      const check = signerCheck(user, r.signerKind, {
-        ranTest: ranTheTest(user, order),
-        licence: licenceOf(me),
-        today: todayISO(),
-      });
-      if (check) dto.signerCheck = check;
-    }
-    return dto;
+    return orderForSigner(this.ds.manager, user, order);
   }
 
   async create(user: AuthUser, dto: CreateOrderDto): Promise<OrderDto> {

@@ -2810,6 +2810,15 @@ describe('Diagone API (e2e)', () => {
       const warned = (await rachel.get(`/orders/${id}`)).body.data;
       expect(warned.signerCheck.code).toBe('LICENCE_INVALID');
       expect(warned.signerCheck.message).toContain('expired on 01/31/2020');
+      // Saving the draft answers with the same check, so the page keeps its warning.
+      const saved = await rachel
+        .put(`/orders/${id}/report`)
+        .send({ recommendation: 'Draft under an expired licence.' });
+      expectOk(saved);
+      expect(saved.body.data.report.recommendation).toBe(
+        'Draft under an expired licence.',
+      );
+      expect(saved.body.data.signerCheck).toEqual(warned.signerCheck);
       // Only a lab specialist is told; the referring doctor is not.
       expect(
         (await as('doctor').get(`/orders/${id}`)).body.data.signerCheck,
@@ -2822,6 +2831,12 @@ describe('Diagone API (e2e)', () => {
       expectOk(
         await as('owner').patch(`/users/${steinId}`).send({ licence: valid }),
       );
+      // With a valid licence the next save has no warning.
+      const cleared = await rachel
+        .put(`/orders/${id}/report`)
+        .send({ recommendation: '' });
+      expectOk(cleared);
+      expect(cleared.body.data.signerCheck).toBeUndefined();
 
       // The form's required fields still apply.
       expect(
@@ -2831,9 +2846,18 @@ describe('Diagone API (e2e)', () => {
             .send({ attested: true, signature: sign })
         ).status,
       ).toBe(400);
-      const fin = await rachel
+      // The old form has no field for Calorics, so it takes a finding of its own.
+      const noFinding = await rachel
         .post(`/orders/${id}/report/finalize`)
         .send({ attested: true, signature: sign, ...form });
+      expect(noFinding.status).toBe(400);
+      expect(noFinding.body.message).toContain('Calorics');
+      const findings = (order.tests as { id: string; status: string }[])
+        .filter((t) => t.status === 'performed')
+        .map((t) => ({ orderTestId: t.id, result: 'normal', impression: '' }));
+      const fin = await rachel
+        .post(`/orders/${id}/report/finalize`)
+        .send({ attested: true, signature: sign, ...form, findings });
       expectOk(fin);
       const report = fin.body.data.report;
       expect(fin.body.data.status).toBe('result_finalized');

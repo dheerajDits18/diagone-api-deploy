@@ -43,15 +43,17 @@ import { assertTransition } from '../order-state';
 import {
   mergeFindings,
   missingFields,
-  missingResults,
   pickForm,
+  refusalMessage,
   signedReport,
+  testsWithoutFinding,
 } from '../report-form';
 import { DeliveryGateway } from './delivery.gateway';
 import { OrderStore } from './order-store.service';
 import { loadReportImages } from './report-images';
 import { assertMaySign, licenceOf, ranTheTest } from './report-signer';
 import { buildReportPdf, type PdfSignature } from './report-pdf';
+import { orderForSigner } from './signer-view';
 
 const SEX_LABEL = { F: 'Female', M: 'Male', X: 'Not specified' } as const;
 /** Doctor's diagnosis, attestation, finalisation and report delivery (LLD §5.5). */
@@ -116,7 +118,9 @@ export class ReportService {
         m,
       );
     });
-    return toOrderDto(await this.store.load(this.ds.manager, user, id));
+    // L3: with the licence check, as when the order is opened, so the page keeps its warning.
+    const m = this.ds.manager;
+    return orderForSigner(m, user, await this.store.load(m, user, id));
   }
 
   async finalize(
@@ -175,12 +179,18 @@ export class ReportService {
       const form = pickForm(o, dto, o.report.form);
       const findings = await this.saveFindings(m, o, dto);
       const fields = missingFields(o, form);
-      const orderTestIds = missingResults(o, findings);
-      if (fields.length || orderTestIds.length)
+      const open = testsWithoutFinding(o, form, findings);
+      if (fields.length || open.length)
         throw badRequest(
           'VALIDATION_FAILED',
-          'Complete the required fields before finalizing.',
-          { fields, ...(orderTestIds.length ? { orderTestIds } : {}) },
+          refusalMessage(
+            open.map((t) => testInfo(t).name),
+            fields.length > 0,
+          ),
+          {
+            fields,
+            ...(open.length ? { orderTestIds: open.map((t) => t.id) } : {}),
+          },
         );
       // P4: the doctor's name comes from the signed-in account, never from the request.
       const sig = await this.store.addSignature(
@@ -289,12 +299,8 @@ export class ReportService {
         technician: technician?.name ?? '',
         tests: tests.map((t) => ({
           ...testInfo(t),
-          ...(o.reportFormat === 'by_test'
-            ? {
-                record: recordOf(t),
-                finding: findings.find((f) => f.orderTestId === t.id),
-              }
-            : {}),
+          ...(o.reportFormat === 'by_test' ? { record: recordOf(t) } : {}),
+          finding: findings.find((f) => f.orderTestId === t.id),
           status: t.status,
           notes: t.notes,
           declineReason: t.declineReason,
@@ -594,7 +600,7 @@ export class ReportService {
     return licence;
   }
 
-  /** Saves the given findings and returns the finding of every performed test. */
+  /** Saves the given findings and returns every finding the order's form has. */
   private async saveFindings(
     m: EntityManager,
     o: OrderEntity,

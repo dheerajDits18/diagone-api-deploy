@@ -50,6 +50,7 @@ Order code is in `src/modules/orders/`:
 | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
 | Order              | `services/orders.service.ts`                                                                                                        |
 | Slots              | `services/availability.service.ts`, `common/utils/scheduling.ts` (windows are constants; deadlines and closed days are per company) |
+| No free time       | `services/no-free-time.service.ts` (the reason, and another location)                                                               |
 | Deadlines          | `core/company-calendar.service.ts`, `common/utils/deadline-rules.ts`, `modules/companies/deadline-settings.*` (DL1 to DL9)          |
 | Confirm and assign | `services/booking.service.ts`                                                                                                       |
 | Result upload      | `services/testing.service.ts`                                                                                                       |
