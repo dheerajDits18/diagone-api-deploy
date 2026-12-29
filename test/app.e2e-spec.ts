@@ -1422,6 +1422,77 @@ describe('Diagone API (e2e)', () => {
       ).toBe(201);
     });
 
+    it('a clinic and a user cannot miss a required field, or lose it later', async () => {
+      const cases = [
+        {
+          path: '/practices',
+          id: S('pr_lakeside'),
+          body: {
+            name: 'Half Clinic',
+            specialty: 'ENT',
+            phone: '(512) 555-0190',
+            fax: '(512) 555-0191',
+            reportEmail: 'reports@half-clinic.example',
+          },
+          messages: {
+            name: 'Enter the clinic name.',
+            specialty: 'Enter the specialty.',
+            phone: 'Enter the phone number.',
+            fax: 'Enter the fax number.',
+            reportEmail: 'Enter the email for reports.',
+          },
+        },
+        {
+          path: '/users',
+          id: S('us_priya'),
+          body: {
+            firstName: 'Half',
+            lastName: 'User',
+            email: 'half.user@diagone.example',
+            roleKey: 'operations',
+          },
+          messages: {
+            firstName: 'Enter the first name.',
+            lastName: 'Enter the last name.',
+            email: 'Enter the email.',
+            roleKey: 'Choose a role.',
+          },
+        },
+      ];
+      for (const { path, id, body, messages } of cases) {
+        const saved = async () => {
+          const one = await as('owner').get(`${path}/${id}`);
+          const all = await as('owner').get(`${path}?limit=100`);
+          expectOk(one);
+          return [one.body.data, all.body.data.length];
+        };
+        const before = await saved();
+        for (const [field, message] of Object.entries(messages)) {
+          const refused = (r: request.Response) => {
+            expect([field, r.status, r.body.error.code]).toEqual([
+              field,
+              400,
+              'VALIDATION_FAILED',
+            ]);
+            expect(JSON.stringify(r.body)).toContain(message);
+          };
+          for (const value of [undefined, null, ''])
+            refused(
+              await as('owner')
+                .post(path)
+                .send({ ...body, [field]: value }),
+            );
+          for (const value of [null, ''])
+            refused(
+              await as('owner')
+                .patch(`${path}/${id}`)
+                .send({ [field]: value }),
+            );
+        }
+        expect(await saved()).toEqual(before);
+      }
+    });
+
     it('a company clones a built-in role and edits only its copy (U2)', async () => {
       const ops = (await as('owner').get('/roles/operations')).body.data
         .permissions as string[];
@@ -1802,6 +1873,50 @@ describe('Diagone API (e2e)', () => {
       expectOk(r);
       orderId = r.body.data.id;
       expect(r.body.data.status).toBe('new');
+    });
+
+    it('an order names its clinic location, provider, patient, visit location and tests', async () => {
+      const body: Record<string, unknown> = {
+        practiceLocationId: S('pl_lakeside_austin'),
+        referringProviderId: S('rp_patel'),
+        patientId: S('p_reyes'),
+        diagoneLocationId: S('dl_austin_s'),
+        testIds: [S('cal')],
+      };
+      const refused = (r: request.Response, message: string) => {
+        expect([r.status, r.body.error.code]).toEqual([
+          400,
+          'VALIDATION_FAILED',
+        ]);
+        expect(JSON.stringify(r.body)).toContain(message);
+      };
+      const before = (await as('ops').get(`/orders/${orderId}`)).body.data;
+      for (const [field, message] of [
+        ['practiceLocationId', 'Choose the clinic location.'],
+        ['referringProviderId', 'Choose who requested the order.'],
+        ['patientId', 'Choose a patient.'],
+        ['diagoneLocationId', 'Choose a location for the visit.'],
+        ['testIds', 'Choose at least one test.'],
+      ]) {
+        const empty = field === 'testIds' ? [] : '';
+        for (const value of [undefined, null, empty])
+          refused(
+            await as('clinic')
+              .post('/orders')
+              .send({ ...body, [field]: value }),
+            message,
+          );
+        if (field === 'testIds') continue;
+        for (const value of [null, ''])
+          refused(
+            await as('ops')
+              .patch(`/orders/${orderId}`)
+              .send({ [field]: value }),
+            message,
+          );
+      }
+      const after = (await as('ops').get(`/orders/${orderId}`)).body.data;
+      expect(after).toEqual(before);
     });
 
     it('a repeat submit is refused and changes nothing (O5, B5, B6)', async () => {

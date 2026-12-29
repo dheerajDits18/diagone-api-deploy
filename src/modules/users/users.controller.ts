@@ -15,7 +15,7 @@ import type { AuthUser } from '../../common/auth-user';
 import { CurrentUser, RequirePermissions } from '../../common/decorators';
 import { WithMessage } from '../../common/interceptors/response.interceptor';
 import { invitationMessage } from '../../core/email-messages';
-import { CreateUserDto, ListUsersQueryDto, UserFieldsDto } from './users.dto';
+import { CreateUserDto, ListUsersQueryDto, UpdateUserDto } from './users.dto';
 import { UsersService } from './users.service';
 
 @ApiTags('Users')
@@ -60,7 +60,7 @@ export class UsersController {
   update(
     @CurrentUser() user: AuthUser,
     @Param('id') id: string,
-    @Body() dto: UserFieldsDto,
+    @Body() dto: UpdateUserDto,
   ) {
     return this.users.update(user, id, dto);
   }
