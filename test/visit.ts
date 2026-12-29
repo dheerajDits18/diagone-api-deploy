@@ -239,6 +239,7 @@ export class Visits {
         attested: true,
         medicalHistory: 'Vertigo',
         cstResult: 'normal',
+        answer: 'Left vestibular loss.',
         recommendation: 'Rest',
         signature: { signerName: 'x', signerRole: 'doctor', image: null },
         ...body,

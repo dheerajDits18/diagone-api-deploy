@@ -2,11 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { EMPTY_DIAGNOSIS, missingRequired } from '../report-form';
 
 describe('missingRequired', () => {
-  it('asks for history, CST result and recommendation', () => {
+  it('asks for history and CST result', () => {
     expect(missingRequired(EMPTY_DIAGNOSIS)).toEqual([
       'medicalHistory',
       'cstResult',
-      'recommendation',
     ]);
   });
   it('asks for a result only for an interpretation that is switched on', () => {
@@ -14,7 +13,6 @@ describe('missingRequired', () => {
       ...EMPTY_DIAGNOSIS,
       medicalHistory: 'h',
       cstResult: 'normal',
-      recommendation: 'r',
     };
     expect(missingRequired(base)).toEqual([]);
     expect(

@@ -151,12 +151,13 @@ export function buildReportPdf(data: ReportPdfData): Promise<Buffer> {
     },
     (page) => {
       const { doc, left, width, ensure, heading } = page;
-      // Order line under the letterhead.
+      // Whose report it is, under the letterhead.
       doc
         .font('Helvetica-Bold')
         .fontSize(10)
         .fillColor(C.ink)
-        .text(`Order ${d.orderNumber}`, left, doc.y, {
+        .text(`${d.patient.name}   |   Order ${d.orderNumber}`, left, doc.y, {
+          width,
           continued: true,
         })
         .font('Helvetica')
@@ -166,6 +167,22 @@ export function buildReportPdf(data: ReportPdfData): Promise<Buffer> {
             ? '   |   Preview with made-up data. Not a patient record.'
             : `   |   Signed ${formatSignedAt(d.signer.signedAt, d.timeZone)}`,
         );
+
+      /* ---------------------------------------------------------------- opening lines */
+      // P9: the signer's own words, before anything else. A line break would make a line several.
+      const openingLine = (label: string, value: string) =>
+        doc
+          .font('Helvetica-Bold')
+          .fontSize(11.5)
+          .fillColor(C.primary)
+          .text(`${label}: `, left, doc.y, { width, continued: true })
+          .font('Helvetica')
+          .fillColor(C.ink)
+          .text(text(value.replace(/\s+/g, ' ').trim()));
+      doc.moveDown(1);
+      openingLine('Answer', d.form.answer ?? '');
+      doc.moveDown(0.5);
+      openingLine('Next step', d.form.recommendation);
 
       /* ---------------------------------------------------------------- helpers */
       const row = (
@@ -496,7 +513,6 @@ export function buildReportPdf(data: ReportPdfData): Promise<Buffer> {
           row(`${name} impression`, text(finding.impression));
         }
       }
-      row('Recommendation', text(f.recommendation));
 
       /* ---------------------------------------------------------------- signatures */
       /** One signature: the drawn image over a line, then who signed and when. */

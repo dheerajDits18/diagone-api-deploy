@@ -5,6 +5,8 @@ import {
   mergeFindings,
   missingFields,
   pickForm,
+  openingLineProblems,
+  OPENING_LINE_MAX,
   refusalMessage,
   signedReport,
   testsWithoutFinding,
@@ -43,15 +45,8 @@ describe('the per-test report form', () => {
   it('asks for a CST result only when the order has the section', () => {
     const missing = (over: object) =>
       missingFields(order(over), EMPTY_DIAGNOSIS);
-    expect(missing({})).toEqual([
-      'medicalHistory',
-      'cstResult',
-      'recommendation',
-    ]);
-    expect(missing({ cstSection: false })).toEqual([
-      'medicalHistory',
-      'recommendation',
-    ]);
+    expect(missing({})).toEqual(['medicalHistory', 'cstResult']);
+    expect(missing({ cstSection: false })).toEqual(['medicalHistory']);
   });
 
   it('has one finding for each performed test, in the order of the tests', () => {
@@ -181,5 +176,45 @@ describe('the per-test report form', () => {
       form: EMPTY_DIAGNOSIS,
       version: 1,
     });
+  });
+});
+
+describe('openingLineProblems (P9)', () => {
+  const problems = (answer?: string, recommendation = 'Rest') =>
+    openingLineProblems({ ...EMPTY_DIAGNOSIS, answer, recommendation });
+
+  it('names each line that is empty', () => {
+    expect(problems('No loss').fields).toEqual([]);
+    expect(problems('')).toEqual({
+      fields: ['answer'],
+      message: 'Write the Answer before signing.',
+    });
+    expect(problems('No loss', ' \n ')).toEqual({
+      fields: ['recommendation'],
+      message: 'Write the Next step before signing.',
+    });
+    // A form saved before the Answer line existed has none.
+    expect(problems(undefined, '').message).toBe(
+      'Write the Answer and the Next step before signing.',
+    );
+  });
+
+  it('counts characters the PDF leaves out as empty', () => {
+    expect(problems('\u200b\u200b').fields).toEqual(['answer']);
+  });
+
+  it('takes 300 characters and refuses 301, saying how many there are', () => {
+    expect(problems(` ${'x'.repeat(OPENING_LINE_MAX)} `).fields).toEqual([]);
+    expect(problems('x'.repeat(OPENING_LINE_MAX + 1))).toEqual({
+      fields: ['answer'],
+      message:
+        'Shorten the Answer to 300 characters before signing. It has 301.',
+    });
+  });
+
+  it('is said together with a test that has no finding', () => {
+    expect(refusalMessage(['Calorics'], false, problems('').message)).toBe(
+      'Write the Answer before signing. Add a finding for Calorics before signing.',
+    );
   });
 });

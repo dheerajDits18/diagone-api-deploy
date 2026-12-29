@@ -2568,6 +2568,7 @@ describe('Diagone API (e2e)', () => {
       // A4 / B8: a draft diagnosis is visible to the doctor only.
       const draft = await as('doctor').put(`/orders/${orderId}/report`).send({
         medicalHistory: 'Vertigo for two weeks',
+        answer: 'Left vestibular loss',
         recommendation: 'Vestibular rehab',
         cstResult: 'abnormal',
       });
@@ -2918,7 +2919,8 @@ describe('Diagone API (e2e)', () => {
       const form = {
         medicalHistory: 'Dizziness on turning the head.',
         cstResult: 'normal',
-        recommendation: 'No caloric asymmetry',
+        answer: 'No caloric asymmetry',
+        recommendation: 'No further tests',
       };
 
       expect(
