@@ -223,18 +223,156 @@ describe('Orders use the company calendar (e2e)', () => {
     expect(made.timeZone).toBe('America/New_York');
   });
 
-  it('the report due date uses the rules when results are submitted, and then stays', async () => {
+  /** A visit whose results are submitted, so its report waits for the doctor. */
+  const submitted = async () => {
     const o = await v.visit();
-    ok(await v.outcome(o, v.test.id, { status: 'performed' }));
-    ok(await v.outcome(o, S('cal'), { status: 'performed' }));
-    ok(await v.upload(o));
-    ok(await v.upload(o, S('cal')));
+    for (const t of [v.test.id, S('cal')]) {
+      ok(await v.outcome(o, t, { status: 'performed' }));
+      ok(await v.upload(o, t));
+    }
     ok(await v.sign(o));
+    return ok(await v.submit(o));
+  };
+
+  it('saves the due and warning dates when results are submitted, and then keeps them', async () => {
     const off = await closed();
-    const due = ok(await v.submit(o)).results!.dueDate;
-    expect(due).toBe(addBusinessDays(todayIn(TEXAS), 5, off));
-    await setRules({ reportDueDays: 2 });
-    expect((await v.get(o, 'doctor')).results!.dueDate).toBe(due);
+    const o = await submitted();
+    const due = addBusinessDays(todayIn(TEXAS), 5, off);
+    const dates = {
+      dueDate: due,
+      warningDate: addBusinessDays(due, -1, off),
+    };
+    expect(o.results).toMatchObject(dates);
+    expect(o.results!.dueStatus).toBeUndefined();
+
+    await setRules({ reportDueDays: 2, reportWarningDays: 0 });
+    expect((await v.get(o, 'doctor')).results).toMatchObject(dates);
+    // With the warning off, a new report has no warning date.
+    const quiet = await submitted();
+    expect(quiet.results!.dueDate).toBe(
+      addBusinessDays(todayIn(TEXAS), 2, off),
+    );
+    expect(quiet.results!.warningDate).toBeUndefined();
+    await setRules({ reportWarningDays: 1 });
+    expect((await v.get(quiet, 'doctor')).results!.warningDate).toBeUndefined();
+  });
+
+  it('shows due soon, then overdue, in the list and on the order', async () => {
+    const o = await submitted();
+    const today = todayIn(TEXAS);
+    const seen = async (warning: string, due: string) => {
+      await v.ds.query(
+        'UPDATE "patient_order" SET "report_warning_date" = $2, "report_due_date" = $3 WHERE "id" = $1',
+        [o.id, warning, due],
+      );
+      const list = ok<ApiOrder[]>(
+        await v.as('ops').get('/orders?limit=200'),
+      ).find((x) => x.id === o.id)!;
+      const one = await v.get(o, 'doctor');
+      expect(list.results!.dueStatus).toBe(one.results!.dueStatus);
+      return one.results!.dueStatus;
+    };
+    expect(await seen(addDays(today, 1), addDays(today, 2))).toBeUndefined();
+    expect(await seen(today, addDays(today, 1))).toBe('due_soon');
+    expect(await seen(addDays(today, -1), today)).toBe('due_soon');
+    expect(await seen(addDays(today, -2), addDays(today, -1))).toBe('overdue');
+  });
+
+  it('marks a visit whose day was closed, and keeps that day on the schedule', async () => {
+    const o = await v.order();
+    const { date, windowId } = o.appointment!;
+    expect(o.appointment!.onClosedDay).toBeUndefined();
+    type Capacity = {
+      date: string;
+      closed: boolean;
+      locations: {
+        locationId: string;
+        windows: { windowId: string; booked: number; free: number }[];
+      }[];
+    };
+    const capacity = async (who: Who = 'ops') =>
+      ok<Capacity[]>(
+        await v.as(who).get(`/scheduling/capacity?from=${date}&to=${date}`),
+      );
+    const windows = (c: Capacity[]) =>
+      c[0].locations.find((l) => l.locationId === S('dl_austin_s'))!.windows;
+    const open = await capacity();
+    expect(open[0].closed).toBe(false);
+
+    const { closedDays } = ok<DeadlineSettings>(
+      await v
+        .as('owner')
+        .post(`${AT}/closed-days`)
+        .send({ date, reason: 'Storm', confirmVisits: true }),
+    );
+    expect((await v.get(o, 'ops')).appointment!.onClosedDay).toBe(true);
+    const list = ok<ApiOrder[]>(await v.as('ops').get('/orders?limit=200'));
+    for (const x of list)
+      if (x.appointment?.onClosedDay) expect(x.appointment.date).toBe(date);
+    expect(list.find((x) => x.id === o.id)!.appointment!.onClosedDay).toBe(
+      true,
+    );
+    const shut = await capacity();
+    expect(shut[0].closed).toBe(true);
+    expect(windows(shut).every((w) => w.free === 0)).toBe(true);
+    expect(windows(shut).map((w) => w.booked)).toEqual(
+      windows(open).map((w) => w.booked),
+    );
+    expect(
+      windows(shut).find((w) => w.windowId === windowId)!.booked,
+    ).toBeGreaterThan(0);
+
+    // Staff can still confirm and run it, or move it, which clears the mark.
+    ok(
+      await v
+        .as('ops')
+        .put(`/orders/${o.id}/insurance`)
+        .send({
+          provider: 'Aetna',
+          paymentType: 'insurance',
+          testCode: '92537',
+          amountOwed: 0,
+          verifiedTestIds: o.tests.map((t) => t.id),
+        }),
+    );
+    ok(
+      await v
+        .as('ops')
+        .put(`/orders/${o.id}/call-confirmed`)
+        .send({ value: true }),
+    );
+    const confirmed = ok(
+      await v
+        .as('ops')
+        .post(`/orders/${o.id}/confirm`)
+        .send({ technicianId: S('t_jordan') }),
+    );
+    expect(confirmed.appointment).toMatchObject({
+      status: 'scheduled',
+      onClosedDay: true,
+    });
+    const next = (await days()).find(
+      (d) => !d.tooSoon && d.date > date && d.windows.some((w) => w.available),
+    )!;
+    const moved = ok(
+      await v
+        .as('ops')
+        .post(`/orders/${o.id}/move`)
+        .send({
+          date: next.date,
+          windowId: next.windows.find((w) => w.available)!.windowId,
+        }),
+    );
+    expect(moved.appointment!.onClosedDay).toBeUndefined();
+
+    ok(
+      await v
+        .as('owner')
+        .delete(
+          `${AT}/closed-days/${closedDays.find((d) => d.date === date)!.id}`,
+        ),
+    );
+    expect((await capacity())[0].closed).toBe(false);
   });
 
   it('releases an unconfirmed visit after its saved time, not before', async () => {

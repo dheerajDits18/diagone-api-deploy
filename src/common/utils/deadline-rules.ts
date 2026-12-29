@@ -1,4 +1,10 @@
-import type { DeadlineLimits, DeadlineRules } from '../../contracts/domain';
+import type {
+  DeadlineLimits,
+  DeadlineRules,
+  OrderStatus,
+  ReportDueStatus,
+} from '../../contracts/domain';
+import type { ISODate } from './dates';
 
 /** What every company starts with. A company without a saved row uses these. All are business days. */
 export const DEFAULT_DEADLINE_RULES: Readonly<DeadlineRules> = {
@@ -59,4 +65,20 @@ export function describeDeadlineChange(
   if (notice[0] !== notice[1])
     parts.push(`Booking notice: ${notice[0]} to ${notice[1]}`);
   return `${parts.join('; ')} (business days).`;
+}
+
+/** Whether a report waiting for its signature is nearly late or late. It is on time on its due date. */
+export function reportDueStatus(
+  o: {
+    status: OrderStatus;
+    reportDueDate: ISODate | null;
+    reportWarningDate: ISODate | null;
+  },
+  today: ISODate,
+): ReportDueStatus | null {
+  if (o.status !== 'pending_result' && o.status !== 'report_in_progress')
+    return null;
+  if (o.reportDueDate && o.reportDueDate < today) return 'overdue';
+  if (o.reportWarningDate && o.reportWarningDate <= today) return 'due_soon';
+  return null;
 }

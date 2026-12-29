@@ -595,6 +595,12 @@ export class TestingService {
           calendar.rules.reportDueDays,
           calendar.closed,
         );
+      const { reportWarningDays } = calendar.rules;
+      const warning = correction
+        ? o.reportWarningDate
+        : reportWarningDays
+          ? addBusinessDays(due, -reportWarningDays, calendar.closed)
+          : null;
       const packageNo = o.corrections.length + 1;
       await m
         .getRepository(SignatureEntity)
@@ -613,6 +619,7 @@ export class TestingService {
         resultsSubmittedById: user.id,
         resultsMedicalHistory: history,
         reportDueDate: due,
+        reportWarningDate: warning,
       });
       // L1: the location's setting, read now, decides who signs this report. A report sent back and
       // resubmitted keeps its signer.

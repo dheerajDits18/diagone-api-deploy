@@ -223,7 +223,7 @@ describe('Company deadlines and closed days (e2e)', () => {
 
     ok(await close({ date, reason: 'Storm', confirmVisits: true }));
     const after = await v.get(o, 'clinic');
-    expect(after.appointment).toEqual(o.appointment);
+    expect(after.appointment).toEqual({ ...o.appointment, onClosedDay: true });
     expect(after.hold).toEqual(o.hold);
     expect(after.version).toBe(o.version);
   });

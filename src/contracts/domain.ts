@@ -565,6 +565,8 @@ export interface Appointment {
   technicianId?: string;
   status: AppointmentStatus;
   startedAt?: ISODateTime;
+  /** The visit still stands, but its day was closed after it was booked. */
+  onClosedDay?: true;
 }
 
 export type DocumentKind =
@@ -697,7 +699,13 @@ export interface ResultsSubmission {
   testingInfoSignatures: Signature[];
   medicalHistory: QuestionnaireResponse;
   dueDate: ISODate;
+  /** "Due soon" shows from this day. Absent when the company has no warning. */
+  warningDate?: ISODate;
+  /** Set while the report waits for its signature. Uses today's date at the location. */
+  dueStatus?: ReportDueStatus;
 }
+
+export type ReportDueStatus = 'due_soon' | 'overdue';
 
 export interface AppointmentRecord {
   id: string;
@@ -951,6 +959,8 @@ export interface CapacityWindow {
 
 export interface CapacityDay {
   date: ISODate;
+  /** A closed day that still has visits. It has no free sessions. Closed days without visits are left out. */
+  closed: boolean;
   locations: { locationId: string; windows: CapacityWindow[] }[];
 }
 

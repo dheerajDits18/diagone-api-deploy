@@ -4,6 +4,7 @@ import {
   deadlineProblem,
   decisionDays,
   describeDeadlineChange,
+  reportDueStatus,
 } from './deadline-rules';
 
 describe('deadline rules', () => {
@@ -60,5 +61,24 @@ describe('deadline rules', () => {
     expect(describeDeadlineChange(D, { ...D, verifyDays: 2 })).toBe(
       'Insurance verification: 1 to 2; Booking notice: 3 to 4 (business days).',
     );
+  });
+
+  it('shows due soon from the warning date, and overdue only after the due date', () => {
+    const o = {
+      status: 'pending_result' as const,
+      reportDueDate: '2027-01-06',
+      reportWarningDate: '2027-01-05',
+    };
+    expect(reportDueStatus(o, '2027-01-04')).toBeNull();
+    expect(reportDueStatus(o, '2027-01-05')).toBe('due_soon');
+    expect(reportDueStatus(o, '2027-01-06')).toBe('due_soon');
+    expect(reportDueStatus(o, '2027-01-07')).toBe('overdue');
+    // No warning: only overdue. Signed: neither.
+    const none = { ...o, reportWarningDate: null };
+    expect(reportDueStatus(none, '2027-01-06')).toBeNull();
+    expect(reportDueStatus(none, '2027-01-07')).toBe('overdue');
+    expect(
+      reportDueStatus({ ...o, status: 'result_finalized' }, '2027-01-07'),
+    ).toBeNull();
   });
 });

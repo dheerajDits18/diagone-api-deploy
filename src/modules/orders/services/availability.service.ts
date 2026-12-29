@@ -268,7 +268,7 @@ export class AvailabilityService {
   }
 
   /**
-   * Sessions per business day, location and window for the operations schedule: every active
+   * Sessions per business day (and closed day that still has visits), location and window for the operations schedule: every active
    * technician who is not on leave, whatever their skills. `booked` counts assigned sessions plus
    * holds without a technician, as `windowCapacity` does when booking.
    */
@@ -300,9 +300,12 @@ export class AvailabilityService {
     const { closed } = await this.calendar.load(m, company);
     const dates: string[] = [];
     for (let d = from; d <= to; d = addDays(d, 1))
-      if (isBusinessDay(d, closed)) dates.push(d);
+      // Weekends never have visits; a holiday or closed day can, when it was closed after booking.
+      if (isBusinessDay(d, new Set())) dates.push(d);
     if (!dates.length || !locations.length)
-      return dates.map((date) => ({ date, locations: [] }));
+      return dates
+        .filter((d) => !closed.has(d))
+        .map((date) => ({ date, closed: false, locations: [] }));
 
     const techs = await m
       .getRepository(TechnicianEntity)
@@ -330,8 +333,9 @@ export class AvailabilityService {
     for (const l of locations)
       occ.set(l.id, await this.occupancy(m, l.id, dates));
 
-    return dates.map((date) => ({
+    const days = dates.map((date) => ({
       date,
+      closed: closed.has(date),
       locations: locations.map((l) => {
         const working = techs.filter(
           (t) =>
@@ -343,6 +347,23 @@ export class AvailabilityService {
         return {
           locationId: l.id,
           windows: TIME_WINDOWS.map((w) => {
+            if (closed.has(date)) {
+              // Only the visits that are still there: nothing is free.
+              const visits =
+                techs.filter(
+                  (t) =>
+                    t.locationId === l.id &&
+                    booked.has(`${t.id}|${date}|${w.id}`),
+                ).length + (holds.get(`${date}|${w.id}`) ?? 0);
+              return {
+                windowId: w.id,
+                start: w.start,
+                end: w.end,
+                capacity: visits,
+                booked: visits,
+                free: 0,
+              };
+            }
             const busy = working.filter((t) =>
               booked.has(`${t.id}|${date}|${w.id}`),
             ).length;
@@ -362,6 +383,11 @@ export class AvailabilityService {
         };
       }),
     }));
+    return days.filter(
+      (d) =>
+        !d.closed ||
+        d.locations.some((l) => l.windows.some((w) => w.booked > 0)),
+    );
   }
 
   /** FR-06: same-state Diagone locations nearest first; if none in that state, the nearest anywhere. */

@@ -5,6 +5,8 @@ import type { AppointmentRecord } from '../../../contracts/domain';
 import type { AuthUser } from '../../../common/auth-user';
 import { conflict, notFound } from '../../../common/errors';
 import { CompanyCalendarService } from '../../../core/company-calendar.service';
+import { reportDueStatus } from '../../../common/utils/deadline-rules';
+import { todayIn } from '../../../common/utils/time-zones';
 import { newId } from '../../../common/utils/ids';
 import { AccessPolicyService } from '../../../core/access-policy.service';
 import { AuditService } from '../../../core/audit.service';
@@ -14,6 +16,7 @@ import {
 } from '../../../core/test-catalog.service';
 import {
   AppointmentRecordEntity,
+  DiagoneLocationEntity,
   OrderEntity,
   ReportFindingEntity,
   ResultRevisionEntity,
@@ -24,6 +27,9 @@ import {
 } from '../../../database/entities';
 import type { SignatureInputDto } from '../dto/common.dto';
 import { ORDER_RELATIONS } from '../order.mapper';
+
+/** Visits that still hold their time. */
+const STANDING = new Set(['requested', 'scheduled', 'in_progress']);
 
 /** Shared loading, locking and history helpers for every order workflow. */
 @Injectable()
@@ -84,6 +90,8 @@ export class OrderStore {
       order.report.findings = await m
         .getRepository(ReportFindingEntity)
         .findBy({ reportId: order.report.id });
+    // A locked load is for a change; what the caller is shown is loaded again afterwards.
+    if (!opts.lock) await this.addDateMarks(m, [order]);
     return order;
   }
 
@@ -141,7 +149,32 @@ export class OrderStore {
       .getRepository(OrderEntity)
       .find({ where: { id: In(ids) }, relations: ORDER_RELATIONS });
     await this.addTestDetails(m, orders);
+    await this.addDateMarks(m, orders);
     return orders;
+  }
+
+  /** Marks reports that are nearly late or late, and visits whose day was closed after booking. */
+  private async addDateMarks(
+    m: EntityManager,
+    orders: OrderEntity[],
+  ): Promise<void> {
+    const locations = await m.getRepository(DiagoneLocationEntity).find({
+      where: { id: In(orders.map((o) => o.diagoneLocationId)) },
+      select: { id: true, timeZone: true },
+    });
+    const today = new Map(locations.map((l) => [l.id, todayIn(l.timeZone)]));
+    const closed = new Map<string, ReadonlySet<string>>();
+    for (const o of orders) {
+      o.reportDueStatus = reportDueStatus(o, today.get(o.diagoneLocationId)!);
+      const a = o.appointment;
+      if (!a || o.status === 'draft' || !STANDING.has(a.status)) continue;
+      if (!closed.has(o.companyId))
+        closed.set(
+          o.companyId,
+          (await this.calendars.load(m, o.companyId)).closed,
+        );
+      o.onClosedDay = closed.get(o.companyId)!.has(a.date);
+    }
   }
 
   /**
