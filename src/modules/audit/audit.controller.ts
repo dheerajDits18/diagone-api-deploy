@@ -34,6 +34,7 @@ import {
   PaginationQueryDto,
 } from '../../common/dto/pagination.dto';
 import { Paged } from '../../common/interceptors/response.interceptor';
+import { activityMatches } from '../../core/audit-search';
 import { AuditService } from '../../core/audit.service';
 import { AuditEventEntity } from '../../database/entities';
 import { OrderStore } from '../orders/services/order-store.service';
@@ -117,11 +118,10 @@ export class AuditController {
     if (q.category) qb.andWhere('e.category = :c', { c: q.category });
     if (q.entityId) qb.andWhere('e.entityId = :id', { id: q.entityId });
     if (q.actorUserId) qb.andWhere('e.actorUserId = :a', { a: q.actorUserId });
-    if (q.q)
-      qb.andWhere(
-        '(e.action ILIKE :q OR e.detail ILIKE :q OR e.actorName ILIKE :q)',
-        { q: `%${q.q}%` },
-      );
+    if (q.q) {
+      const match = activityMatches(q.q);
+      qb.andWhere(match.sql, match.params);
+    }
     const [rows, total] = await qb
       .orderBy('e.at', 'DESC')
       .skip(q.offset)
