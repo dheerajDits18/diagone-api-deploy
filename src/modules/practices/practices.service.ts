@@ -534,6 +534,33 @@ export class PracticesService {
     return this.get(user, practiceId);
   }
 
+  /** Opens for the people who may edit the practice. A missing file is "not found", never a server error. */
+  async downloadDocument(
+    user: AuthUser,
+    practiceId: string,
+    docId: string,
+  ): Promise<{ fileName: string; data: Buffer }> {
+    await this.assertCanEdit(user, practiceId);
+    const doc = await this.ds
+      .getRepository(DocumentEntity)
+      .findOne({ where: { id: docId, practiceId } });
+    if (!doc) throw notFound('Document');
+    if (!doc.storageKey) throw notFound('File');
+    let data: Buffer;
+    try {
+      data = await this.storage.get(doc.storageKey);
+    } catch {
+      throw notFound('File');
+    }
+    await this.audit.log(user, {
+      category: 'admin',
+      action: 'Practice document downloaded',
+      detail: doc.fileName,
+      entityId: practiceId,
+    });
+    return { fileName: doc.fileName, data };
+  }
+
   async listProviders(
     user: AuthUser,
     q: ListProvidersQueryDto,

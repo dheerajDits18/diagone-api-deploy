@@ -8,6 +8,7 @@ import { RegrantRolePermissions1799600000000 } from './1799600000000-RegrantRole
 import { CompanyDeadlines1799700000000 } from './1799700000000-CompanyDeadlines';
 import { ReportWarningDate1799800000000 } from './1799800000000-ReportWarningDate';
 import { PreparationGiven1799900000000 } from './1799900000000-PreparationGiven';
+import { SummaryDraftCount1800000000000 } from './1800000000000-SummaryDraftCount';
 
 /** Registered migrations, in order. Applied on each start of the Docker image. */
 export const MIGRATIONS = [
@@ -21,4 +22,5 @@ export const MIGRATIONS = [
   CompanyDeadlines1799700000000,
   ReportWarningDate1799800000000,
   PreparationGiven1799900000000,
+  SummaryDraftCount1800000000000,
 ];

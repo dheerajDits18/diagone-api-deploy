@@ -387,6 +387,7 @@ describe('Orders keep their versions (e2e, TB3)', () => {
           attested: true,
           medicalHistory: 'Vertigo',
           cstResult: 'normal',
+          answer: 'No loss.',
           recommendation: 'Rest',
           findings: o.tests.map((t) => ({
             orderTestId: t.id,

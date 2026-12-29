@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import type { INestApplication } from '@nestjs/common';
-import { Test } from '@nestjs/testing';
+import { Test, type TestingModuleBuilder } from '@nestjs/testing';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { expect } from 'vitest';
@@ -44,12 +44,15 @@ export class Visits {
     private readonly tokens: Record<Who, string>,
   ) {}
 
-  static async open(profile: TestProfile): Promise<Visits> {
+  static async open(
+    profile: TestProfile,
+    change: (app: TestingModuleBuilder) => TestingModuleBuilder = (app) => app,
+  ): Promise<Visits> {
     await ensureDatabase(process.env.DATABASE_URL!);
     await seed({ reset: true });
-    const mod = await Test.createTestingModule({
-      imports: [AppModule],
-    }).compile();
+    const mod = await change(
+      Test.createTestingModule({ imports: [AppModule] }),
+    ).compile();
     const app = mod.createNestApplication({ logger: ['error'] });
     configureApp(app);
     await app.init();
@@ -239,6 +242,7 @@ export class Visits {
         attested: true,
         medicalHistory: 'Vertigo',
         cstResult: 'normal',
+        answer: 'Left vestibular loss.',
         recommendation: 'Rest',
         signature: { signerName: 'x', signerRole: 'doctor', image: null },
         ...body,

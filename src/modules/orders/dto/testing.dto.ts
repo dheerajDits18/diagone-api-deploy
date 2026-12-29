@@ -209,11 +209,30 @@ export class DiagnosisFormDto {
   @IsString()
   @MaxLength(4000)
   ecochgImpression?: string;
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({
+    description:
+      'The report\'s "Answer" line: the signer\'s conclusion. A draft may be empty or longer; signing needs 1 to 300 characters.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(8000)
+  answer?: string;
+  @ApiPropertyOptional({
+    description:
+      'The report\'s "Next step" line: what the referring doctor should do. Same limits as `answer`.',
+  })
   @IsOptional()
   @IsString()
   @MaxLength(8000)
   recommendation?: string;
+  @ApiPropertyOptional({
+    description:
+      '"Summary of findings", optional. Printed on the report only when filled in. Not on the earlier fixed form.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(4000)
+  findingsSummary?: string;
 }
 
 export class SendBackDto {
