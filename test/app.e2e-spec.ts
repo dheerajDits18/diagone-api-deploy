@@ -1422,6 +1422,77 @@ describe('Diagone API (e2e)', () => {
       ).toBe(201);
     });
 
+    it('a clinic and a user cannot miss a required field, or lose it later', async () => {
+      const cases = [
+        {
+          path: '/practices',
+          id: S('pr_lakeside'),
+          body: {
+            name: 'Half Clinic',
+            specialty: 'ENT',
+            phone: '(512) 555-0190',
+            fax: '(512) 555-0191',
+            reportEmail: 'reports@half-clinic.example',
+          },
+          messages: {
+            name: 'Enter the clinic name.',
+            specialty: 'Enter the specialty.',
+            phone: 'Enter the phone number.',
+            fax: 'Enter the fax number.',
+            reportEmail: 'Enter the email for reports.',
+          },
+        },
+        {
+          path: '/users',
+          id: S('us_priya'),
+          body: {
+            firstName: 'Half',
+            lastName: 'User',
+            email: 'half.user@diagone.example',
+            roleKey: 'operations',
+          },
+          messages: {
+            firstName: 'Enter the first name.',
+            lastName: 'Enter the last name.',
+            email: 'Enter the email.',
+            roleKey: 'Choose a role.',
+          },
+        },
+      ];
+      for (const { path, id, body, messages } of cases) {
+        const saved = async () => {
+          const one = await as('owner').get(`${path}/${id}`);
+          const all = await as('owner').get(`${path}?limit=100`);
+          expectOk(one);
+          return [one.body.data, all.body.data.length];
+        };
+        const before = await saved();
+        for (const [field, message] of Object.entries(messages)) {
+          const refused = (r: request.Response) => {
+            expect([field, r.status, r.body.error.code]).toEqual([
+              field,
+              400,
+              'VALIDATION_FAILED',
+            ]);
+            expect(JSON.stringify(r.body)).toContain(message);
+          };
+          for (const value of [undefined, null, ''])
+            refused(
+              await as('owner')
+                .post(path)
+                .send({ ...body, [field]: value }),
+            );
+          for (const value of [null, ''])
+            refused(
+              await as('owner')
+                .patch(`${path}/${id}`)
+                .send({ [field]: value }),
+            );
+        }
+        expect(await saved()).toEqual(before);
+      }
+    });
+
     it('a company clones a built-in role and edits only its copy (U2)', async () => {
       const ops = (await as('owner').get('/roles/operations')).body.data
         .permissions as string[];
