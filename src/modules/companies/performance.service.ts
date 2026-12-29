@@ -4,7 +4,10 @@ import { DataSource, type SelectQueryBuilder } from 'typeorm';
 import { companyOf, type AuthUser } from '../../common/auth-user';
 import { forbidden } from '../../common/errors';
 import { addDays } from '../../common/utils/dates';
-import { reportDueStatus } from '../../common/utils/deadline-rules';
+import {
+  reportDueStatus,
+  UNSIGNED_REPORT,
+} from '../../common/utils/deadline-rules';
 import { todayIn } from '../../common/utils/time-zones';
 import type {
   CompanyPerformance,
@@ -17,7 +20,6 @@ import { OrderEntity } from '../../database/entities';
 
 const DAY_MS = 86_400_000;
 const LATEST = 10;
-const WAITING: OrderStatus[] = ['pending_result', 'report_in_progress'];
 const ELAPSED_MINUTES =
   'EXTRACT(EPOCH FROM (r.finalized_at - o.submitted_at)) / 60';
 
@@ -41,9 +43,7 @@ export class PerformanceService {
       await Promise.all([
         this.orderToSigned(user, from),
         this.latestSigned(user, from),
-        this.orders(user)
-          .andWhere('o.status IN (:...waiting)', { waiting: WAITING })
-          .getCount(),
+        this.unsigned(user).getCount(),
         this.overdue(user, now),
         this.signed(user, from)
           .innerJoin('o.diagoneLocation', 'l')
@@ -122,10 +122,9 @@ export class PerformanceService {
     user: AuthUser,
     now: Date,
   ): Promise<CompanyPerformance['reports']['overdueList']> {
-    const rows = await this.orders(user)
+    const rows = await this.unsigned(user)
       .innerJoin('o.practice', 'p')
       .innerJoin('o.diagoneLocation', 'l')
-      .andWhere('o.status IN (:...waiting)', { waiting: WAITING })
       .andWhere('o.report_due_date < :latest', {
         latest: addDays(now.toISOString().slice(0, 10), 1),
       })
@@ -192,6 +191,13 @@ export class PerformanceService {
         .leftJoin('o.appointment', 'appt'),
       user,
     );
+  }
+
+  /** Reports still to be signed, also while the technician corrects results that were sent back (OP4). */
+  private unsigned(user: AuthUser): SelectQueryBuilder<OrderEntity> {
+    return this.orders(user)
+      .andWhere('o.status IN (:...unsigned)', { unsigned: UNSIGNED_REPORT })
+      .andWhere('o.results_submitted_at IS NOT NULL');
   }
 
   private signed(user: AuthUser, from: Date): SelectQueryBuilder<OrderEntity> {

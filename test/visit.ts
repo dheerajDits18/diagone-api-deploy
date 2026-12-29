@@ -10,7 +10,7 @@ import { seedId as S } from '../src/common/utils/ids';
 import type { CompanyTest, Order, TestProfile } from '../src/contracts/domain';
 import { seed } from '../src/database/seed';
 import { AuthService } from '../src/modules/auth/auth.service';
-import { ensureDatabase } from './support';
+import { ensureDatabase, onItsDay } from './support';
 
 const API = '/api/v1';
 const PNG =
@@ -170,7 +170,9 @@ export class Visits {
         .post(`${at}/confirm`)
         .send({ technicianId: S('t_jordan') }),
     );
-    ok(await this.as('tech').post(`${at}/start`));
+    ok(
+      await onItsDay(this.ds, o.id, () => this.as('tech').post(`${at}/start`)),
+    );
     return ok(await this.saveHistory(o));
   }
 

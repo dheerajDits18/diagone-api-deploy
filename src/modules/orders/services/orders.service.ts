@@ -48,8 +48,19 @@ import type {
   TestInsuranceDto,
   UpdateOrderDto,
 } from '../dto/order.dto';
-import { documentDto, toOrderDto, type OrderDto } from '../order.mapper';
-import { CANCELLABLE, assertTransition } from '../order-state';
+import type { OrderSummary } from '../../../contracts/domain';
+import {
+  documentDto,
+  toOrderDto,
+  toOrderSummary,
+  type OrderDto,
+} from '../order.mapper';
+import {
+  CANCELLABLE,
+  assertTransition,
+  isInsuranceSettled,
+  NO_PREPARATION_GIVEN,
+} from '../order-state';
 import { AvailabilityService } from './availability.service';
 import { OrderStore } from './order-store.service';
 import { OrderVersionsService } from './order-versions.service';
@@ -85,7 +96,10 @@ export class OrdersService {
     private readonly versions: OrderVersionsService,
   ) {}
 
-  async list(user: AuthUser, q: ListOrdersQueryDto): Promise<Paged<OrderDto>> {
+  async list(
+    user: AuthUser,
+    q: ListOrdersQueryDto,
+  ): Promise<Paged<OrderSummary>> {
     const qb = this.ds
       .getRepository(OrderEntity)
       .createQueryBuilder('o')
@@ -121,14 +135,10 @@ export class OrdersService {
       .limit(q.limit)
       .getRawMany<{ id: string }>();
     const ids = rows.map((r) => r.id);
-    const orders = await this.store.loadMany(this.ds.manager, ids);
+    const orders = await this.store.loadMany(this.ds.manager, user, ids);
     const byId = new Map(orders.map((o) => [o.id, o]));
     return new Paged(
-      ids.map((id) => {
-        const order = toOrderDto(byId.get(id)!);
-        delete order.historyForm;
-        return order;
-      }),
+      ids.map((id) => toOrderSummary(byId.get(id)!)),
       total,
       q.limit,
       q.offset,
@@ -144,7 +154,7 @@ export class OrdersService {
       entityId: id,
       sensitive: true,
     });
-    return orderForSigner(this.ds.manager, user, order);
+    return orderForSigner(order);
   }
 
   async create(user: AuthUser, dto: CreateOrderDto): Promise<OrderDto> {
@@ -254,6 +264,17 @@ export class OrdersService {
       for (const f of fields)
         if (dto[f] !== undefined)
           (patch as Record<string, unknown>)[f] = dto[f];
+      // NS13: the sheet was for other tests, another patient or another place.
+      const current = new Set(order.tests.map((t) => t.testId));
+      const wanted = new Set(dto.testIds ?? current);
+      if (
+        added.length ||
+        [...current].some((testId) => !wanted.has(testId)) ||
+        (dto.patientId && dto.patientId !== order.patientId) ||
+        (dto.diagoneLocationId &&
+          dto.diagoneLocationId !== order.diagoneLocationId)
+      )
+        Object.assign(patch, NO_PREPARATION_GIVEN);
       await this.store.touch(m, order, patch);
       if (dto.testIds) {
         if (
@@ -269,6 +290,8 @@ export class OrdersService {
         // Submitting fixes the versions, so before that there is nothing to keep.
         if (!SUBMITTABLE.has(order.status))
           await this.versions.refit(m, order, dto.testIds, added);
+        // An added test is unchecked, so the order may have to go back to `new` (F1).
+        await this.reconcileInsuranceStatus(m, user, order);
       }
       if (dto.appointment && order.status === 'draft') {
         await m.getRepository(AppointmentEntity).upsert(
@@ -847,10 +870,7 @@ export class OrdersService {
     const fresh = await m
       .getRepository(OrderTestEntity)
       .find({ where: { orderId: order.id } });
-    const all = fresh.every(
-      (t) =>
-        t.insuranceResult === 'covered' || t.insuranceResult === 'self_pay',
-    );
+    const all = fresh.length > 0 && fresh.every(isInsuranceSettled);
     const current = await m
       .getRepository(OrderEntity)
       .findOneByOrFail({ id: order.id });

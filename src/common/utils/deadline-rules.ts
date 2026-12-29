@@ -67,7 +67,18 @@ export function describeDeadlineChange(
   return `${parts.join('; ')} (business days).`;
 }
 
-/** Whether a report waiting for its signature is nearly late or late. It is on time on its due date. */
+/**
+ * Results submitted, report not signed. Results sent back to the technician are here too: the due date
+ * stays, so the report can still be late (NS9). An order in the first two for the first time has no due date.
+ */
+export const UNSIGNED_REPORT: OrderStatus[] = [
+  'test_in_progress',
+  'test_performed',
+  'pending_result',
+  'report_in_progress',
+];
+
+/** Whether an unsigned report is nearly late or late. It is on time on its due date. */
 export function reportDueStatus(
   o: {
     status: OrderStatus;
@@ -76,8 +87,7 @@ export function reportDueStatus(
   },
   today: ISODate,
 ): ReportDueStatus | null {
-  if (o.status !== 'pending_result' && o.status !== 'report_in_progress')
-    return null;
+  if (!UNSIGNED_REPORT.includes(o.status)) return null;
   if (o.reportDueDate && o.reportDueDate < today) return 'overdue';
   if (o.reportWarningDate && o.reportWarningDate <= today) return 'due_soon';
   return null;

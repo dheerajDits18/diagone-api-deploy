@@ -23,17 +23,21 @@ import type {
   HoldStatus,
   Icd10Code,
   InsuranceResult,
+  NextStep,
+  OrderWarning,
   OrderSource,
   ReportSigner,
   SignerLicence,
   OrderStatus,
   OrderTestStatus,
+  PreparationHow,
   QuestionAnswer,
   QuestionnaireResponse,
   RecordedValue,
   ReportDueStatus,
   ReportFormat,
   Signature,
+  SignerCheck,
 } from '../../contracts/domain';
 import {
   PatientEntity,
@@ -69,6 +73,10 @@ import {
 @Check(
   'CHK_patient_order_report_format',
   oneOf('report_format', VALUES.reportFormat),
+)
+@Check(
+  'CHK_patient_order_preparation_how',
+  oneOf('preparation_given_how', VALUES.preparationHow),
 )
 export class OrderEntity {
   @PrimaryUuid() id!: string;
@@ -129,6 +137,18 @@ export class OrderEntity {
   @Column({ type: 'varchar', length: 10, default: 'insurance' })
   insurancePaymentType!: 'insurance' | 'self_pay';
   @Column({ type: 'boolean', default: false }) patientCallConfirmed!: boolean;
+  /** NS13: staff recorded that the patient got the preparation instructions. The first three are set together. */
+  @Column({ type: 'timestamptz', nullable: true })
+  preparationGivenAt!: Date | null;
+  @Column({ type: 'varchar', length: 10, nullable: true })
+  preparationGivenHow!: PreparationHow | null;
+  /** The person's name, kept as it was then. */
+  @Column({ type: 'varchar', length: 120, nullable: true })
+  preparationGivenBy!: string | null;
+  @UuidColumn({ nullable: true }) preparationGivenById!: string | null;
+  @ManyToOne(() => UserEntity, { onDelete: 'SET NULL' })
+  @JoinColumn({ name: 'preparation_given_by_id' })
+  preparationGiver!: UserEntity | null;
   @UuidColumn({ nullable: true }) intakeItemId!: string | null;
   @ManyToOne(() => IntakeItemEntity, { onDelete: 'SET NULL' })
   @JoinColumn({ name: 'intake_item_id' })
@@ -191,8 +211,18 @@ export class OrderEntity {
   clinicianDiagnoses!: ClinicianDiagnosisEntity[];
 
   /** Not columns: worked out by `OrderStore` for the location's date and the company's closed days. */
+  /** Today's date at the order's location. */
+  today?: string;
   reportDueStatus?: ReportDueStatus | null;
   onClosedDay?: boolean;
+  /** A test on the order has preparation instructions, in the version the order keeps. */
+  hasInstructions?: boolean;
+  /** A test on the order needs a hearing test document, in the version the order keeps. */
+  needsHearingTest?: boolean;
+  /** For the caller the order was loaded for. */
+  signerCheck?: SignerCheck | null;
+  nextStep?: NextStep;
+  warnings?: OrderWarning[];
 }
 
 @Entity('order_test')

@@ -282,6 +282,8 @@ export interface TestProfile {
   /** The medical history questions this test needs. */
   historyQuestionIds: string[];
   preparation: string;
+  /** NS14: an order with this test needs a hearing test document. Left out: it does not. */
+  needsHearingTest?: boolean;
   report: TestReportWording;
 }
 
@@ -731,6 +733,85 @@ export interface OrderNote {
   at: ISODateTime;
 }
 
+/** What an order needs next. `none`: nothing is left to do. */
+export type NextStepCode =
+  | 'submit_order'
+  | 'add_information'
+  | 'verify_insurance'
+  | 'decide_insurance'
+  | 'pick_new_time'
+  | 'call_patient'
+  | 'assign_technician'
+  | 'wait_for_visit'
+  | 'start_visit'
+  | 'visit_day_passed'
+  | 'rebook_or_cancel'
+  | 'submit_results'
+  | 'correct_results'
+  | 'sign_report'
+  | 'resend_report'
+  | 'none';
+
+/** A button for the next step. The API checks the permission again when it is used. */
+export type StepAction =
+  | 'edit_order'
+  | 'verify_insurance'
+  | 'switch_to_self_pay'
+  | 'move_visit'
+  | 'move_to_today'
+  | 'mark_preparation_given'
+  | 'upload_hearing_test'
+  | 'cancel_order'
+  | 'record_call'
+  | 'assign_technician'
+  | 'start_visit'
+  | 'record_no_show'
+  | 'record_results'
+  | 'correct_results'
+  | 'write_report'
+  | 'view_report'
+  | 'add_diagnosis';
+
+/** NS1: worked out by the API on each read. Screens show it and never work it out themselves. */
+export interface NextStep {
+  code: NextStepCode;
+  title: string;
+  /** Who has to do it, such as "Operations". Never a person's name. Null when nothing is left to do. */
+  who: string | null;
+  /** The signed-in person has to do it now. False when they can only wait, or when nothing is left. */
+  isYours: boolean;
+  /** Only what the signed-in person may do, the main one first. Empty: they can only wait. */
+  actions: { key: StepAction; label: string }[];
+}
+
+export type WarningCode =
+  | 'preparation_not_given'
+  | 'hearing_test_missing'
+  | 'report_due_soon'
+  | 'report_late'
+  | 'visit_not_today';
+
+/** How the patient got the preparation instructions, as staff recorded it. The system sends nothing itself. */
+export type PreparationHow = 'printed' | 'phone' | 'other';
+
+/** NS8: sent only to the people who can fix it and to operations. Worked out like the next step. */
+export interface OrderWarning {
+  code: WarningCode;
+  title: string;
+  /** Only what the signed-in person may do. Empty: someone else has to fix it. */
+  actions: { key: StepAction; label: string }[];
+}
+
+/** `GET /orders/{id}/move-to-today`: who is free today, for a confirmed visit booked on another day. */
+export interface MoveToTodayOptions {
+  /** Today's date at the order's location. */
+  date: ISODate;
+  /** What is booked now. Both are kept when that technician is free then. */
+  windowId: string;
+  technicianId: string | null;
+  windows: { windowId: string; technicians: { id: string; name: string }[] }[];
+}
+
 export interface Order {
   id: string; // UUID: use it in URLs and API calls
   /** What people see, e.g. "DG-24117". Unique within the company. */
@@ -767,6 +848,11 @@ export interface Order {
   results?: ResultsSubmission;
   /** The visit is still to come and a test has instructions, so there is a sheet to print. Not sent in lists. */
   hasPreparation?: boolean;
+  /**
+   * NS13: staff recorded that the patient got the instructions for this visit. Gone again when the visit
+   * moves to another time or its tests change. Not sent in lists.
+   */
+  preparationGiven?: { at: ISODateTime; by: string; how: PreparationHow };
   /** Oldest first. */
   corrections?: ResultCorrection[];
   reportForm?: OrderReportForm;
@@ -782,6 +868,40 @@ export interface Order {
   invoiceId?: string;
   cancelReason?: string;
   missingInfo?: string;
+  /** Sent with every order, in lists too. */
+  nextStep?: NextStep;
+  /** Sent with every order, in lists too. Only what this person should know about. */
+  warnings?: OrderWarning[];
+}
+
+/**
+ * An order as `GET /orders` sends it: only what a list of orders shows. Signatures, notes, history,
+ * file details and the report's text come with the order itself. Every `Order` is also one of these.
+ */
+export interface OrderSummary extends Pick<
+  Order,
+  | 'id'
+  | 'orderNumber'
+  | 'status'
+  | 'practiceId'
+  | 'patientId'
+  | 'diagoneLocationId'
+  | 'createdAt'
+  | 'appointment'
+  | 'reportSigner'
+  | 'nextStep'
+  | 'warnings'
+> {
+  tests: (Pick<OrderTest, 'id' | 'testId' | 'status'> & {
+    test: Pick<OrderTestInfo, 'code' | 'name'>;
+    insurance: Pick<TestInsurance, 'result' | 'verifiedAt'>;
+  })[];
+  documents: Pick<OrderDocument, 'id' | 'kind'>[];
+  results?: Pick<ResultsSubmission, 'submittedAt' | 'dueDate' | 'dueStatus'>;
+  report?: Pick<
+    DiagnosisReport,
+    'attested' | 'finalizedAt' | 'signerKind' | 'deliveries'
+  >;
 }
 
 /* ----------------------------------------------------------------------------
@@ -935,8 +1055,8 @@ export interface CalendarSession {
   orderNumber: string;
   date: ISODate;
   windowId: string;
-  /** Null while the order holds a window without an assigned technician. */
-  technicianId: string | null;
+  /** Null while the order holds a window without an assigned technician. Never sent to clinic staff (O3). */
+  technicianId?: string | null;
   status: AppointmentStatus;
   locationId: string;
   patientId: string;
@@ -946,6 +1066,9 @@ export interface CalendarSession {
   orderStatus: OrderStatus;
   patientCallConfirmed: boolean;
   testCount: number;
+  /** The same as in the list of orders, for the same person. */
+  nextStep: NextStep;
+  warnings: OrderWarning[];
 }
 
 /** Technician sessions in one window at one location (`GET /scheduling/capacity`). */

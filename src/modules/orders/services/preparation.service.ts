@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
+import type { PreparationHow } from '../../../contracts/domain';
 import type { AuthUser } from '../../../common/auth-user';
 import { conflict } from '../../../common/errors';
 import { TIME_WINDOWS } from '../../../common/utils/scheduling';
@@ -12,10 +13,14 @@ import {
   PatientEntity,
 } from '../../../database/entities';
 import { hasPreparation } from '../order-state';
+import { toOrderDto, type OrderDto } from '../order.mapper';
 import { OrderStore } from './order-store.service';
 import { buildPreparationPdf } from './preparation-pdf';
 
-/** The preparation sheet a patient gets before the visit. Made each time, so it shows the current booking. */
+/**
+ * The preparation sheet a patient gets before the visit, made each time so it shows the current booking,
+ * and the record that staff gave it (NS13).
+ */
 @Injectable()
 export class PreparationService {
   constructor(
@@ -83,5 +88,44 @@ export class PreparationService {
       sensitive: true,
     });
     return { fileName: `Preparation_${o.orderNumber}.pdf`, data };
+  }
+
+  /** Staff gave the patient the instructions. Nothing is sent: this only records who, when and how. */
+  async markGiven(
+    user: AuthUser,
+    id: string,
+    how: PreparationHow,
+  ): Promise<OrderDto> {
+    await this.ds.transaction(async (m) => {
+      const o = await this.store.load(m, user, id, { lock: true });
+      if (!hasPreparation(o) || !o.appointment)
+        throw conflict(
+          'ORDER_INVALID_STATE',
+          'Only the instructions for a visit that is still to come can be marked as given.',
+          { from: o.status },
+        );
+      if (o.preparationGivenAt)
+        throw conflict(
+          'ORDER_INVALID_STATE',
+          `Already marked as given by ${o.preparationGivenBy}.`,
+        );
+      await this.store.touch(m, o, {
+        preparationGivenAt: new Date(),
+        preparationGivenHow: how,
+        preparationGivenBy: user.name,
+        preparationGivenById: user.id,
+      });
+      await this.audit.log(
+        user,
+        {
+          category: 'order',
+          action: 'Preparation marked as given',
+          detail: `How: ${how}.`,
+          entityId: o.id,
+        },
+        m,
+      );
+    });
+    return toOrderDto(await this.store.load(this.ds.manager, user, id));
   }
 }

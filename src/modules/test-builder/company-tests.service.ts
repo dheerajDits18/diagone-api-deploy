@@ -67,7 +67,8 @@ function changedParts(before: TestContent | undefined, after: TestContent) {
   const flat = ({ profile, ...rest }: TestContent) => ({ ...rest, ...profile });
   if (!before) return 'first version';
   const [a, b] = [flat(before), flat(after)];
-  const parts = (Object.keys(b) as (keyof typeof b)[]).filter(
+  // Of both: a setting that is off may be left out.
+  const parts = (Object.keys({ ...a, ...b }) as (keyof typeof b)[]).filter(
     // jsonb does not keep the order of keys, so compare with the keys sorted.
     (k) => stable(a[k]) !== stable(b[k]),
   );
@@ -223,7 +224,7 @@ export class CompanyTestsService {
         user,
         id,
         'Test published',
-        `${test.code} version ${versionNo}: ${changedParts(before, content(draft))}.`,
+        `${test.code} version ${versionNo}: ${changedParts(before && content(before), content(draft))}.`,
       );
       return this.open(m, companyId, id);
     });

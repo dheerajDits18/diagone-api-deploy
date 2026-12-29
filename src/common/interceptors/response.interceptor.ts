@@ -51,10 +51,9 @@ export function hideTechniciansFromPractice(value: unknown): unknown {
   if (!isObject(value)) return value;
   const out: Json = {};
   for (const [k, v] of Object.entries(value)) {
-    if (k === 'appointment' && isObject(v)) {
-      const { technicianId: _hidden, ...rest } = v;
-      out[k] = hideTechniciansFromPractice(rest);
-    } else if (
+    // A visit, on its order or as a row of the schedule: both carry its time.
+    if (k === 'technicianId' && 'windowId' in value) continue;
+    if (
       (k === 'technicians' || k === 'technicianLeave') &&
       Array.isArray(v) &&
       'timeWindows' in value

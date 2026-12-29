@@ -2,8 +2,10 @@ import type {
   DiagnosisReport,
   Order,
   OrderDocument,
+  OrderSummary,
   OrderTest,
   OrderTestInfo,
+  ReportDelivery,
   ResultCorrection,
   ResultFile,
   Signature,
@@ -12,10 +14,13 @@ import type {
 import { iso } from '../../common/utils/dates';
 import { hasPreparation } from './order-state';
 import type {
+  AppointmentEntity,
+  BookingHoldEntity,
   ClinicianDiagnosisEntity,
   DocumentEntity,
   OrderEntity,
   OrderTestEntity,
+  ReportDeliveryEntity,
   ReportEntity,
   ResultFileEntity,
   ResultRevisionEntity,
@@ -34,6 +39,82 @@ export const ORDER_RELATIONS = {
   report: { deliveries: true },
   clinicianDiagnoses: true,
 } as const;
+
+const each = <const K extends string>(...keys: K[]) =>
+  Object.fromEntries(keys.map((k) => [k, true])) as Record<K, true>;
+
+/**
+ * What a list reads of each order. The large columns (signature images, forms, answers, notes) stay
+ * in the database. `OrderStore.loadMany` reads the three to-many children apart: joining them would
+ * repeat the order once for every test, document and delivery together.
+ */
+export const LIST_SELECT = {
+  ...each(
+    'id',
+    'orderNumber',
+    'companyId',
+    'status',
+    'practiceId',
+    'patientId',
+    'diagoneLocationId',
+    'createdAt',
+    'patientCallConfirmed',
+    'preparationGivenAt',
+    'resultsSubmittedAt',
+    'resultsSubmittedById',
+    'reportDueDate',
+    'reportWarningDate',
+  ),
+  appointment: each(
+    'id',
+    'date',
+    'windowId',
+    'technicianId',
+    'status',
+    'startedAt',
+  ),
+  hold: each('id', 'status', 'decisionDeadline'),
+  report: each('id', 'attested', 'finalizedAt', 'signerKind'),
+};
+export const LIST_TEST_SELECT = each(
+  'id',
+  'orderId',
+  'testId',
+  'testVersionId',
+  'position',
+  'status',
+  'insuranceResult',
+  'verifiedAt',
+);
+export const LIST_DOCUMENT_SELECT = each('id', 'orderId', 'kind', 'uploadedAt');
+
+/** An order as `OrderStore.loadMany` loads it. Naming a column that was not read does not compile. */
+export type ListedOrder = Pick<
+  OrderEntity,
+  | Exclude<keyof typeof LIST_SELECT, 'appointment' | 'hold' | 'report'>
+  | 'today'
+  | 'reportDueStatus'
+  | 'onClosedDay'
+  | 'hasInstructions'
+  | 'needsHearingTest'
+  | 'signerCheck'
+  | 'nextStep'
+  | 'warnings'
+> & {
+  appointment: Pick<
+    AppointmentEntity,
+    keyof typeof LIST_SELECT.appointment
+  > | null;
+  hold: Pick<BookingHoldEntity, keyof typeof LIST_SELECT.hold> | null;
+  report:
+    | (Pick<ReportEntity, keyof typeof LIST_SELECT.report> & {
+        deliveries: ReportDeliveryEntity[];
+      })
+    | null;
+  tests: (Pick<OrderTestEntity, keyof typeof LIST_TEST_SELECT> &
+    Pick<OrderTestEntity, 'test' | 'testVersion'>)[];
+  documents: Pick<DocumentEntity, keyof typeof LIST_DOCUMENT_SELECT>[];
+};
 
 /** Order plus its optimistic-lock version (send it back in If-Match). */
 export type OrderDto = Order & { version: number };
@@ -188,16 +269,44 @@ export function reportDto(
         authorName: d.authorName,
         createdAt: d.createdAt.toISOString(),
       })),
-    deliveries: [...(r.deliveries ?? [])]
-      .sort((a, b) => a.channel.localeCompare(b.channel) * -1)
-      .map((d) => ({
-        id: d.id,
-        channel: d.channel,
-        destination: d.destination,
-        status: d.status,
-        attemptedAt: d.attemptedAt.toISOString(),
-        ...(d.error ? { error: d.error } : {}),
-      })),
+    deliveries: deliveriesDto(r.deliveries),
+  };
+}
+
+function deliveriesDto(
+  deliveries: ReportDeliveryEntity[] = [],
+): ReportDelivery[] {
+  return [...deliveries]
+    .sort((a, b) => a.channel.localeCompare(b.channel) * -1)
+    .map((d) => ({
+      id: d.id,
+      channel: d.channel,
+      destination: d.destination,
+      status: d.status,
+      attemptedAt: d.attemptedAt.toISOString(),
+      ...(d.error ? { error: d.error } : {}),
+    }));
+}
+
+/** Oldest first. The id settles files uploaded together, so a list and the order agree. */
+const byUpload = (
+  a: Pick<DocumentEntity, 'id' | 'uploadedAt'>,
+  b: Pick<DocumentEntity, 'id' | 'uploadedAt'>,
+) => +a.uploadedAt - +b.uploadedAt || a.id.localeCompare(b.id);
+
+function appointmentDto(o: ListedOrder): Pick<Order, 'appointment'> {
+  const a = o.appointment;
+  if (!a) return {};
+  return {
+    appointment: {
+      id: a.id,
+      date: a.date,
+      windowId: a.windowId,
+      ...(a.technicianId ? { technicianId: a.technicianId } : {}),
+      status: a.status,
+      ...(a.startedAt ? { startedAt: a.startedAt.toISOString() } : {}),
+      ...(o.onClosedDay ? { onClosedDay: true as const } : {}),
+    },
   };
 }
 
@@ -240,23 +349,7 @@ export function toOrderDto(o: OrderEntity): OrderDto {
     diagnosisCodes: o.diagnosisCodes,
     clinicalNote: o.clinicalNote,
     technicianNote: o.technicianNote,
-    ...(o.appointment
-      ? {
-          appointment: {
-            id: o.appointment.id,
-            date: o.appointment.date,
-            windowId: o.appointment.windowId,
-            ...(o.appointment.technicianId
-              ? { technicianId: o.appointment.technicianId }
-              : {}),
-            status: o.appointment.status,
-            ...(o.appointment.startedAt
-              ? { startedAt: o.appointment.startedAt.toISOString() }
-              : {}),
-            ...(o.onClosedDay ? { onClosedDay: true as const } : {}),
-          },
-        }
-      : {}),
+    ...appointmentDto(o),
     ...(o.hold
       ? {
           hold: {
@@ -270,9 +363,7 @@ export function toOrderDto(o: OrderEntity): OrderDto {
       : {}),
     insurancePaymentType: o.insurancePaymentType,
     patientCallConfirmed: o.patientCallConfirmed,
-    documents: [...(o.documents ?? [])]
-      .sort((a, b) => +a.uploadedAt - +b.uploadedAt)
-      .map(documentDto),
+    documents: [...(o.documents ?? [])].sort(byUpload).map(documentDto),
     ...(o.intakeItemId ? { intakeItemId: o.intakeItemId } : {}),
     appointmentHistory: [...(o.appointmentHistory ?? [])]
       .sort((a, b) => +b.editedAt - +a.editedAt)
@@ -320,6 +411,15 @@ export function toOrderDto(o: OrderEntity): OrderDto {
         }
       : {}),
     ...(hasPreparation(o) ? { hasPreparation: true } : {}),
+    ...(o.preparationGivenAt
+      ? {
+          preparationGiven: {
+            at: o.preparationGivenAt.toISOString(),
+            by: o.preparationGivenBy!,
+            how: o.preparationGivenHow!,
+          },
+        }
+      : {}),
     ...(o.corrections?.length
       ? { corrections: o.corrections.map(correctionDto) }
       : {}),
@@ -334,5 +434,61 @@ export function toOrderDto(o: OrderEntity): OrderDto {
     ...(o.invoiceId ? { invoiceId: o.invoiceId } : {}),
     ...(o.cancelReason ? { cancelReason: o.cancelReason } : {}),
     ...(o.missingInfo ? { missingInfo: o.missingInfo } : {}),
+    ...(o.nextStep ? { nextStep: o.nextStep } : {}),
+    ...(o.warnings ? { warnings: o.warnings } : {}),
+  };
+}
+
+/** An order in a list. It keeps the same names as `toOrderDto`, so the same hiding rules apply. */
+export function toOrderSummary(o: ListedOrder): OrderSummary {
+  return {
+    id: o.id,
+    orderNumber: o.orderNumber,
+    status: o.status,
+    practiceId: o.practiceId,
+    patientId: o.patientId,
+    diagoneLocationId: o.diagoneLocationId,
+    createdAt: o.createdAt.toISOString(),
+    tests: [...o.tests]
+      .sort((a, b) => a.position - b.position)
+      .map((t) => ({
+        id: t.id,
+        testId: t.testId,
+        test: { code: t.test.code, name: t.testVersion!.name },
+        status: t.status,
+        insurance: {
+          result: t.insuranceResult,
+          ...(t.verifiedAt ? { verifiedAt: t.verifiedAt.toISOString() } : {}),
+        },
+      })),
+    ...appointmentDto(o),
+    documents: [...o.documents]
+      .sort(byUpload)
+      .map((d) => ({ id: d.id, kind: d.kind })),
+    ...(o.resultsSubmittedAt
+      ? {
+          results: {
+            submittedAt: o.resultsSubmittedAt.toISOString(),
+            dueDate: o.reportDueDate ?? '',
+            ...(o.reportDueStatus ? { dueStatus: o.reportDueStatus } : {}),
+          },
+        }
+      : {}),
+    ...(o.report
+      ? {
+          reportSigner: o.report.signerKind,
+          // `attested` and `signerKind` are what `hideDraftReport` looks at.
+          report: {
+            attested: o.report.attested,
+            ...(o.report.finalizedAt
+              ? { finalizedAt: o.report.finalizedAt.toISOString() }
+              : {}),
+            signerKind: o.report.signerKind,
+            deliveries: deliveriesDto(o.report.deliveries),
+          },
+        }
+      : {}),
+    ...(o.nextStep ? { nextStep: o.nextStep } : {}),
+    ...(o.warnings ? { warnings: o.warnings } : {}),
   };
 }

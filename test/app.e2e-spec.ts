@@ -6,6 +6,7 @@ import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
+import { onItsDay } from './support';
 import { createHash, randomBytes } from 'node:crypto';
 import {
   AuditEventEntity,
@@ -2006,6 +2007,14 @@ describe('Diagone API (e2e)', () => {
       expect(asClinic.body.data.appointment.technicianId).toBeUndefined();
       const list = await as('clinic').get('/orders?limit=100');
       expect(JSON.stringify(list.body.data)).not.toContain('"technicianId"');
+      const range = '/scheduling/calendar?from=2020-01-01&to=2030-12-31';
+      type Row = { orderId: string; technicianId?: string };
+      const rowFor = async (who: 'clinic' | 'ops') =>
+        ((await as(who).get(range)).body.data as Row[]).find(
+          (r) => r.orderId === orderId,
+        )!;
+      expect(await rowFor('clinic')).not.toHaveProperty('technicianId');
+      expect((await rowFor('ops')).technicianId).toBe(bookedTech);
       expect(
         (await as('ops').get(`/orders/${orderId}`)).body.data.appointment
           .technicianId,
@@ -2085,7 +2094,9 @@ describe('Diagone API (e2e)', () => {
 
     it('the technician runs the session and submits results (R1-R9, B1, B2, B7)', async () => {
       // R1: starting opens the session.
-      const start = await as('tech').post(`/orders/${orderId}/start`);
+      const start = await onItsDay(app.get(DataSource), orderId, () =>
+        as('tech').post(`/orders/${orderId}/start`),
+      );
       expectOk(start);
       expect(start.body.data.status).toBe('test_in_progress');
       const testIds = (start.body.data.tests as { id: string }[]).map(
