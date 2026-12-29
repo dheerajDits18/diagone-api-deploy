@@ -1,5 +1,13 @@
-import type { BookingHold, GeoPoint, TimeWindow } from '../../contracts/domain';
-import { addBusinessDays, todayISO, type ISODate } from './dates';
+import type {
+  BookingHold,
+  DeadlineRules,
+  GeoPoint,
+  TimeWindow,
+} from '../../contracts/domain';
+import { badRequest } from '../errors';
+import { addBusinessDays, type ISODate } from './dates';
+import { decisionDays } from './deadline-rules';
+import { fivePmIn, todayIn } from './time-zones';
 
 /** Default daily template: five 90-minute sessions. */
 export const TIME_WINDOWS: TimeWindow[] = [
@@ -11,21 +19,15 @@ export const TIME_WINDOWS: TimeWindow[] = [
 ];
 export const WINDOW_IDS = TIME_WINDOWS.map((w) => w.id);
 
-export const HOLD_RULES = {
-  verifyWithinBusinessDays: 1,
-  decisionDeadlineBusinessDaysBefore: 2,
-  releaseBusinessDaysBefore: 1,
-  portalMinLeadBusinessDays: 3,
-  reportDueBusinessDays: 2,
-};
-
 /** Straight-line distance in miles (haversine). */
 export function distanceMiles(a: GeoPoint, b: GeoPoint): number {
   const R = 3958.8;
   const toRad = (x: number) => (x * Math.PI) / 180;
   const dLat = toRad(b.lat - a.lat);
   const dLng = toRad(b.lng - a.lng);
-  const h = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.sin(dLng / 2) ** 2;
+  const h =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.sin(dLng / 2) ** 2;
   return 2 * R * Math.asin(Math.sqrt(h));
 }
 
@@ -36,17 +38,38 @@ export interface HoldTimes {
   releaseAt: Date;
 }
 
-const at17 = (d: ISODate) => new Date(`${d}T17:00:00Z`);
-
-/** Hold deadlines: verify within 1 business day, decide 2 business days before, release 1 business day before. */
-export function computeHold(visitDate: ISODate, placedAt = new Date()): HoldTimes {
-  const placedDate = todayISO(placedAt);
+/**
+ * The three deadlines of a hold, each at 5 PM at the location: verify after the order, then decide and
+ * release before the visit. They are saved with the hold, so a later change of the rules never moves them.
+ */
+export function computeHold(
+  visitDate: ISODate,
+  at: {
+    rules: DeadlineRules;
+    closed: ReadonlySet<ISODate>;
+    timeZone: string;
+  },
+  placedAt = new Date(),
+): HoldTimes {
+  const { rules, closed, timeZone } = at;
+  const on = (from: ISODate, days: number) =>
+    fivePmIn(addBusinessDays(from, days, closed), timeZone);
   return {
     placedAt,
-    verifyBy: at17(addBusinessDays(placedDate, HOLD_RULES.verifyWithinBusinessDays)),
-    decisionDeadline: at17(addBusinessDays(visitDate, -HOLD_RULES.decisionDeadlineBusinessDaysBefore)),
-    releaseAt: at17(addBusinessDays(visitDate, -HOLD_RULES.releaseBusinessDaysBefore)),
+    verifyBy: on(todayIn(timeZone, placedAt), rules.verifyDays),
+    decisionDeadline: on(visitDate, -decisionDays(rules)),
+    releaseAt: on(visitDate, -rules.releaseDays),
   };
+}
+
+/** An unconfirmed visit is released at `releaseAt`. When that has passed, the visit would be released at once. */
+export function assertHoldLasts(hold: HoldTimes): void {
+  if (hold.releaseAt <= hold.placedAt)
+    throw badRequest(
+      'WINDOW_TOO_SOON',
+      'That visit is too soon: an unconfirmed visit on that day would already have been released. Pick a later day.',
+      { releaseAt: hold.releaseAt.toISOString() },
+    );
 }
 
 export type { BookingHold };

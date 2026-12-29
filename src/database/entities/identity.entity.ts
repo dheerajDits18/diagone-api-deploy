@@ -64,6 +64,59 @@ export class CompanyEntity {
 }
 
 /**
+ * A company's deadlines, in business days. A company without a row uses the defaults in
+ * `common/utils/deadline-rules.ts`, which also holds these limits.
+ */
+@Entity('company_deadline')
+@Check('CHK_company_deadline_verify', '"verify_days" BETWEEN 1 AND 3')
+@Check('CHK_company_deadline_release', '"release_days" BETWEEN 1 AND 3')
+@Check('CHK_company_deadline_report_due', '"report_due_days" BETWEEN 1 AND 10')
+@Check(
+  'CHK_company_deadline_report_warning',
+  '"report_warning_days" >= 0 AND "report_warning_days" < "report_due_days"',
+)
+export class CompanyDeadlineEntity {
+  @PrimaryColumn({
+    type: 'uuid',
+    primaryKeyConstraintName: 'PK_company_deadline',
+  })
+  companyId!: string;
+  @ManyToOne(() => CompanyEntity, { onDelete: 'CASCADE' })
+  @JoinColumn({
+    name: 'company_id',
+    foreignKeyConstraintName: 'FK_company_deadline_company',
+  })
+  company!: CompanyEntity;
+  @Column({ type: 'smallint' }) verifyDays!: number;
+  @Column({ type: 'smallint' }) releaseDays!: number;
+  @Column({ type: 'smallint' }) reportDueDays!: number;
+  @Column({ type: 'smallint' }) reportWarningDays!: number;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+  @VersionColumn() version!: number;
+}
+
+/** An extra day a company is closed, on top of weekends and the shared `holidays` setting. */
+@Entity('company_closed_day')
+@Unique('UQ_company_closed_day', ['companyId', 'date'])
+export class CompanyClosedDayEntity {
+  @PrimaryColumn({
+    type: 'uuid',
+    primaryKeyConstraintName: 'PK_company_closed_day',
+  })
+  id!: string;
+  @UuidColumn() companyId!: string;
+  @ManyToOne(() => CompanyEntity, { onDelete: 'CASCADE' })
+  @JoinColumn({
+    name: 'company_id',
+    foreignKeyConstraintName: 'FK_company_closed_day_company',
+  })
+  company!: CompanyEntity;
+  @DateColumn() date!: string;
+  @Column({ type: 'varchar', length: 120 }) reason!: string;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+}
+
+/**
  * Permission catalog. Every key is defined in code (`BUILT_IN_PERMISSIONS`) and synced on start;
  * there are no custom keys. `appliesTo` says which role kinds may hold it.
  */

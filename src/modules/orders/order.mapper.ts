@@ -253,6 +253,7 @@ export function toOrderDto(o: OrderEntity): OrderDto {
             ...(o.appointment.startedAt
               ? { startedAt: o.appointment.startedAt.toISOString() }
               : {}),
+            ...(o.onClosedDay ? { onClosedDay: true as const } : {}),
           },
         }
       : {}),
@@ -311,6 +312,10 @@ export function toOrderDto(o: OrderEntity): OrderDto {
             testingInfoSignatures: testingLocked,
             medicalHistory: (o.resultsMedicalHistory ?? o.medicalHistoryDraft)!,
             dueDate: o.reportDueDate ?? '',
+            ...(o.reportWarningDate
+              ? { warningDate: o.reportWarningDate }
+              : {}),
+            ...(o.reportDueStatus ? { dueStatus: o.reportDueStatus } : {}),
           },
         }
       : {}),

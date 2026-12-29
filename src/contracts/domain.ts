@@ -32,6 +32,8 @@ export interface DiagoneLocation {
   phone: string;
   /** Who signs the test reports of orders at this location (L1). Default: the referring doctor. */
   reportSigner: ReportSigner;
+  /** The location's deadlines and "today" use this zone, for example "America/Chicago". */
+  timeZone: string;
 }
 
 /** Who signs a location's test reports: the order's referring doctor, or the lab's own specialist. */
@@ -540,11 +542,11 @@ export type HoldStatus = 'active' | 'confirmed' | 'released' | 'expired';
 export interface BookingHold {
   status: HoldStatus;
   placedAt: ISODateTime;
-  /** Operations aim to verify insurance by this time (1 business day after the request). */
+  /** Operations aim to verify insurance by this time (business days after the request, set by the company). */
   verifyBy: ISODateTime;
-  /** 2 business days before the visit: operator decides self-pay, move or cancel. */
+  /** One business day before `releaseAt`: operator decides self-pay, move or cancel. */
   decisionDeadline: ISODateTime;
-  /** 1 business day before the visit: an unconfirmed hold is released. */
+  /** Business days before the visit, set by the company: an unconfirmed hold is released. */
   releaseAt: ISODateTime;
 }
 
@@ -563,6 +565,8 @@ export interface Appointment {
   technicianId?: string;
   status: AppointmentStatus;
   startedAt?: ISODateTime;
+  /** The visit still stands, but its day was closed after it was booked. */
+  onClosedDay?: true;
 }
 
 export type DocumentKind =
@@ -695,7 +699,13 @@ export interface ResultsSubmission {
   testingInfoSignatures: Signature[];
   medicalHistory: QuestionnaireResponse;
   dueDate: ISODate;
+  /** "Due soon" shows from this day. Absent when the company has no warning. */
+  warningDate?: ISODate;
+  /** Set while the report waits for its signature. Uses today's date at the location. */
+  dueStatus?: ReportDueStatus;
 }
+
+export type ReportDueStatus = 'due_soon' | 'overdue';
 
 export interface AppointmentRecord {
   id: string;
@@ -949,6 +959,8 @@ export interface CapacityWindow {
 
 export interface CapacityDay {
   date: ISODate;
+  /** A closed day that still has visits. It has no free sessions. Closed days without visits are left out. */
+  closed: boolean;
   locations: { locationId: string; windows: CapacityWindow[] }[];
 }
 
@@ -1015,6 +1027,63 @@ export type CompanyProfile = Pick<
   Company,
   'id' | 'name' | 'version' | 'phone' | 'fax' | 'email' | 'website' | 'hasLogo'
 >;
+
+/** A company's deadlines, in business days. Changing them never moves a date already set on an order. */
+export interface DeadlineRules {
+  /** Verify insurance within this many days of the order. */
+  verifyDays: number;
+  /** Release an unconfirmed visit this many days before it. */
+  releaseDays: number;
+  /** A report is due this many days after the results. */
+  reportDueDays: number;
+  /** Warn this many days before a report is due. 0 means no warning. */
+  reportWarningDays: number;
+}
+export type DeadlineLimits = Record<
+  keyof DeadlineRules,
+  { min: number; max: number }
+>;
+
+/** An extra day a company is closed, on top of weekends and the shared holidays. */
+export interface ClosedDay {
+  id: string;
+  date: ISODate;
+  reason: string;
+}
+
+export interface LocationTimeZone {
+  id: string;
+  name: string;
+  state: string;
+  timeZone: string;
+}
+
+/** GET /company/deadlines: the owner's Settings tab. */
+export interface DeadlineSettings {
+  rules: DeadlineRules;
+  defaults: DeadlineRules;
+  limits: DeadlineLimits;
+  /** Worked out from the rules: staff decide this many days before the visit. */
+  decisionDays: number;
+  /** Worked out from the rules: clinics book at least this many days ahead. */
+  bookingNoticeDays: number;
+  /** Sent back when saving the rules. 0 until they are first saved. */
+  version: number;
+  /** From today on, earliest first. */
+  closedDays: ClosedDay[];
+  /** The shared holidays from today on. A company cannot change them. */
+  holidays: ISODate[];
+  /** The company's active locations, by name. */
+  locations: LocationTimeZone[];
+  /** The zones a location can have. */
+  timeZones: string[];
+}
+
+/** A visit already booked on a day the owner wants to close. */
+export interface ClosedDayVisit {
+  orderId: string;
+  orderNumber: string;
+}
 
 /** Figures for the Super Admin's dashboard. */
 export interface PlatformOverview {

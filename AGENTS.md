@@ -46,16 +46,17 @@ The test builder is in `src/modules/test-builder/`: `draft-rules.ts` holds every
 
 Order code is in `src/modules/orders/`:
 
-| Flow               | File                                                                                                    |
-| ------------------ | ------------------------------------------------------------------------------------------------------- |
-| Order              | `services/orders.service.ts`                                                                            |
-| Slots              | `services/availability.service.ts`, `common/utils/scheduling.ts` (windows and hold rules are constants) |
-| Confirm and assign | `services/booking.service.ts`                                                                           |
-| Result upload      | `services/testing.service.ts`                                                                           |
-| Report             | `services/report.service.ts`, `services/delivery.gateway.ts`                                            |
-| Status rules       | `order-state.ts`                                                                                        |
-| Tests on an order  | `services/order-versions.service.ts`, `history-form.ts` (versions fixed on submit, TB3)                 |
-| Order response     | `order.mapper.ts`                                                                                       |
+| Flow               | File                                                                                                                                |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| Order              | `services/orders.service.ts`                                                                                                        |
+| Slots              | `services/availability.service.ts`, `common/utils/scheduling.ts` (windows are constants; deadlines and closed days are per company) |
+| Deadlines          | `core/company-calendar.service.ts`, `common/utils/deadline-rules.ts`, `modules/companies/deadline-settings.*` (DL1 to DL9)          |
+| Confirm and assign | `services/booking.service.ts`                                                                                                       |
+| Result upload      | `services/testing.service.ts`                                                                                                       |
+| Report             | `services/report.service.ts`, `services/delivery.gateway.ts`                                                                        |
+| Status rules       | `order-state.ts`                                                                                                                    |
+| Tests on an order  | `services/order-versions.service.ts`, `history-form.ts` (versions fixed on submit, TB3)                                             |
+| Order response     | `order.mapper.ts`                                                                                                                   |
 
 ## Patterns to follow
 
@@ -65,13 +66,13 @@ Order code is in `src/modules/orders/`:
 - **Permissions:** put `@RequirePermissions` or `@RequireAnyPermission` on every route. Permissions decide what a role can do; scope decides which records.
 - **Input:** a DTO class with class-validator. Unknown fields are rejected.
 - **Responses:** return plain data. The interceptor wraps it as `{ success, data, message?, meta? }`. Return `Paged` for lists. File downloads must skip this wrapper (B2).
-- **Dates** are `YYYY-MM-DD` strings. "Today" is taken in UTC. **Money** is in whole cents.
+- **Dates** are `YYYY-MM-DD` strings. "Today" is the date at the order's location: use `todayIn` or `CompanyCalendarService.today`, not UTC (signer licence dates still use UTC). Pass the company's `closed` days to every business-day sum. **Money** is in whole cents.
 - **Shared types:** a change to `src/contracts/` must be made in the frontend's `types/` in the same piece of work.
 
 ## Rules that must hold
 
 - Synthetic patients only. The hosting has no BAA.
-- Never log names, answers, diagnoses or request bodies. Log IDs. Audit text holds field names, not values.
+- Never log names, answers, diagnoses or request bodies. Log IDs. Audit text holds field names, not values. The one exception is company deadlines, closed days and time zones, which record the old and new value (DL8).
 - Never commit passwords, keys or `.env` files, or put a real value in an example or API doc.
 - One technician has one patient per session. Keep both the slot lock and the unique index `UQ_appointment_technician_slot`.
 - Every test must be covered or self-pay before an order is confirmed.

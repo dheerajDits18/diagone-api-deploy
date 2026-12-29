@@ -35,13 +35,13 @@ This document says what the four demo flows must do, and how to check each one. 
 
 Diagone is sold to companies such as Topple that provide vestibular diagnosis to clinics (Anirudh, 22 Dec). That company is the **operator**. The **practice** is the clinic that refers the patient.
 
-| Role         | Works for | Sees                             |
-| ------------ | --------- | -------------------------------- |
-| Clinic staff | Practice  | Their practice's orders          |
-| Operations   | Operator  | All orders                       |
-| Technician   | Operator  | Visits assigned to them          |
-| Doctor       | Practice  | Their practice's orders `[CODE]` |
-| Lab specialist | Operator | Orders at their Diagone locations (L2) |
+| Role           | Works for | Sees                                   |
+| -------------- | --------- | -------------------------------------- |
+| Clinic staff   | Practice  | Their practice's orders                |
+| Operations     | Operator  | All orders                             |
+| Technician     | Operator  | Visits assigned to them                |
+| Doctor         | Practice  | Their practice's orders `[CODE]`       |
+| Lab specialist | Operator  | Orders at their Diagone locations (L2) |
 
 | ID  | Requirement                                                                                                               | How to check                                                                                              | API today                                      |
 | --- | ------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
@@ -70,7 +70,7 @@ Diagone is sold to companies such as Topple that provide vestibular diagnosis to
 
 **Required:** patient, provider, at least one test, at least one ICD-10 code, location, date and time, demographics document, insurance card. Self-pay patients do not need an insurance card `[CODE]`. Hearing test and office notes are optional.
 
-**Rules** `[CODE]`**:** five times a day, business days only, at least 3 business days ahead. An unconfirmed hold is released 1 business day before the visit, at 17:00 UTC.
+**Rules** `[CODE]`**:** five times a day, business days only, and no sooner than the company's booking notice (3 business days by default). An unconfirmed hold is released 1 business day before the visit by default, at 5:00 PM at the location. The company owner can change these (section 7b).
 
 ## 5. Flow 2: Confirm and assign
 
@@ -138,14 +138,14 @@ Use the same required fields in the API `[GUESS]`. **For a clinician:** the CST 
 
 **Who signs: the lab's own specialist** (Added 28 Dec 2026, Anirudh.)
 
-| ID  | Requirement |
-| --- | ----------- |
-| L1  | Each Diagone location chooses who signs its test reports: the referring doctor (the default, as before) or the lab's own specialist. A company admin (`practice:admin`) changes it. A report keeps the signer it had when its results were first submitted. |
-| L2  | The lab specialist (built-in role, location scope, permission `report:sign_lab`) reads the results and signs the reports at their locations. Where the lab signs, the referring doctor cannot write or sign the report, and does not see the unsigned draft. |
-| L3  | The specialist signs only with a valid licence on their account: profession (audiologist or physician), number, state and expiry date, not expired. The licence is part of the signed content and shows under the signature on the PDF. The signer's name comes from the account. |
-| L4  | In a technician-run lab, the person who ran the test (submitted the results, or was the booked technician) cannot write or sign its report. An audiologist who ran the test can. |
+| ID  | Requirement                                                                                                                                                                                                                                                                                                                                         |
+| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| L1  | Each Diagone location chooses who signs its test reports: the referring doctor (the default, as before) or the lab's own specialist. A company admin (`practice:admin`) changes it. A report keeps the signer it had when its results were first submitted.                                                                                         |
+| L2  | The lab specialist (built-in role, location scope, permission `report:sign_lab`) reads the results and signs the reports at their locations. Where the lab signs, the referring doctor cannot write or sign the report, and does not see the unsigned draft.                                                                                        |
+| L3  | The specialist signs only with a valid licence on their account: profession (audiologist or physician), number, state and expiry date, not expired. The licence is part of the signed content and shows under the signature on the PDF. The signer's name comes from the account.                                                                   |
+| L4  | In a technician-run lab, the person who ran the test (submitted the results, or was the booked technician) cannot write or sign its report. An audiologist who ran the test can.                                                                                                                                                                    |
 | L5  | Before signing, the specialist can send tests back to the technician with a reason, the same "Send back" the referring doctor uses (TB5). The order returns to testing, the technician sees the reason, corrects those tests and submits again. Only orders with the per-test report have "Send back"; orders placed before it keep the fixed form. |
-| L6  | Once the specialist has signed, the referring doctor sees the signed report and can add their own diagnosis as a separate entry. The signed report and its PDF never change, and an entry is never edited. |
+| L6  | Once the specialist has signed, the referring doctor sees the signed report and can add their own diagnosis as a separate entry. The signed report and its PDF never change, and an entry is never edited.                                                                                                                                          |
 
 Refused attempts (wrong signer, invalid licence, ran the test) are recorded under N7.
 
@@ -184,16 +184,41 @@ Added 28 Dec 2026 (Anirudh). Built in steps; the last column says what works now
 
 **Not in this phase:** invitation email, owner screens for users and roles (owners use the API until then), a per-company order prefix (C11), deleting a company, moving a user between companies.
 
+## 7b. Company deadlines
+
+Added 29 Dec 2026, Anirudh. Each company sets its own deadlines. This replaces the fixed values in the older documents. All numbers are business days: no weekends, shared holidays or the company's own closed days.
+
+| Setting                    | Default | Limits                                       |
+| -------------------------- | ------- | -------------------------------------------- |
+| Verify insurance within    | 1       | 1 to 3 after the request                     |
+| Release unconfirmed visits | 1       | 1 to 3 before the visit                      |
+| Report due within          | 2       | 1 to 10 after the results are submitted      |
+| Show "due soon"            | 1       | 0 (off) to one less than the report due days |
+
+Two values follow from these and are not set by hand. The **decision deadline** is one day before the release. The **booking notice** is verify + release + 1, so 3 by default.
+
+| ID  | Requirement                                                                                                                                                                                | How to check                                                     | API today |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------- | --------- |
+| DL1 | Only the company owner sees and changes the settings, on the Settings tab of Company profile. A custom role with the same permission is refused, and the refusal is recorded.              | Open it as the owner; call the route as operations               | Yes       |
+| DL2 | A value outside its limits is refused. The new booking notice shows before saving.                                                                                                         | Send a release of 4 days; change the release on the screen       | Yes       |
+| DL3 | A change never moves a date already set on an order. If staff move a visit, its new dates use the current settings.                                                                        | Change every setting; open an older order                        | Yes       |
+| DL4 | Deadlines are at 5:00 PM in the location's time zone, and "today" is the date there. The owner sets each location's zone. A new location gets its state's zone.                            | Compare an order in Texas with one in New York                   | Yes       |
+| DL5 | The owner can close extra days. If a day has visits, the owner sees the order numbers and must confirm. The visits stay booked.                                                            | Close a day that has a visit                                     | Yes       |
+| DL6 | A visit on a closed day shows "Booked on a closed day" to operations and technicians. The day stays on the operations schedule and takes no new visits.                                    | Open the orders list and the schedule                            | Yes       |
+| DL7 | A report waiting for its signature shows "due soon" from its warning date, to doctors, lab specialists and operations, and "overdue" after its due date. On screen only: no email is sent. | Read the list on the warning date and the day after the due date | Yes       |
+| DL8 | Every change records who made it, when, and the old and new values. The owner sees this history on the Settings tab.                                                                       | Change a value; read the history                                 | Yes       |
+| DL9 | One company's settings and closed days never affect another company.                                                                                                                       | Close a day in company A; book it in company B                   | Yes       |
+
 ## 8. Requirements for every flow
 
-| ID  | Requirement                                                                                                    |
-| --- | -------------------------------------------------------------------------------------------------------------- |
-| N1  | Every screen has loading, empty and error states. An error says what to do and keeps what the user typed.      |
-| N2  | A button cannot be pressed again while its action is running.                                                  |
-| N3  | No patient or order data is kept in the browser's storage.                                                     |
-| N4  | Each change to an order, and each opening of an order or file, is recorded in the audit log with who and when. |
-| N5  | Logs hold IDs, not patient details.                                                                            |
-| N6  | The four flows work in current Chrome and Edge on a laptop, and flow 3 on a tablet. `[GUESS]`                  |
+| ID  | Requirement                                                                                                                                                                                                                                                                                                                             |
+| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| N1  | Every screen has loading, empty and error states. An error says what to do and keeps what the user typed.                                                                                                                                                                                                                               |
+| N2  | A button cannot be pressed again while its action is running.                                                                                                                                                                                                                                                                           |
+| N3  | No patient or order data is kept in the browser's storage.                                                                                                                                                                                                                                                                              |
+| N4  | Each change to an order, and each opening of an order or file, is recorded in the audit log with who and when.                                                                                                                                                                                                                          |
+| N5  | Logs hold IDs, not patient details.                                                                                                                                                                                                                                                                                                     |
+| N6  | The four flows work in current Chrome and Edge on a laptop, and flow 3 on a tablet. `[GUESS]`                                                                                                                                                                                                                                           |
 | N7  | Refused access (a screen, a route, a record outside the caller's scope) and refused signing are recorded, even when the action is rolled back, and appear in the activity list with who, what and when (with the time zone). Activity text shows company and user names, not IDs, and no patient details. (Added 28 Dec 2026, Anirudh.) |
 
 ## 9. Acceptance test: 8 January and demo day

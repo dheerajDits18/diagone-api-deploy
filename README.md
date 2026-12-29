@@ -4,15 +4,15 @@ Backend for the Diagone portal frontend (`../frontend`). It serves the same doma
 
 ## Stack
 
-| Concern | Choice |
-| --- | --- |
-| Framework | NestJS 12, TypeScript (strict), Node 22.12+ |
-| Database | PostgreSQL 16 with TypeORM 1.x (migrations, no `synchronize`) |
-| Auth | JWT access token (15 min, HS256) + opaque rotating refresh token (12 h) via Passport |
+| Concern    | Choice                                                                                              |
+| ---------- | --------------------------------------------------------------------------------------------------- |
+| Framework  | NestJS 12, TypeScript (strict), Node 22.12+                                                         |
+| Database   | PostgreSQL 16 with TypeORM 1.x (migrations, no `synchronize`)                                       |
+| Auth       | JWT access token (15 min, HS256) + opaque rotating refresh token (12 h) via Passport                |
 | Validation | class-validator / class-transformer, global `ValidationPipe` (whitelist, forbid unknown, transform) |
-| Docs | Swagger UI at **http://localhost:4000/api/docs** |
-| Security | helmet, CORS allow-list, rate limiting (@nestjs/throttler), request ids, login lockout |
-| Tests | Vitest (unit) + Vitest/Supertest end-to-end against a real Postgres |
+| Docs       | Swagger UI at **http://localhost:4000/api/docs**                                                    |
+| Security   | helmet, CORS allow-list, rate limiting (@nestjs/throttler), request ids, login lockout              |
+| Tests      | Vitest (unit) + Vitest/Supertest end-to-end against a real Postgres                                 |
 
 ## Quick start
 
@@ -30,34 +30,43 @@ npm run start:dev                    # http://localhost:4000
 
 Production: `npm run build && npm run migration:run && npm run start:prod`. Seeding is refused when `NODE_ENV=production`.
 
-
 ## Response format
 
 Every JSON response is wrapped:
 
 ```json
-{ "success": true, "data": { }, "message": "optional", "meta": { "total": 120, "limit": 25, "offset": 0 } }
+{
+  "success": true,
+  "data": {},
+  "message": "optional",
+  "meta": { "total": 120, "limit": 25, "offset": 0 }
+}
 ```
 
 `meta` appears on paginated lists (`?limit=&offset=`). Errors:
 
 ```json
-{ "success": false, "data": null, "message": "Readable text", "error": { "code": "ORDER_INVALID_STATE", "details": { }, "requestId": "…" } }
+{
+  "success": false,
+  "data": null,
+  "message": "Readable text",
+  "error": { "code": "ORDER_INVALID_STATE", "details": {}, "requestId": "…" }
+}
 ```
 
 Codes include `VALIDATION_FAILED`, `UNAUTHENTICATED`, `FORBIDDEN`, `NOT_FOUND`, `CONFLICT_UNIQUE`, `IN_USE`, `ROLE_PROTECTED`, `ORDER_INVALID_STATE`, `SLOT_UNAVAILABLE`, `HOLD_EXPIRED`, `INSURANCE_NOT_VERIFIED`, `TECHNICIAN_NOT_ELIGIBLE`, `TESTS_NOT_RESOLVED`, `SIGNATURES_MISSING`, `DOCUMENT_LOCKED`, `DUPLICATE_ORDER`, `RATE_LIMITED`.
 
 ## Authentication
 
-| Endpoint | Purpose |
-| --- | --- |
-| `POST /auth/login` | `{ email, password }` → `{ accessToken, accessTokenExpiresAt, refreshToken, refreshTokenExpiresAt, profile }`. 5 failures lock the account for 15 minutes. |
-| `POST /auth/refresh` | `{ refreshToken }` → new pair. Reusing an old refresh token revokes the whole token family. |
-| `POST /auth/logout` | Revokes the refresh token. |
-| `GET /auth/me` | Profile, role, permissions and data scope. |
-| `POST /auth/forgot-password`, `POST /auth/reset-password` | Reset flow (link is logged outside production; plug in your mailer in `NotifyService`). |
-| `POST /auth/change-password` | Signed-in change. |
-| `POST /auth/impersonate/:userId` | Super Admin only: 30-minute token as another user, audited. |
+| Endpoint                                                  | Purpose                                                                                                                                                    |
+| --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /auth/login`                                        | `{ email, password }` → `{ accessToken, accessTokenExpiresAt, refreshToken, refreshTokenExpiresAt, profile }`. 5 failures lock the account for 15 minutes. |
+| `POST /auth/refresh`                                      | `{ refreshToken }` → new pair. Reusing an old refresh token revokes the whole token family.                                                                |
+| `POST /auth/logout`                                       | Revokes the refresh token.                                                                                                                                 |
+| `GET /auth/me`                                            | Profile, role, permissions and data scope.                                                                                                                 |
+| `POST /auth/forgot-password`, `POST /auth/reset-password` | Reset flow (link is logged outside production; plug in your mailer in `NotifyService`).                                                                    |
+| `POST /auth/change-password`                              | Signed-in change.                                                                                                                                          |
+| `POST /auth/impersonate/:userId`                          | Super Admin only: 30-minute token as another user, audited.                                                                                                |
 
 Send `Authorization: Bearer <accessToken>` on every other call.
 
@@ -71,30 +80,30 @@ Roles and permissions live in the database (`role`, `permission`, `role_permissi
 - A user's permissions are re-read on every request, so changes take effect immediately without a new login.
 - A role still assigned to users cannot be deleted (`409 IN_USE`); built-in roles are protected (`409 ROLE_PROTECTED`).
 
-| Endpoint | Permission |
-| --- | --- |
-| `GET /roles`, `GET /roles/:key` | any signed-in user |
-| `POST /roles`, `PATCH /roles/:key`, `PUT /roles/:key/permissions`, `DELETE /roles/:key` | `role:manage` |
-| `GET /permissions` | any signed-in user |
-| `POST /permissions`, `PATCH /permissions/:key`, `DELETE /permissions/:key` | `role:manage` |
-| Users and user groups (`/users`, `/user-groups`, `/role-matrix`) | `user:manage` |
+| Endpoint                                                                                | Permission         |
+| --------------------------------------------------------------------------------------- | ------------------ |
+| `GET /roles`, `GET /roles/:key`                                                         | any signed-in user |
+| `POST /roles`, `PATCH /roles/:key`, `PUT /roles/:key/permissions`, `DELETE /roles/:key` | `role:manage`      |
+| `GET /permissions`                                                                      | any signed-in user |
+| `POST /permissions`, `PATCH /permissions/:key`, `DELETE /permissions/:key`              | `role:manage`      |
+| Users and user groups (`/users`, `/user-groups`, `/role-matrix`)                        | `user:manage`      |
 
 ## Endpoint map (prefix `/api/v1`)
 
-| Area | Endpoints |
-| --- | --- |
-| Dashboard | `GET dashboard/summary` |
-| Orders | `GET/POST orders`, `GET/PATCH orders/:id`, `POST orders/:id/submit`, `/cancel`, `/notes`, `/documents` (upload, download, delete), `PUT orders/:id/tests/:otId/insurance`, `PUT orders/:id/insurance`, `POST orders/:id/self-pay`, `PUT orders/:id/call-confirmed` |
-| Scheduling | `GET scheduling/suggestions`, `GET scheduling/availability`, `GET scheduling/calendar`, `GET orders/:id/eligible-technicians`, `POST orders/:id/confirm`, `POST orders/:id/move`, `GET/POST slot-configs` |
-| Testing | `POST orders/:id/start`, `/no-show`, `PUT orders/:id/medical-history`, `PUT orders/:id/testing-signatures`, `POST orders/:id/tests/:otId/outcome`, `POST/DELETE orders/:id/tests/:otId/result-files`, `POST orders/:id/skip-undone`, `POST orders/:id/submit-results` |
-| Reports | `PUT orders/:id/report`, `POST orders/:id/report/finalize`, `POST orders/:id/report/deliveries/:id/resend` |
-| Intake (fax/email) | `GET/POST intake`, `GET/PATCH/DELETE intake/:id`, `POST intake/:id/convert` |
-| Patients | `GET/POST patients`, `GET/PATCH patients/:id` |
-| Practices | `GET/POST practices`, `GET/PATCH practices/:id`, locations, contacts, panel, bundles, documents, `GET/POST providers` |
-| Reference data | `GET reference` (tests, ICD-10, question sets, locations, technicians, settings), plus admin writes |
-| Billing | `GET/POST invoices`, `GET invoices/:id`, `PATCH invoices/:id/status`, `GET invoices/:id/export` (CSV), `GET orders/:id/superbill` |
-| Comms | notifications, tasks, message threads |
-| Audit | `GET audit`, `GET orders/:id/activity` |
+| Area               | Endpoints                                                                                                                                                                                                                                                             |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Dashboard          | `GET dashboard/summary`                                                                                                                                                                                                                                               |
+| Orders             | `GET/POST orders`, `GET/PATCH orders/:id`, `POST orders/:id/submit`, `/cancel`, `/notes`, `/documents` (upload, download, delete), `PUT orders/:id/tests/:otId/insurance`, `PUT orders/:id/insurance`, `POST orders/:id/self-pay`, `PUT orders/:id/call-confirmed`    |
+| Scheduling         | `GET scheduling/suggestions`, `GET scheduling/availability`, `GET scheduling/calendar`, `GET orders/:id/eligible-technicians`, `POST orders/:id/confirm`, `POST orders/:id/move`, `GET/POST slot-configs`                                                             |
+| Testing            | `POST orders/:id/start`, `/no-show`, `PUT orders/:id/medical-history`, `PUT orders/:id/testing-signatures`, `POST orders/:id/tests/:otId/outcome`, `POST/DELETE orders/:id/tests/:otId/result-files`, `POST orders/:id/skip-undone`, `POST orders/:id/submit-results` |
+| Reports            | `PUT orders/:id/report`, `POST orders/:id/report/finalize`, `POST orders/:id/report/deliveries/:id/resend`                                                                                                                                                            |
+| Intake (fax/email) | `GET/POST intake`, `GET/PATCH/DELETE intake/:id`, `POST intake/:id/convert`                                                                                                                                                                                           |
+| Patients           | `GET/POST patients`, `GET/PATCH patients/:id`                                                                                                                                                                                                                         |
+| Practices          | `GET/POST practices`, `GET/PATCH practices/:id`, locations, contacts, panel, bundles, documents, `GET/POST providers`                                                                                                                                                 |
+| Reference data     | `GET reference` (tests, ICD-10, question sets, locations, technicians, settings), plus admin writes                                                                                                                                                                   |
+| Billing            | `GET/POST invoices`, `GET invoices/:id`, `PATCH invoices/:id/status`, `GET invoices/:id/export` (CSV), `GET orders/:id/superbill`                                                                                                                                     |
+| Comms              | notifications, tasks, message threads                                                                                                                                                                                                                                 |
+| Audit              | `GET audit`, `GET orders/:id/activity`                                                                                                                                                                                                                                |
 
 Training endpoints are deferred from the MVP and are not registered by the API in this branch.
 
@@ -113,20 +122,20 @@ Before real PHI: run behind TLS, use a managed Postgres with encryption at rest,
 
 ## Booking rules
 
-Holds and capacity follow the low-level design: a submitted portal order places a hold on its window (verify insurance within 1 business day, decide 2 business days before, auto-release 1 business day before at 17:00 UTC). Capacity per window is free skilled technicians minus unassigned holds, guarded by Postgres advisory locks, and a unique index prevents double-booking a technician. The `HoldSweeper` cron runs every minute (only where `RUN_SCHEDULER=true`).
+Holds and capacity follow the low-level design: a submitted portal order places a hold on its window (by default: verify insurance within 1 business day, decide 2 business days before, auto-release 1 business day before, at 5:00 PM at the location; each company's owner can change these with `/company/deadlines`). Capacity per window is free skilled technicians minus unassigned holds, guarded by Postgres advisory locks, and a unique index prevents double-booking a technician. The `HoldSweeper` cron runs every minute (only where `RUN_SCHEDULER=true`).
 
 ## Scripts
 
-| Script | Does |
-| --- | --- |
-| `npm run start:dev` | Watch mode |
-| `npm run build` / `start:prod` | Compile to `dist/` and run |
-| `npm run migration:run` / `migration:revert` | Apply or roll back migrations |
-| `npm run migration:generate -- src/database/migrations/Name` | Diff entities into a new migration |
-| `npm run seed` / `seed:reset` | Load demo data (reset wipes first) |
-| `npm test` | Unit tests |
-| `npm run test:e2e` | End-to-end tests; creates and reseeds `diagone_test` (override with `TEST_DATABASE_URL`). The DB user needs `CREATEDB` the first time. |
-| `npm run typecheck` | `tsc --noEmit` |
+| Script                                                       | Does                                                                                                                                   |
+| ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm run start:dev`                                          | Watch mode                                                                                                                             |
+| `npm run build` / `start:prod`                               | Compile to `dist/` and run                                                                                                             |
+| `npm run migration:run` / `migration:revert`                 | Apply or roll back migrations                                                                                                          |
+| `npm run migration:generate -- src/database/migrations/Name` | Diff entities into a new migration                                                                                                     |
+| `npm run seed` / `seed:reset`                                | Load demo data (reset wipes first)                                                                                                     |
+| `npm test`                                                   | Unit tests                                                                                                                             |
+| `npm run test:e2e`                                           | End-to-end tests; creates and reseeds `diagone_test` (override with `TEST_DATABASE_URL`). The DB user needs `CREATEDB` the first time. |
+| `npm run typecheck`                                          | `tsc --noEmit`                                                                                                                         |
 
 ## Project layout
 

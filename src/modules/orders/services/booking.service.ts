@@ -9,8 +9,9 @@ import type { CalendarSession, SlotConfig } from '../../../contracts/domain';
 import type { AuthUser } from '../../../common/auth-user';
 import { badRequest, conflict, notFound } from '../../../common/errors';
 import { newId } from '../../../common/utils/ids';
-import { computeHold } from '../../../common/utils/scheduling';
+import { assertHoldLasts, computeHold } from '../../../common/utils/scheduling';
 import { AuditService } from '../../../core/audit.service';
+import { CompanyCalendarService } from '../../../core/company-calendar.service';
 import { NotifyService } from '../../../core/notify.service';
 import {
   AppointmentEntity,
@@ -38,6 +39,7 @@ export class BookingService {
     private readonly audit: AuditService,
     private readonly notify: NotifyService,
     private readonly access: AccessPolicyService,
+    private readonly calendars: CompanyCalendarService,
   ) {}
 
   /** Free, skilled technicians for an order's requested window (operator confirm screen). */
@@ -187,6 +189,14 @@ export class BookingService {
           { from: order.status },
         );
       }
+      const calendar = await this.calendars.load(m, order.companyId, {
+        lock: true,
+      });
+      const hold = computeHold(date, {
+        ...calendar,
+        timeZone: await this.calendars.timeZone(m, order.diagoneLocationId),
+      });
+      assertHoldLasts(hold);
       await this.availability.lockWindow(
         m,
         order.diagoneLocationId,
@@ -199,6 +209,7 @@ export class BookingService {
         order.tests.map((t) => t.testId),
         date,
         windowId,
+        calendar.closed,
         order.id,
       );
       if (cap <= 0)
@@ -231,7 +242,7 @@ export class BookingService {
           id: order.hold?.id ?? newId(),
           orderId: order.id,
           status: 'active',
-          ...computeHold(date),
+          ...hold,
         },
         ['orderId'],
       );
