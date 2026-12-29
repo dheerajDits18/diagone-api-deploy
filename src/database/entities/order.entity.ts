@@ -24,6 +24,7 @@ import type {
   Icd10Code,
   InsuranceResult,
   NextStep,
+  OrderWarning,
   OrderSource,
   ReportSigner,
   SignerLicence,
@@ -200,6 +201,7 @@ export class OrderEntity {
   /** For the caller the order was loaded for. */
   signerCheck?: SignerCheck | null;
   nextStep?: NextStep;
+  warnings?: OrderWarning[];
 }
 
 @Entity('order_test')

@@ -1,17 +1,29 @@
 import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { DataSource, In } from 'typeorm';
+import { DataSource, In, type EntityManager } from 'typeorm';
 import {
   AccessPolicyService,
   companyKey,
 } from '../../../core/access-policy.service';
-import type { CalendarSession, SlotConfig } from '../../../contracts/domain';
+import type {
+  CalendarSession,
+  MoveToTodayOptions,
+  SlotConfig,
+} from '../../../contracts/domain';
+import { isBusinessDay } from '../../../common/utils/dates';
 import type { AuthUser } from '../../../common/auth-user';
 import { badRequest, conflict, notFound } from '../../../common/errors';
 import { newId } from '../../../common/utils/ids';
-import { assertHoldLasts, computeHold } from '../../../common/utils/scheduling';
+import {
+  assertHoldLasts,
+  computeHold,
+  TIME_WINDOWS,
+} from '../../../common/utils/scheduling';
 import { AuditService } from '../../../core/audit.service';
-import { CompanyCalendarService } from '../../../core/company-calendar.service';
+import {
+  CompanyCalendarService,
+  type CompanyCalendar,
+} from '../../../core/company-calendar.service';
 import { NotifyService } from '../../../core/notify.service';
 import {
   AppointmentEntity,
@@ -278,6 +290,120 @@ export class BookingService {
     return toOrderDto(await this.store.load(this.ds.manager, user, orderId));
   }
 
+  /** Who is free today in each window, for a confirmed visit booked on another day (NS11). */
+  async moveToTodayOptions(
+    user: AuthUser,
+    orderId: string,
+  ): Promise<MoveToTodayOptions> {
+    const m = this.ds.manager;
+    const order = await this.store.load(m, user, orderId);
+    const calendar = await this.calendars.load(m, order.companyId);
+    const { appt, today } = await this.assertMovableToToday(m, order, calendar);
+    const windows = await Promise.all(
+      TIME_WINDOWS.map(async (w) => ({
+        windowId: w.id,
+        technicians: (
+          await this.availability.freeTechnicians(
+            m,
+            order.diagoneLocationId,
+            order.tests.map((t) => t.testId),
+            today,
+            w.id,
+            order.id,
+          )
+        ).map(({ id, name }) => ({ id, name })),
+      })),
+    );
+    return {
+      date: today,
+      windowId: appt.windowId,
+      technicianId: appt.technicianId,
+      windows,
+    };
+  }
+
+  /**
+   * NS11: the patient is here on another day than the booked one. The visit stays confirmed, and the
+   * patient call, the time and the technician are kept unless another time or technician is given.
+   */
+  async moveToToday(
+    user: AuthUser,
+    orderId: string,
+    pick: { windowId?: string; technicianId?: string },
+  ): Promise<OrderDto> {
+    await this.ds.transaction(async (m) => {
+      const order = await this.store.load(m, user, orderId, { lock: true });
+      const calendar = await this.calendars.load(m, order.companyId, {
+        lock: true,
+      });
+      const { appt, today } = await this.assertMovableToToday(
+        m,
+        order,
+        calendar,
+      );
+      const windowId = pick.windowId ?? appt.windowId;
+      const technicianId = pick.technicianId ?? appt.technicianId!;
+      await this.availability.lockWindow(
+        m,
+        order.diagoneLocationId,
+        today,
+        windowId,
+      );
+      await this.assertTechnicianFree(m, order, technicianId, today, windowId);
+      await m
+        .getRepository(AppointmentEntity)
+        .update(appt.id, { date: today, windowId, technicianId });
+      await this.store.touch(m, order);
+      await this.store.pushHistory(m, order, 'rescheduled', user, {
+        date: today,
+        windowId,
+      });
+      await this.audit.log(
+        user,
+        {
+          category: 'booking',
+          action: 'Moved to today',
+          detail: `From ${appt.date} ${appt.windowId} to ${today} ${windowId}. ${technicianId === appt.technicianId ? 'Same technician.' : 'Another technician assigned.'}`,
+          entityId: order.id,
+        },
+        m,
+      );
+      await this.notify.notify(
+        m,
+        ['clinic', 'doctor', 'technician'],
+        'Appointment moved to today',
+        `${order.orderNumber} moved to ${today}.`,
+        `order-${order.id}`,
+        order.id,
+      );
+    });
+    return toOrderDto(await this.store.load(this.ds.manager, user, orderId));
+  }
+
+  private async assertMovableToToday(
+    m: EntityManager,
+    order: OrderEntity,
+    calendar: CompanyCalendar,
+  ): Promise<{ appt: AppointmentEntity; today: string }> {
+    const appt = order.appointment;
+    if (order.status !== 'scheduled' || !appt)
+      throw conflict(
+        'ORDER_INVALID_STATE',
+        'Only a confirmed visit that has not started can move to today.',
+        { from: order.status },
+      );
+    const today = await this.calendars.today(m, order.diagoneLocationId);
+    if (appt.date === today)
+      throw conflict('ORDER_INVALID_STATE', 'This visit is already today.');
+    if (!isBusinessDay(today, calendar.closed))
+      throw conflict(
+        'ORDER_INVALID_STATE',
+        'Today is a closed day, so no visit can be moved to it.',
+        { today },
+      );
+    return { appt, today };
+  }
+
   /**
    * Technician sessions (assigned appointments) for a location and date range. Scoped like the
    * order list: practice users see their practice's sessions, technicians their own (A2, SA4).
@@ -395,7 +521,7 @@ export class BookingService {
   }
 
   private async assertTechnicianFree(
-    m: import('typeorm').EntityManager,
+    m: EntityManager,
     order: OrderEntity,
     technicianId: string,
     date: string,

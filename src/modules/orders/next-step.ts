@@ -50,6 +50,7 @@ const ACTIONS: Record<StepAction, { label: string; needs: Permission[] }> = {
     needs: ['insurance:verify'],
   },
   move_visit: { label: 'Move visit', needs: ['booking:confirm'] },
+  move_to_today: { label: 'Move to today', needs: ['booking:confirm'] },
   cancel_order: {
     label: 'Cancel order',
     needs: ['order:cancel', 'order:create'],
@@ -83,7 +84,7 @@ const WHO = {
   lab_specialist: 'Lab specialist',
 } as const;
 
-function mayWriteReport(kind: ReportSigner, ctx: StepContext): boolean {
+export function mayWriteReport(kind: ReportSigner, ctx: StepContext): boolean {
   if (kind === 'referring_doctor')
     return hasPermission(ctx.user, 'report:diagnose');
   // With an invalid licence a specialist may still write the draft (L3).
@@ -92,6 +93,12 @@ function mayWriteReport(kind: ReportSigner, ctx: StepContext): boolean {
     ctx.signerCheck?.code !== 'SIGNER_NOT_ALLOWED'
   );
 }
+
+/** The buttons among these that the caller's permissions allow. */
+export const offered = (user: AuthUser, actions: StepAction[]) =>
+  actions
+    .filter((a) => ACTIONS[a].needs.some((p) => hasPermission(user, p)))
+    .map((key) => ({ key, label: ACTIONS[key].label }));
 
 export function nextStepOf(o: StepOrder, ctx: StepContext): NextStep {
   const step = (
@@ -103,9 +110,7 @@ export function nextStepOf(o: StepOrder, ctx: StepContext): NextStep {
     code,
     title,
     who,
-    actions: actions
-      .filter((a) => ACTIONS[a].needs.some((p) => hasPermission(ctx.user, p)))
-      .map((key) => ({ key, label: ACTIONS[key].label })),
+    actions: offered(ctx.user, actions),
   });
 
   switch (o.status) {
@@ -232,6 +237,8 @@ function scheduled(o: StepOrder, ctx: StepContext, step: Step): NextStep {
       'wait_for_visit',
       `Wait for the visit on ${usDate(date)}`,
       WHO.technician,
+      // For a patient who comes early: the visit can start only on its own day (NS11).
+      'move_to_today',
     );
   if (date < ctx.today)
     return step(
@@ -239,6 +246,7 @@ function scheduled(o: StepOrder, ctx: StepContext, step: Step): NextStep {
       'Move the visit or record a no-show: its day has passed',
       `${WHO.operations} or technician`,
       'move_visit',
+      'move_to_today',
       'record_no_show',
     );
   return step(

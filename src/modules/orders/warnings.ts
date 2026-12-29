@@ -1,0 +1,93 @@
+import type { OrderWarning, StepAction } from '../../contracts/domain';
+import { hasPermission } from '../../common/auth-user';
+import { usDate } from '../../common/utils/dates';
+import type { OrderEntity } from '../../database/entities';
+import {
+  mayWriteReport,
+  offered,
+  type StepContext,
+  type StepOrder,
+} from './next-step';
+
+/**
+ * What is wrong with an order now, for the caller (NS8 to NS10). Fixed rules, worked out on each read by
+ * `OrderStore`, beside the next step. Pure. A warning goes to the people who can fix it, and to
+ * operations. It blocks nothing by itself.
+ */
+
+export type WarningOrder = StepOrder & Pick<OrderEntity, 'reportDueStatus'>;
+
+export interface WarningContext extends StepContext {
+  /** The order was opened on its own. A list never warns about visits that are only still to come. */
+  isOpened: boolean;
+}
+
+export function warningsOf(
+  o: WarningOrder & Pick<OrderEntity, 'reportDueDate'>,
+  ctx: WarningContext,
+): OrderWarning[] {
+  return [reportWarning(o, ctx), visitWarning(o, ctx)].filter((w) => !!w);
+}
+
+const isOperations = (ctx: StepContext) =>
+  hasPermission(ctx.user, 'booking:confirm');
+
+/** From the saved warning date until the report is signed, also while the technician corrects results. */
+function reportWarning(
+  o: WarningOrder & Pick<OrderEntity, 'reportDueDate'>,
+  ctx: WarningContext,
+): OrderWarning | null {
+  if (!o.reportDueStatus || !o.reportDueDate) return null;
+  const isSentBack =
+    o.status === 'test_in_progress' || o.status === 'test_performed';
+  let action: StepAction[] = [];
+  if (isSentBack) action = ['correct_results'];
+  else if (mayWriteReport(o.report?.signerKind ?? 'referring_doctor', ctx))
+    action = ['write_report'];
+  const actions = offered(ctx.user, action);
+  if (!actions.length && !isOperations(ctx)) return null;
+  const day = usDate(o.reportDueDate);
+  return o.reportDueStatus === 'overdue'
+    ? {
+        code: 'report_late',
+        title: `The report is late: it was due on ${day}`,
+        actions,
+      }
+    : {
+        code: 'report_due_soon',
+        title:
+          o.reportDueDate === ctx.today
+            ? 'The report is due today'
+            : `The report is due soon, on ${day}`,
+        actions,
+      };
+}
+
+function visitWarning(
+  o: WarningOrder,
+  ctx: WarningContext,
+): OrderWarning | null {
+  const date = o.appointment?.date;
+  if (o.status !== 'scheduled' || !date || date === ctx.today) return null;
+  const isTechnician = hasPermission(ctx.user, 'testing:perform');
+  if (date < ctx.today)
+    return isTechnician || isOperations(ctx)
+      ? {
+          code: 'visit_not_today',
+          title: `The visit was booked for ${usDate(date)}, and that day has passed`,
+          actions: offered(ctx.user, [
+            'move_visit',
+            'move_to_today',
+            'record_no_show',
+          ]),
+        }
+      : null;
+  // Only operations can move it, and their next step already offers that on every coming visit.
+  return ctx.isOpened && isTechnician && !isOperations(ctx)
+    ? {
+        code: 'visit_not_today',
+        title: `This visit is booked for ${usDate(date)}, not today. If the patient is here, ask operations to move it to today`,
+        actions: [],
+      }
+    : null;
+}

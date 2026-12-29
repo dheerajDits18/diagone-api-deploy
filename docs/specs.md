@@ -93,6 +93,7 @@ Read from the API code and the hosted documentation (`/api/docs`) on 22 Dec. I d
 | 2    | `PUT /orders/{id}/call-confirmed`                                                   | Patient called                                                                                        |
 | 2    | `POST /orders/{id}/move`                                                            | Change the held window                                                                                |
 | 2    | `GET /orders/{id}/eligible-technicians`, `POST /orders/{id}/confirm`                | Pick a technician; confirm                                                                            |
+| 2    | `GET /orders/{id}/move-to-today`, `POST /orders/{id}/move-to-today`                 | Move a confirmed visit to today (NS11)                                                                |
 | 3    | `POST /orders/{id}/start`                                                           | Check in and start                                                                                    |
 | 3    | `PUT /orders/{id}/medical-history`, `PUT /orders/{id}/testing-signatures`           | Medical history; patient and technician signatures                                                    |
 | 3    | `POST /orders/{id}/tests/{orderTestId}/outcome`, `.../result-files`                 | Outcome; result PDF                                                                                   |
@@ -148,7 +149,7 @@ Added 29 Dec 2026. What it must do is in [frd.md](frd.md), section 7c.
 - **Access:** as for the deadlines: `company:profile` and the built-in `company_owner` role. The company comes from the token.
 - **Where the times come from:** `patient_order.submitted_at` and `report.finalized_at`. The activity record is not read. Seeded orders have the times but no matching activity records.
 - **Counting:** a few queries, whatever the number of orders, all through `AccessPolicyService.scopeOrders`. They select no patient column. The code is `diagone-api/src/modules/companies/performance.service.ts`.
-- **Late:** "overdue" uses `reportDueStatus` with `todayIn` for the location, the same rule as the orders list. "Signed late" compares the date of signing at the location with `report_due_date`. "Waiting" is `pending_result` or `report_in_progress`. A location's time zone is read now, so changing it can change which past reports count as signed late.
+- **Late:** "overdue" uses `reportDueStatus` with `todayIn` for the location, the same rule as the orders list. "Signed late" compares the date of signing at the location with `report_due_date`. "Waiting" is every order with results submitted and no signature, also when they were sent back (`UNSIGNED_REPORT`). A location's time zone is read now, so changing it can change which past reports count as signed late.
 - **The old `/dashboard/summary`** stays closed (D4). Some of its queries mix companies, so nothing here uses it.
 - **Screen:** `diagone-frontend/features/dashboard/OwnerDashboard.tsx`. Times are in the viewer's time zone, which is shown.
 - **Home page (OP8):** `homeOf` in `diagone-frontend/lib/routes.ts` picks a role's first screen. The API still sends `dashboard` as every role's `home`; nothing was changed in the database.
@@ -169,6 +170,19 @@ Added 29 Dec 2026. What it must do is in [frd.md](frd.md), section 7d.
 - **Order page:** `diagone-frontend/features/orders/NextStepCard.tsx` shows the step and only decides where each button goes. It replaced the page's own banners and header buttons.
 - **Insurance after a change of tests (F1):** changing the tests of a submitted order sets `new` or `insurance_verified` again from the tests. `POST /orders/{id}/confirm` also checks every test itself, and answers `INSURANCE_NOT_VERIFIED`.
 - **Release:** API first, then the frontend. There is no migration.
+
+### Warnings and the visit day (NS8 to NS11)
+
+Added 29 Dec 2026.
+
+- **Response:** `warnings` on every order, in lists too: `code` (`report_due_soon`, `report_late`, `visit_not_today`), `title` and `actions`, like those of the next step. The list is empty when there is nothing this person should know.
+- **Rules:** `diagone-api/src/modules/orders/warnings.ts`, a pure function run by `OrderStore` beside the next step. It adds no query.
+- **Only on the opened order:** a technician's warning about a visit that is still to come. In a list, every coming visit would have it.
+- **Late:** `reportDueStatus` and `UNSIGNED_REPORT` (`common/utils/deadline-rules.ts`) are the one rule for the order, the lists and the owner's figures. Results sent back are included, because the due date stays.
+- **Start:** `POST /orders/{id}/start` answers `VISIT_NOT_TODAY` (409) on any other day, and `POST .../no-show` before the visit's day. History, signatures, outcomes and files need `test_in_progress`; before, the API took them from a scheduled visit too. A session that runs past midnight stays open.
+- **Move to today** (`booking:confirm`): `GET /orders/{id}/move-to-today` lists who is free today in each window. `POST` moves the visit; `windowId` and `technicianId` are optional and default to what is booked. The order stays `scheduled`, with its patient call and hold. `TECHNICIAN_NOT_ELIGIBLE` (409) when that technician is not free. Only for a confirmed visit, and not on a weekend, holiday or closed day.
+- **Order page:** warnings are above the next step in `NextStepCard.tsx`. A button that the next step already has is not shown twice.
+- **Release:** deploy the API and then the frontend soon after. With the old frontend a technician can still press "Start session" on the wrong day and gets the API's message. There is no migration.
 
 ### Lists of orders (NS7)
 

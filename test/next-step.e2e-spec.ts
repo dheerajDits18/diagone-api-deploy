@@ -99,6 +99,7 @@ describe('The next step of an order (e2e, NS1 to NS5)', () => {
       'visit_day_passed',
       'Operations or technician',
       'move_visit',
+      'move_to_today',
     ]);
     await move(todayIn(timeZone));
     expect(await step(o, 'tech')).toEqual([
@@ -234,6 +235,7 @@ describe('The next step of an order (e2e, NS1 to NS5)', () => {
         'results',
         'status',
         'tests',
+        'warnings',
       ].sort(),
     );
     const text = JSON.stringify(row);

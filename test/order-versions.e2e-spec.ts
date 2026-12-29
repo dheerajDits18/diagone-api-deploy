@@ -17,7 +17,7 @@ import {
 } from '../src/database/entities';
 import { seed } from '../src/database/seed';
 import { AuthService } from '../src/modules/auth/auth.service';
-import { ensureDatabase } from './support';
+import { ensureDatabase, onItsDay } from './support';
 
 const API = '/api/v1';
 const A = S('co_default');
@@ -319,7 +319,11 @@ describe('Orders keep their versions (e2e, TB3)', () => {
     await publish('cal', 'Calorics D', ['q2']);
     await turn('aht', false);
 
-    ok(await as('tech').post(`/orders/${o.id}/start`));
+    ok(
+      await onItsDay(app.get(DataSource), o.id, () =>
+        as('tech').post(`/orders/${o.id}/start`),
+      ),
+    );
     const signatures = [
       { signerName: 'E. Reyes', signerRole: 'patient', image: SIGNATURE_PNG },
       { signerName: 'x', signerRole: 'technician', image: SIGNATURE_PNG },

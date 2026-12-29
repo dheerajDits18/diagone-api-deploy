@@ -6,6 +6,7 @@ import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
+import { onItsDay } from './support';
 import { createHash, randomBytes } from 'node:crypto';
 import {
   AuditEventEntity,
@@ -2085,7 +2086,9 @@ describe('Diagone API (e2e)', () => {
 
     it('the technician runs the session and submits results (R1-R9, B1, B2, B7)', async () => {
       // R1: starting opens the session.
-      const start = await as('tech').post(`/orders/${orderId}/start`);
+      const start = await onItsDay(app.get(DataSource), orderId, () =>
+        as('tech').post(`/orders/${orderId}/start`),
+      );
       expectOk(start);
       expect(start.body.data.status).toBe('test_in_progress');
       const testIds = (start.body.data.tests as { id: string }[]).map(

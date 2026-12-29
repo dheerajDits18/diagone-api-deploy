@@ -96,6 +96,7 @@ export type ListedOrder = Pick<
   | 'onClosedDay'
   | 'signerCheck'
   | 'nextStep'
+  | 'warnings'
 > & {
   appointment: Pick<
     AppointmentEntity,
@@ -422,6 +423,7 @@ export function toOrderDto(o: OrderEntity): OrderDto {
     ...(o.cancelReason ? { cancelReason: o.cancelReason } : {}),
     ...(o.missingInfo ? { missingInfo: o.missingInfo } : {}),
     ...(o.nextStep ? { nextStep: o.nextStep } : {}),
+    ...(o.warnings ? { warnings: o.warnings } : {}),
   };
 }
 
@@ -475,5 +477,6 @@ export function toOrderSummary(o: ListedOrder): OrderSummary {
         }
       : {}),
     ...(o.nextStep ? { nextStep: o.nextStep } : {}),
+    ...(o.warnings ? { warnings: o.warnings } : {}),
   };
 }
