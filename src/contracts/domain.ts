@@ -1016,6 +1016,52 @@ export type CompanyProfile = Pick<
   'id' | 'name' | 'version' | 'phone' | 'fax' | 'email' | 'website' | 'hasLogo'
 >;
 
+/** A company's deadlines, in business days. Changing them never moves a date already set on an order. */
+export interface DeadlineRules {
+  /** Verify insurance within this many days of the order. */
+  verifyDays: number;
+  /** Release an unconfirmed visit this many days before it. */
+  releaseDays: number;
+  /** A report is due this many days after the results. */
+  reportDueDays: number;
+  /** Warn this many days before a report is due. 0 means no warning. */
+  reportWarningDays: number;
+}
+export type DeadlineLimits = Record<
+  keyof DeadlineRules,
+  { min: number; max: number }
+>;
+
+/** An extra day a company is closed, on top of weekends and the shared holidays. */
+export interface ClosedDay {
+  id: string;
+  date: ISODate;
+  reason: string;
+}
+
+/** GET /company/deadlines: the owner's Settings tab. */
+export interface DeadlineSettings {
+  rules: DeadlineRules;
+  defaults: DeadlineRules;
+  limits: DeadlineLimits;
+  /** Worked out from the rules: staff decide this many days before the visit. */
+  decisionDays: number;
+  /** Worked out from the rules: clinics book at least this many days ahead. */
+  bookingNoticeDays: number;
+  /** Sent back when saving the rules. 0 until they are first saved. */
+  version: number;
+  /** From today on, earliest first. */
+  closedDays: ClosedDay[];
+  /** The shared holidays from today on. A company cannot change them. */
+  holidays: ISODate[];
+}
+
+/** A visit already booked on a day the owner wants to close. */
+export interface ClosedDayVisit {
+  orderId: string;
+  orderNumber: string;
+}
+
 /** Figures for the Super Admin's dashboard. */
 export interface PlatformOverview {
   companies: { total: number; active: number; suspended: number };
