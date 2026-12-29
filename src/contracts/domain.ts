@@ -645,7 +645,10 @@ export interface OrderReportForm {
   cstSection: boolean;
 }
 
-/** Doctor's diagnosis form. An order on the `by_test` form uses `findings`, not the fields named after a test. */
+/**
+ * Doctor's diagnosis form. An order on the `by_test` form uses `findings`, not the fields named after a
+ * test. The `fixed` form uses both: `findings` holds the tests that have no field.
+ */
 export interface DiagnosisReport {
   version: number;
   medicalHistory: string;

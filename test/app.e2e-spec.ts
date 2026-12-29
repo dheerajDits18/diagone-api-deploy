@@ -2831,9 +2831,18 @@ describe('Diagone API (e2e)', () => {
             .send({ attested: true, signature: sign })
         ).status,
       ).toBe(400);
-      const fin = await rachel
+      // The old form has no field for Calorics, so it takes a finding of its own.
+      const noFinding = await rachel
         .post(`/orders/${id}/report/finalize`)
         .send({ attested: true, signature: sign, ...form });
+      expect(noFinding.status).toBe(400);
+      expect(noFinding.body.message).toContain('Calorics');
+      const findings = (order.tests as { id: string; status: string }[])
+        .filter((t) => t.status === 'performed')
+        .map((t) => ({ orderTestId: t.id, result: 'normal', impression: '' }));
+      const fin = await rachel
+        .post(`/orders/${id}/report/finalize`)
+        .send({ attested: true, signature: sign, ...form, findings });
       expectOk(fin);
       const report = fin.body.data.report;
       expect(fin.body.data.status).toBe('result_finalized');
