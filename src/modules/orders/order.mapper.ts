@@ -59,6 +59,7 @@ export const LIST_SELECT = {
     'diagoneLocationId',
     'createdAt',
     'patientCallConfirmed',
+    'preparationGivenAt',
     'resultsSubmittedAt',
     'resultsSubmittedById',
     'reportDueDate',
@@ -94,6 +95,7 @@ export type ListedOrder = Pick<
   | 'today'
   | 'reportDueStatus'
   | 'onClosedDay'
+  | 'hasInstructions'
   | 'signerCheck'
   | 'nextStep'
   | 'warnings'
@@ -408,6 +410,15 @@ export function toOrderDto(o: OrderEntity): OrderDto {
         }
       : {}),
     ...(hasPreparation(o) ? { hasPreparation: true } : {}),
+    ...(o.preparationGivenAt
+      ? {
+          preparationGiven: {
+            at: o.preparationGivenAt.toISOString(),
+            by: o.preparationGivenBy!,
+            how: o.preparationGivenHow!,
+          },
+        }
+      : {}),
     ...(o.corrections?.length
       ? { corrections: o.corrections.map(correctionDto) }
       : {}),

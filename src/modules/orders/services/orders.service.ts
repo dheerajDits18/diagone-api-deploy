@@ -59,6 +59,7 @@ import {
   CANCELLABLE,
   assertTransition,
   isInsuranceSettled,
+  NO_PREPARATION_GIVEN,
 } from '../order-state';
 import { AvailabilityService } from './availability.service';
 import { OrderStore } from './order-store.service';
@@ -263,6 +264,17 @@ export class OrdersService {
       for (const f of fields)
         if (dto[f] !== undefined)
           (patch as Record<string, unknown>)[f] = dto[f];
+      // NS13: the sheet was for other tests, another patient or another place.
+      const current = new Set(order.tests.map((t) => t.testId));
+      const wanted = new Set(dto.testIds ?? current);
+      if (
+        added.length ||
+        [...current].some((testId) => !wanted.has(testId)) ||
+        (dto.patientId && dto.patientId !== order.patientId) ||
+        (dto.diagoneLocationId &&
+          dto.diagoneLocationId !== order.diagoneLocationId)
+      )
+        Object.assign(patch, NO_PREPARATION_GIVEN);
       await this.store.touch(m, order, patch);
       if (dto.testIds) {
         if (

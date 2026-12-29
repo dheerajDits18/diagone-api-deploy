@@ -757,6 +757,7 @@ export type StepAction =
   | 'switch_to_self_pay'
   | 'move_visit'
   | 'move_to_today'
+  | 'mark_preparation_given'
   | 'cancel_order'
   | 'record_call'
   | 'assign_technician'
@@ -780,7 +781,14 @@ export interface NextStep {
   actions: { key: StepAction; label: string }[];
 }
 
-export type WarningCode = 'report_due_soon' | 'report_late' | 'visit_not_today';
+export type WarningCode =
+  | 'preparation_not_given'
+  | 'report_due_soon'
+  | 'report_late'
+  | 'visit_not_today';
+
+/** How the patient got the preparation instructions, as staff recorded it. The system sends nothing itself. */
+export type PreparationHow = 'printed' | 'phone' | 'other';
 
 /** NS8: sent only to the people who can fix it and to operations. Worked out like the next step. */
 export interface OrderWarning {
@@ -836,6 +844,11 @@ export interface Order {
   results?: ResultsSubmission;
   /** The visit is still to come and a test has instructions, so there is a sheet to print. Not sent in lists. */
   hasPreparation?: boolean;
+  /**
+   * NS13: staff recorded that the patient got the instructions for this visit. Gone again when the visit
+   * moves to another time or its tests change. Not sent in lists.
+   */
+  preparationGiven?: { at: ISODateTime; by: string; how: PreparationHow };
   /** Oldest first. */
   corrections?: ResultCorrection[];
   reportForm?: OrderReportForm;
@@ -1038,8 +1051,8 @@ export interface CalendarSession {
   orderNumber: string;
   date: ISODate;
   windowId: string;
-  /** Null while the order holds a window without an assigned technician. */
-  technicianId: string | null;
+  /** Null while the order holds a window without an assigned technician. Never sent to clinic staff (O3). */
+  technicianId?: string | null;
   status: AppointmentStatus;
   locationId: string;
   patientId: string;

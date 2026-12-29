@@ -94,6 +94,7 @@ Read from the API code and the hosted documentation (`/api/docs`) on 22 Dec. I d
 | 2    | `POST /orders/{id}/move`                                                            | Change the held window                                                                                |
 | 2    | `GET /orders/{id}/eligible-technicians`, `POST /orders/{id}/confirm`                | Pick a technician; confirm                                                                            |
 | 2    | `GET /orders/{id}/move-to-today`, `POST /orders/{id}/move-to-today`                 | Move a confirmed visit to today (NS11)                                                                |
+| 2    | `POST /orders/{id}/preparation-given`                                               | Record that the patient got the preparation instructions (NS13)                                       |
 | 3    | `POST /orders/{id}/start`                                                           | Check in and start                                                                                    |
 | 3    | `PUT /orders/{id}/medical-history`, `PUT /orders/{id}/testing-signatures`           | Medical history; patient and technician signatures                                                    |
 | 3    | `POST /orders/{id}/tests/{orderTestId}/outcome`, `.../result-files`                 | Outcome; result PDF                                                                                   |
@@ -175,7 +176,7 @@ Added 29 Dec 2026. What it must do is in [frd.md](frd.md), section 7d.
 
 Added 29 Dec 2026.
 
-- **Response:** `warnings` on every order, in lists too: `code` (`report_due_soon`, `report_late`, `visit_not_today`), `title` and `actions`, like those of the next step. The list is empty when there is nothing this person should know.
+- **Response:** `warnings` on every order, in lists too: `code` (`report_due_soon`, `report_late`, `visit_not_today`, and `preparation_not_given` from NS13), `title` and `actions`, like those of the next step. The list is empty when there is nothing this person should know.
 - **Rules:** `diagone-api/src/modules/orders/warnings.ts`, a pure function run by `OrderStore` beside the next step. It adds no query.
 - **Only on the opened order:** a technician's warning about a visit that is still to come. In a list, every coming visit would have it.
 - **Late:** `reportDueStatus` and `UNSIGNED_REPORT` (`common/utils/deadline-rules.ts`) are the one rule for the order, the lists and the owner's figures. Results sent back are included, because the due date stays.
@@ -188,11 +189,23 @@ Added 29 Dec 2026.
 
 Added 29 Dec 2026.
 
-- **Schedule:** each row of `GET /scheduling/calendar` has `nextStep` and `warnings`, from `OrderStore.loadMany`, so it always agrees with `GET /orders`. The number of queries does not grow with the number of visits.
+- **Schedule:** each row of `GET /scheduling/calendar` has `nextStep` and `warnings`, from `OrderStore.loadMany`, so it always agrees with `GET /orders`. The number of queries does not grow with the number of visits. Clinic staff get the rows without `technicianId` (O3, B9).
 - **`nextStep.isYours`:** the signed-in person has to do the step now. It is false when they can only wait, also on a coming visit that operations could move to today. The order page, the list and the schedule read it; none works it out.
 - **Screens:** `NextStepSummary` shows both in the orders list and the operations schedule. The clinic and technician calendars have no room for the words, so they show a warning sign, and both in the tooltip. `needsYou` counts the days on the operations calendar; it replaced the screen's own rule, which knew only about insurance, the patient call and no-shows.
 - **Buttons:** `lib/next-step.ts` knows which screen a button opens. For a dialog on the order's page it remembers the button in memory, never in the browser's storage, and the page opens the dialog if the API still offers it. A button that saves at once never runs that way.
 - **Release:** deploy the API first. The new schedule screen needs `nextStep` and `warnings`. There is no migration.
+
+### Preparation given (NS13)
+
+Added 29 Dec 2026.
+
+- **Route:** `POST /orders/{id}/preparation-given` with `how` (`printed`, `phone`, `other`), for `order:create`. It answers 409 when no test on the order has instructions, once the visit has started, and when it is marked already. It only records; nothing is sent. The audit log keeps who and how.
+- **Response:** `preparationGiven` (`at`, `by`, `how`) on the order, not in lists. The warning is `preparation_not_given`, in lists and on the schedule too, with the button `mark_preparation_given`.
+- **Who is warned:** `order:create` without `report:diagnose`, and `booking:confirm`. Doctors hold `order:create` as well, so they can mark it on the Appointment tab, but they get no warning.
+- **Cleared** in `BookingService.move` and `OrdersService.update`; `moveToToday` keeps it.
+- **In lists:** `OrderStore` asks the database which test versions have instructions, in one more query whatever the number of orders. `hasPreparation` uses the same answer.
+- **Data:** four nullable columns on `patient_order`: `preparation_given_at`, `_how`, `_by` and `_by_id`.
+- **Release:** deploy the API first, with its migration `1799900000000-PreparationGiven`, then the frontend. Visits that are already confirmed show the warning until someone marks them.
 
 ### Lists of orders (NS7)
 
