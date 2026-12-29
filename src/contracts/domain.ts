@@ -1112,3 +1112,49 @@ export interface PlatformOverview {
   /** The latest platform events (no company), newest first. */
   activity: AuditEvent[];
 }
+
+/** The periods the owner can choose, in days. */
+export type PerformanceDays = 7 | 30 | 90;
+
+export interface SignedReportTime {
+  orderId: string;
+  orderNumber: string;
+  clinic: string;
+  submittedAt: ISODateTime;
+  signedAt: ISODateTime;
+  /** Real elapsed time from submitted to signed. */
+  elapsedMinutes: number;
+}
+
+export interface OverdueReport {
+  orderId: string;
+  orderNumber: string;
+  clinic: string;
+  dueDate: ISODate;
+}
+
+/** GET /company/performance: the owner's dashboard. It never holds patient details. */
+export interface CompanyPerformance {
+  /** The period: this many times 24 hours, up to now. */
+  days: PerformanceDays;
+  /** Reports signed in the period. The times are null when there are none. */
+  orderToSigned: {
+    count: number;
+    averageMinutes: number | null;
+    medianMinutes: number | null;
+  };
+  /** The 10 latest reports signed in the period, newest first. */
+  latestSigned: SignedReportTime[];
+  reports: {
+    /** Waiting for a signature now, whatever the period. */
+    waiting: number;
+    /** Of those, past the due date at the order's location. */
+    overdue: number;
+    /** Oldest due date first. */
+    overdueList: OverdueReport[];
+    /** Signed in the period, on a later date than the due date at the order's location. */
+    signedLate: number;
+  };
+  /** Orders submitted in the period, cancelled ones included, highest first. */
+  ordersByClinic: { clinicId: string; clinic: string; orders: number }[];
+}
