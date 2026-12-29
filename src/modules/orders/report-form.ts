@@ -58,6 +58,7 @@ function fieldsOf(o: ReportOrder): Field[] {
     ...(o.cstSection ? cst : []),
     'answer',
     'recommendation',
+    'findingsSummary',
   ];
 }
 

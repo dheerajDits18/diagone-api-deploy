@@ -15,12 +15,16 @@ import {
   SendBackDto,
 } from '../dto/testing.dto';
 import { ReportService } from '../services/report.service';
+import { SummaryDraftService } from '../services/summary-draft.service';
 
 @ApiTags('Diagnosis & reports')
 @ApiBearerAuth()
 @Controller('orders/:id/report')
 export class ReportsController {
-  constructor(private readonly reports: ReportService) {}
+  constructor(
+    private readonly reports: ReportService,
+    private readonly drafts: SummaryDraftService,
+  ) {}
 
   @Put()
   @RequireAnyPermission('report:diagnose', 'report:sign_lab')
@@ -50,6 +54,28 @@ export class ReportsController {
     @Body() dto: FinalizeReportDto,
   ) {
     return this.reports.finalize(user, id, dto);
+  }
+
+  @Post('summary-draft')
+  @RequireAnyPermission('report:diagnose', 'report:sign_lab')
+  @HttpCode(200)
+  @ApiOperation({
+    summary:
+      'An AI draft of the summary, written from the saved findings, for someone who may sign this report. Changes nothing in the report. At most 5 for each order.',
+  })
+  summaryDraft(@CurrentUser() user: AuthUser, @Param('id') id: string) {
+    return this.drafts.draft(user, id);
+  }
+
+  @Post('summary-draft/used')
+  @RequireAnyPermission('report:diagnose', 'report:sign_lab')
+  @HttpCode(200)
+  @ApiOperation({
+    summary:
+      'Records that the signer copied text from an AI draft. Takes no text.',
+  })
+  summaryDraftUsed(@CurrentUser() user: AuthUser, @Param('id') id: string) {
+    return this.drafts.markUsed(user, id);
   }
 
   @Post('send-back')

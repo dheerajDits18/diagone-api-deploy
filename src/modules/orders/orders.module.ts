@@ -14,7 +14,12 @@ import { OrderVersionsService } from './services/order-versions.service';
 import { OrdersService } from './services/orders.service';
 import { PreparationService } from './services/preparation.service';
 import { ReportService } from './services/report.service';
+import { SummaryDraftService } from './services/summary-draft.service';
 import { TestingService } from './services/testing.service';
+import {
+  ClaudeSummaryWriter,
+  SummaryWriter,
+} from './summary-draft/summary-writer';
 
 /** Order lifecycle: portal orders, holds and booking, intake, testing, diagnosis and delivery. */
 @Module({
@@ -34,6 +39,8 @@ import { TestingService } from './services/testing.service';
     BookingService,
     TestingService,
     ReportService,
+    SummaryDraftService,
+    { provide: SummaryWriter, useClass: ClaudeSummaryWriter },
     PreparationService,
     IntakeService,
     DeliveryGateway,

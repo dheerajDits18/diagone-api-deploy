@@ -8,3 +8,5 @@ coverage/
 !.env.example
 *.log
 invites.local.txt
+# What a paid run of `npm run proof:summary-draft` writes
+summary-draft-proof*.csv

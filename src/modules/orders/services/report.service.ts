@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, In, type EntityManager } from 'typeorm';
-import type { SignerLicence, TestFinding } from '../../../contracts/domain';
+import type { TestFinding } from '../../../contracts/domain';
 import type { AuthUser } from '../../../common/auth-user';
 import {
   AppException,
@@ -31,7 +31,6 @@ import {
   ReportFindingEntity,
   ResultRevisionEntity,
   TechnicianEntity,
-  UserEntity,
 } from '../../../database/entities';
 import type {
   DiagnosisFormDto,
@@ -52,9 +51,10 @@ import {
 import { DeliveryGateway } from './delivery.gateway';
 import { OrderStore } from './order-store.service';
 import { loadReportImages } from './report-images';
-import { assertMaySign, licenceOf, ranTheTest } from './report-signer';
 import { buildReportPdf, type PdfSignature } from './report-pdf';
+import { assertSigner } from './assert-signer';
 import { orderForSigner } from './signer-view';
+import { SummaryDraftService } from './summary-draft.service';
 
 const SEX_LABEL = { F: 'Female', M: 'Male', X: 'Not specified' } as const;
 /** Doctor's diagnosis, attestation, finalisation and report delivery (LLD §5.5). */
@@ -70,6 +70,7 @@ export class ReportService {
     private readonly gateway: DeliveryGateway,
     private readonly storage: StorageService,
     private readonly config: ConfigService<Env, true>,
+    private readonly drafts: SummaryDraftService,
   ) {}
 
   async saveDraft(
@@ -96,7 +97,7 @@ export class ReportService {
           'The report cannot be changed now. Reload the page.',
           { from: o.status },
         );
-      await this.assertSigner(m, user, o, false);
+      await assertSigner(m, user, o, false);
       await this.saveFindings(m, o, dto);
       await m.getRepository(ReportEntity).update(o.report.id, {
         form: pickForm(o, dto, o.report.form),
@@ -121,7 +122,8 @@ export class ReportService {
     });
     // L3: with the licence check, as when the order is opened, so the page keeps its warning.
     const m = this.ds.manager;
-    return orderForSigner(await this.store.load(m, user, id));
+    const order = await this.store.load(m, user, id);
+    return this.drafts.withDrafts(user, order, orderForSigner(order));
   }
 
   async finalize(
@@ -172,7 +174,7 @@ export class ReportService {
       assertTransition(o.status, 'result_finalized');
       // L1 to L4: the location's signer, a valid licence, and not the person who ran the test.
       const kind = o.report.signerKind;
-      const licence = await this.assertSigner(m, user, o, true);
+      const licence = await assertSigner(m, user, o, true);
       const practice = await m
         .getRepository(PracticeEntity)
         .findOneByOrFail({ id: o.practiceId });
@@ -459,7 +461,7 @@ export class ReportService {
           'ORDER_INVALID_STATE',
           'This order uses the earlier report form, which has no "Send back".',
         );
-      await this.assertSigner(m, user, o, false);
+      await assertSigner(m, user, o, false);
       const lab = o.report.signerKind === 'lab_specialist';
       assertTransition(o.status, 'test_in_progress');
       const tests = o.tests.filter((t) => dto.orderTestIds.includes(t.id));
@@ -574,33 +576,6 @@ export class ReportService {
       );
     });
     return toOrderDto(await this.store.load(this.ds.manager, user, id));
-  }
-
-  /**
-   * L1 to L4: the report's signer kind decides who may write, send back and sign it. Returns the
-   * specialist's licence (null for referring doctor reports), read from their account, never from
-   * the request.
-   */
-  private async assertSigner(
-    m: EntityManager,
-    user: AuthUser,
-    o: OrderEntity,
-    signing: boolean,
-  ): Promise<SignerLicence | null> {
-    const kind = o.report!.signerKind;
-    const licence =
-      kind === 'lab_specialist'
-        ? licenceOf(
-            await m.getRepository(UserEntity).findOneByOrFail({ id: user.id }),
-          )
-        : null;
-    assertMaySign(user, kind, {
-      signing,
-      ranTest: ranTheTest(user, o),
-      licence,
-      today: todayISO(),
-    });
-    return licence;
   }
 
   /** Saves the given findings and returns every finding the order's form has. */

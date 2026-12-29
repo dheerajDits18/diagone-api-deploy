@@ -219,6 +219,23 @@ Added 29 Dec 2026.
 - **In lists:** the query for preparation instructions (NS13) answers this too, so there is no extra query.
 - **Release:** deploy the API first: the old API refuses the setting when a test is saved. There is no migration.
 
+### AI summary draft (AI1 to AI11)
+
+Added 29 Dec 2026. What it must do is in [frd.md](frd.md), section 7.
+
+- **`POST /orders/{id}/report/summary-draft`** (no body; `report:diagnose` or `report:sign_lab`) returns `SummaryDraft`: `summary` and `recommendation` (each sentence with `orderTestIds`), `notMentioned` (performed tests no sentence used) and `left`. It reads the saved findings, so save first. It changes nothing in the report or the order's `version`.
+- **`POST /orders/{id}/report/summary-draft/used`** (no body) records that the signer copied text from a draft.
+- **`summaryDraft: { left }`** on `GET /orders/{id}` and the reply to `PUT .../report` is sent only when the caller may ask for a draft. Show no button without it.
+- **Refusals:** 403 `SIGNER_NOT_ALLOWED`; 409 `LICENCE_INVALID`, `DRAFT_OFF`, `DRAFT_LIMIT`, `DOCUMENT_LOCKED` or `ORDER_INVALID_STATE`; 400 `VALIDATION_FAILED` (a finding is missing) or `DRAFT_IDENTIFIERS`, both with `orderTestIds`; 422 `DRAFT_NOT_MADE`.
+- **The steps** are in `services/summary-draft.service.ts`: lock the order, check, take out identifying details, count, unlock, ask the AI, check the reply. The order is not locked while the AI writes.
+- **The rules** are pure functions in `src/modules/orders/summary-draft/`: `deidentify.ts` (AI3), `draft-prompt.ts` (what is sent and the reply's schema) and `draft-check.ts` (AI5, AI6). A sentence may use only words from the findings it cites and a short list of neutral words, so a good sentence is sometimes dropped.
+- **What AI3 cannot see:** a misspelt name, or a name that is not on the order, such as a relative's.
+- **The provider** is `SummaryWriter`; `ClaudeSummaryWriter` is the only class that knows it. It uses `claude-opus-5-6` at effort `medium`, one retry, and 30 seconds in total. Anthropic keeps requests to this model for 30 days: agreed for made-up patients only, and to be decided again before real ones.
+- **Data:** `report.summary_drafts` (null: none), read and written only by the draft service. `findingsSummary` is a key in the saved form, so it has no column.
+- **Screen (AI11):** `diagone-frontend/features/diagnosis/SummaryDraft.tsx`, with its rules in `lib/summary-draft.ts`. The page saves the report before it asks. The draft is kept only while the page is open, never in browser storage. The data route allows 60 seconds.
+- **Proof:** `npm run proof:summary-draft` checks 20 made-up cases and sends nothing. With `-- --paid <file>.csv` it makes 20 paid calls, through the same code as the app, and writes a CSV with empty columns for a clinician: kept, small edits, rejected, why. It uses no database.
+- **Release:** `ANTHROPIC_API_KEY` on the API only. Deploy the API first, with migration `1800000000000-SummaryDraftCount`, then the frontend. Tests replace `SummaryWriter` and never use a key.
+
 ### Lists of orders (NS7)
 
 Added 29 Dec 2026.
