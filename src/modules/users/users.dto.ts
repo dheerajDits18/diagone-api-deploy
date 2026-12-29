@@ -12,6 +12,7 @@ import {
   MaxLength,
   ValidateNested,
 } from 'class-validator';
+import { Required, RequiredIfSent } from '../../common/dto/required';
 import { PaginationQueryDto } from '../../common/dto/pagination.dto';
 
 const PHONE = /^[\d\s()+\-.]{7,20}$/;
@@ -30,22 +31,15 @@ export class LicenceDto {
   expiresOn!: string;
 }
 
+const MISSING = {
+  firstName: 'Enter the first name.',
+  lastName: 'Enter the last name.',
+  email: 'Enter the email.',
+  roleKey: 'Choose a role.',
+};
+
+/** What may be left out both when it is made and when it is changed. */
 export class UserFieldsDto {
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  @MaxLength(80)
-  firstName?: string;
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  @MaxLength(80)
-  lastName?: string;
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsEmail()
-  @MaxLength(254)
-  email?: string;
   @ApiPropertyOptional() @IsOptional() @Matches(PHONE) phone?: string;
   @ApiPropertyOptional() @IsOptional() @Matches(PHONE) officePhone?: string;
   @ApiPropertyOptional()
@@ -53,14 +47,6 @@ export class UserFieldsDto {
   @IsString()
   @MaxLength(10)
   officeExt?: string;
-  @ApiPropertyOptional({
-    description: 'Portal role key (drives permissions and data scope).',
-    example: 'operations',
-  })
-  @IsOptional()
-  @IsString()
-  @MaxLength(60)
-  roleKey?: string;
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
@@ -110,13 +96,26 @@ export class UserFieldsDto {
 }
 
 export class CreateUserDto extends UserFieldsDto {
-  @ApiProperty() @IsString() @MaxLength(80) declare firstName: string;
-  @ApiProperty() @IsString() @MaxLength(80) declare lastName: string;
-  @ApiProperty() @IsEmail() @MaxLength(254) declare email: string;
-  @ApiProperty({ example: 'operations' })
+  @Required(MISSING.firstName) @IsString() @MaxLength(80) firstName!: string;
+  @Required(MISSING.lastName) @IsString() @MaxLength(80) lastName!: string;
+  @Required(MISSING.email) @IsEmail() @MaxLength(254) email!: string;
+  @Required(MISSING.roleKey, 'operations')
   @IsString()
   @MaxLength(60)
-  declare roleKey: string;
+  roleKey!: string;
+}
+
+export class UpdateUserDto extends UserFieldsDto {
+  @RequiredIfSent(MISSING.firstName)
+  @IsString()
+  @MaxLength(80)
+  firstName?: string;
+  @RequiredIfSent(MISSING.lastName)
+  @IsString()
+  @MaxLength(80)
+  lastName?: string;
+  @RequiredIfSent(MISSING.email) @IsEmail() @MaxLength(254) email?: string;
+  @RequiredIfSent(MISSING.roleKey) @IsString() @MaxLength(60) roleKey?: string;
 }
 
 export class ListUsersQueryDto extends PaginationQueryDto {

@@ -45,6 +45,7 @@ function licenceColumns(l: LicenceDto | null) {
 import type {
   CreateUserDto,
   ListUsersQueryDto,
+  UpdateUserDto,
   UserFieldsDto,
 } from './users.dto';
 
@@ -223,7 +224,7 @@ export class UsersService {
   async update(
     actor: AuthUser,
     id: string,
-    dto: UserFieldsDto,
+    dto: UpdateUserDto,
   ): Promise<AppUserDto> {
     await this.ds.transaction(async (m) => {
       // Lock the user first, as every sign-in flow does, so a refresh running now cannot keep a

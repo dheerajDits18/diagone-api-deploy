@@ -17,6 +17,7 @@ import {
   Min,
   ValidateNested,
 } from 'class-validator';
+import { Required, RequiredIfSent } from '../../common/dto/required';
 import { PageQueryDto } from '../../common/dto/pagination.dto';
 import { AddressDto } from '../patients/patient.dto';
 
@@ -40,20 +41,16 @@ export class NotifyPrefsDto {
   @ApiProperty() @IsBoolean() dailySummary!: boolean;
 }
 
+const MISSING = {
+  name: 'Enter the clinic name.',
+  specialty: 'Enter the specialty.',
+  phone: 'Enter the phone number.',
+  fax: 'Enter the fax number.',
+  reportEmail: 'Enter the email for reports.',
+};
+
+/** What may be left out both when it is made and when it is changed. */
 export class PracticeFieldsDto {
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  @MaxLength(160)
-  name?: string;
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  @MaxLength(120)
-  specialty?: string;
-  @ApiPropertyOptional() @IsOptional() @Matches(PHONE) phone?: string;
-  @ApiPropertyOptional() @IsOptional() @Matches(PHONE) fax?: string;
-  @ApiPropertyOptional() @IsOptional() @IsEmail() reportEmail?: string;
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
@@ -95,14 +92,22 @@ export class PracticeFieldsDto {
 }
 
 export class CreatePracticeDto extends PracticeFieldsDto {
-  @ApiProperty() @IsString() @MaxLength(160) declare name: string;
-  @ApiProperty() @IsString() @MaxLength(120) declare specialty: string;
-  @ApiProperty() @Matches(PHONE) declare phone: string;
-  @ApiProperty() @Matches(PHONE) declare fax: string;
-  @ApiProperty() @IsEmail() declare reportEmail: string;
+  @Required(MISSING.name) @IsString() @MaxLength(160) name!: string;
+  @Required(MISSING.specialty) @IsString() @MaxLength(120) specialty!: string;
+  @Required(MISSING.phone) @Matches(PHONE) phone!: string;
+  @Required(MISSING.fax) @Matches(PHONE) fax!: string;
+  @Required(MISSING.reportEmail) @IsEmail() reportEmail!: string;
 }
 
 export class UpdatePracticeDto extends PracticeFieldsDto {
+  @RequiredIfSent(MISSING.name) @IsString() @MaxLength(160) name?: string;
+  @RequiredIfSent(MISSING.specialty)
+  @IsString()
+  @MaxLength(120)
+  specialty?: string;
+  @RequiredIfSent(MISSING.phone) @Matches(PHONE) phone?: string;
+  @RequiredIfSent(MISSING.fax) @Matches(PHONE) fax?: string;
+  @RequiredIfSent(MISSING.reportEmail) @IsEmail() reportEmail?: string;
   @ApiPropertyOptional() @IsOptional() @IsInt() @Min(1) version?: number;
 }
 
