@@ -13,6 +13,7 @@ import {
   MaxLength,
   Min,
 } from 'class-validator';
+import { PageQueryDto } from '../../../common/dto/pagination.dto';
 import { DATE_RE } from '../../../common/utils/dates';
 import { WINDOW_RE } from './common.dto';
 
@@ -109,6 +110,10 @@ export class CapacityQueryDto {
   @ApiProperty({ description: 'At most 62 days after from, counting both.' })
   @Matches(DATE_RE)
   to!: string;
+}
+
+export class ListSlotConfigsQueryDto extends PageQueryDto {
+  @ApiPropertyOptional() @IsOptional() @IsString() locationId?: string;
 }
 
 export class CreateSlotConfigDto {

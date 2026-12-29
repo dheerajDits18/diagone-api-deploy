@@ -8,6 +8,7 @@ import {
   Patch,
   Post,
   Put,
+  Query,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { AuthUser } from '../../common/auth-user';
@@ -17,6 +18,7 @@ import {
   RequirePermissions,
   ResponseMessage,
 } from '../../common/decorators';
+import { PageQueryDto } from '../../common/dto/pagination.dto';
 import {
   CloneRoleDto,
   CreateRoleDto,
@@ -36,8 +38,8 @@ export class RbacController {
     summary:
       'The shared built-in roles plus the caller’s company’s own roles (all built-ins for a Super Admin), with permissions, scope, kind and user count. Any signed-in user can read.',
   })
-  listRoles(@CurrentUser() user: AuthUser) {
-    return this.rbac.listRoles(user.companyId);
+  listRoles(@CurrentUser() user: AuthUser, @Query() q: PageQueryDto) {
+    return this.rbac.listRoles(user.companyId, q);
   }
 
   @Get('roles/:key')
@@ -127,8 +129,8 @@ export class CompanyRolesController {
   constructor(private readonly rbac: RbacService) {}
 
   @Get()
-  async list(@Param('companyId') companyId: string) {
-    return this.rbac.listRoles(await this.rbac.companySet(companyId));
+  async list(@Param('companyId') companyId: string, @Query() q: PageQueryDto) {
+    return this.rbac.listRoles(await this.rbac.companySet(companyId), q);
   }
 
   @Get(':key')
