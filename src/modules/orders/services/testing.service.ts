@@ -12,7 +12,7 @@ import {
   forbidden,
   notFound,
 } from '../../../common/errors';
-import { addBusinessDays, todayISO } from '../../../common/utils/dates';
+import { addBusinessDays, todayISO, usDate } from '../../../common/utils/dates';
 import { newId } from '../../../common/utils/ids';
 import { CompanyCalendarService } from '../../../core/company-calendar.service';
 import { AuditService } from '../../../core/audit.service';
@@ -101,6 +101,14 @@ export class TestingService {
           'Only a scheduled session can start.',
           { from: o.status },
         );
+      const { date } = o.appointment!;
+      const today = await this.calendars.today(m, o.diagoneLocationId);
+      if (date !== today)
+        throw conflict(
+          'VISIT_NOT_TODAY',
+          `This visit is booked for ${usDate(date)}, so it cannot start today. Ask operations to move it to today.`,
+          { date, today },
+        );
       await m.getRepository(AppointmentEntity).update(o.appointment!.id, {
         status: 'in_progress',
         startedAt: new Date(),
@@ -122,6 +130,14 @@ export class TestingService {
   async noShow(user: AuthUser, id: string): Promise<OrderDto> {
     return this.mutate(user, id, async (m, o) => {
       assertTransition(o.status, 'no_show');
+      const date = o.appointment?.date;
+      const today = await this.calendars.today(m, o.diagoneLocationId);
+      if (date && date > today)
+        throw conflict(
+          'VISIT_NOT_TODAY',
+          `This visit is booked for ${usDate(date)}. A no-show can be recorded from that day.`,
+          { date, today },
+        );
       if (o.appointment)
         await m
           .getRepository(AppointmentEntity)
@@ -742,11 +758,14 @@ export class TestingService {
     });
   }
 
+  /** NS11: only after `start`, which checks the day. A session that runs past midnight stays open. */
   private assertInSession(o: OrderEntity): void {
-    if (!['scheduled', 'test_in_progress'].includes(o.status)) {
+    if (o.status !== 'test_in_progress') {
       throw conflict(
         'ORDER_INVALID_STATE',
-        'Testing can only be recorded during a scheduled session.',
+        o.status === 'scheduled'
+          ? 'Start the visit before recording anything.'
+          : 'Testing can only be recorded during a session.',
         { from: o.status },
       );
     }

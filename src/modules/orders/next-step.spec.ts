@@ -121,13 +121,18 @@ describe('the next step of an order (NS1 to NS5)', () => {
     const on = (date: string, role = 'technician') =>
       seen(order('scheduled', { appointment: { date } }), role);
     expect(on('2027-01-06')).toBe('wait_for_visit | Technician | ');
+    expect(on('2027-01-06', 'operations')).toBe(
+      'wait_for_visit | Technician | move_to_today',
+    );
     expect(on(TODAY)).toBe(
       'start_visit | Technician | start_visit record_no_show',
     );
     expect(on(TODAY, 'operations')).toBe('start_visit | Technician | ');
     const passed = 'visit_day_passed | Operations or technician | ';
     expect(on('2027-01-04')).toBe(`${passed}record_no_show`);
-    expect(on('2027-01-04', 'operations')).toBe(`${passed}move_visit`);
+    expect(on('2027-01-04', 'operations')).toBe(
+      `${passed}move_visit move_to_today`,
+    );
     expect(on('2027-01-04', 'clinic')).toBe(passed);
   });
 

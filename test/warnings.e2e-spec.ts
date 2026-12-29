@@ -1,0 +1,288 @@
+import { vi } from 'vitest';
+import { addDays } from '../src/common/utils/dates';
+import { seedId as S } from '../src/common/utils/ids';
+import { todayIn } from '../src/common/utils/time-zones';
+import type {
+  CompanyPerformance,
+  MoveToTodayOptions,
+  OrderSummary,
+  TestProfile,
+} from '../src/contracts/domain';
+import { AppointmentEntity, OrderEntity } from '../src/database/entities';
+import { ok, Visits, type ApiOrder, type Who } from './visit';
+
+// The clock moves to a working day in this file, so the sessions must outlive it. Read when AppModule loads.
+vi.hoisted(() => {
+  process.env.JWT_ACCESS_TTL_SECONDS = String(60 * 86_400);
+  process.env.REFRESH_TTL_HOURS = String(60 * 24);
+});
+
+const PROFILE: TestProfile = {
+  questions: [],
+  values: [],
+  historyQuestionIds: ['q1'],
+  preparation: '',
+  report: { heading: 'VHIT', text: '', phrases: [], resultRequired: true },
+};
+
+describe('Order warnings and the visit day (e2e, NS8 to NS11)', () => {
+  let v: Visits;
+  const today = () => todayIn('America/Chicago');
+
+  /** What a role is warned about: `code: buttons`. Lists say the same unless `listed` is given. */
+  const warned = async (o: ApiOrder, who: Who, listed?: string[]) => {
+    const text = (x: Pick<ApiOrder, 'warnings'>) =>
+      x.warnings!.map(
+        (w) => `${w.code}: ${w.actions.map((a) => a.key).join(' ')}`,
+      );
+    const one = text(await v.get(o, who));
+    const list = ok<OrderSummary[]>(await v.as(who).get('/orders?limit=200'));
+    expect(text(list.find((x) => x.id === o.id)!)).toEqual(listed ?? one);
+    return one;
+  };
+  // Only Jordan can do the company's own test, so its first open time is one when Jordan is free.
+  const confirmed = async (testId = v.test.id): Promise<ApiOrder> => {
+    const o = await v.order([testId]);
+    const at = `/orders/${o.id}`;
+    ok(
+      await v
+        .as('ops')
+        .put(`${at}/insurance`)
+        .send({
+          provider: 'Aetna',
+          paymentType: 'insurance',
+          testCode: '92537',
+          amountOwed: 0,
+          verifiedTestIds: o.tests.map((t) => t.id),
+        }),
+    );
+    ok(await v.as('ops').put(`${at}/call-confirmed`).send({ value: true }));
+    return ok(
+      await v
+        .as('ops')
+        .post(`${at}/confirm`)
+        .send({ technicianId: S('t_jordan') }),
+    );
+  };
+  const toToday = (o: ApiOrder, body: object = {}, who: Who = 'ops') =>
+    v.as(who).post(`/orders/${o.id}/move-to-today`).send(body);
+  const refused = async (
+    r: PromiseLike<{ status: number; body: { error: { code: string } } }>,
+    code: string,
+    status = 409,
+  ) => {
+    const { status: got, body } = await r;
+    expect([got, body.error.code]).toEqual([status, code]);
+  };
+
+  beforeAll(async () => {
+    v = await Visits.open(PROFILE);
+    // 15:00 UTC on the next Wednesday, or today: a working day that is not a holiday.
+    let day = new Date().toISOString().slice(0, 10);
+    while (
+      new Date(`${day}T15:00:00Z`).getUTCDay() !== 3 ||
+      ['12-25', '01-01'].includes(day.slice(5))
+    )
+      day = addDays(day, 1);
+    vi.setSystemTime(new Date(`${day}T15:00:00Z`));
+  });
+  afterAll(async () => {
+    vi.useRealTimers();
+    await v?.app.close();
+  });
+
+  it('a visit starts only on its own day (NS11)', async () => {
+    const o = await confirmed();
+    const at = `/orders/${o.id}`;
+    expect(await warned(o, 'tech', [])).toEqual(['visit_not_today: ']);
+    expect(await warned(o, 'ops')).toEqual([]);
+    expect(await warned(o, 'clinic')).toEqual([]);
+
+    await refused(v.as('tech').post(`${at}/start`), 'VISIT_NOT_TODAY');
+    await refused(v.as('tech').post(`${at}/no-show`), 'VISIT_NOT_TODAY');
+    // Nothing can be recorded before the visit starts.
+    await refused(v.saveHistory(o), 'ORDER_INVALID_STATE');
+    await refused(v.sign(o), 'ORDER_INVALID_STATE');
+    await refused(
+      v.outcome(o, v.test.id, { status: 'performed' }),
+      'ORDER_INVALID_STATE',
+    );
+
+    const moved = ok(await toToday(o));
+    expect(moved).toMatchObject({
+      status: 'scheduled',
+      patientCallConfirmed: true,
+      hold: o.hold,
+      appointment: {
+        date: today(),
+        windowId: o.appointment!.windowId,
+        technicianId: S('t_jordan'),
+        status: 'scheduled',
+      },
+    });
+    expect(moved.appointmentHistory).toContainEqual(
+      expect.objectContaining({ date: today(), status: 'rescheduled' }),
+    );
+    expect(await warned(o, 'tech')).toEqual([]);
+    await refused(toToday(o), 'ORDER_INVALID_STATE');
+
+    ok(await v.as('tech').post(`${at}/start`));
+    // A session that runs past midnight can still be finished.
+    await v.ds
+      .getRepository(AppointmentEntity)
+      .update({ orderId: o.id }, { date: addDays(today(), -1) });
+    ok(await v.saveHistory(o));
+    await refused(toToday(o), 'ORDER_INVALID_STATE');
+  });
+
+  it('moving to today asks for another technician only when the booked one is busy (NS11)', async () => {
+    const windowId = 'w5';
+    const first = await confirmed();
+    ok(await toToday(first, { windowId }));
+    const second = await confirmed(S('cal'));
+    await refused(toToday(second, { windowId }), 'TECHNICIAN_NOT_ELIGIBLE');
+    expect((await v.get(second, 'ops')).appointment).toEqual(
+      second.appointment,
+    );
+
+    const options = ok<MoveToTodayOptions>(
+      await v.as('ops').get(`/orders/${second.id}/move-to-today`),
+    );
+    expect(options).toMatchObject({
+      date: today(),
+      windowId: second.appointment!.windowId,
+      technicianId: S('t_jordan'),
+    });
+    const free = options.windows.find((w) => w.windowId === windowId)!;
+    const ids = free.technicians.map((t) => t.id);
+    expect(ids).not.toContain(S('t_jordan'));
+    expect(ids.length).toBeGreaterThan(0);
+    const moved = ok(await toToday(second, { windowId, technicianId: ids[0] }));
+    expect(moved.appointment).toMatchObject({
+      date: today(),
+      windowId,
+      technicianId: ids[0],
+    });
+  });
+
+  it('only operations of the same company may move a visit to today (NS11)', async () => {
+    const o = await confirmed();
+    const path = `/orders/${o.id}/move-to-today`;
+    for (const who of ['clinic', 'doctor', 'tech'] as const) {
+      expect((await v.as(who).get(path)).status, who).toBe(403);
+      expect((await toToday(o, {}, who)).status, who).toBe(403);
+    }
+    expect((await v.as('otherOwner').get(path)).status).toBe(404);
+    expect((await toToday(o, {}, 'otherOwner')).status).toBe(404);
+    expect((await v.get(o, 'ops')).appointment).toEqual(o.appointment);
+  });
+
+  it('refuses to move a visit to a closed day (NS11)', async () => {
+    const o = await confirmed();
+    const days = '/company/deadlines/closed-days';
+    ok(
+      await v
+        .as('owner')
+        .post(days)
+        .send({ date: today(), reason: 'Storm', confirmVisits: true }),
+    );
+    await refused(toToday(o), 'ORDER_INVALID_STATE');
+    await refused(
+      v.as('ops').get(`/orders/${o.id}/move-to-today`),
+      'ORDER_INVALID_STATE',
+    );
+    const { closedDays } = ok<{ closedDays: { id: string; date: string }[] }>(
+      await v.as('owner').get('/company/deadlines'),
+    );
+    const closed = closedDays.find((d) => d.date === today())!;
+    ok(await v.as('owner').delete(`${days}/${closed.id}`));
+    ok(await toToday(o));
+  });
+
+  it('warns about a visit whose day has passed, until it is dealt with (NS10)', async () => {
+    const o = await confirmed();
+    await v.ds
+      .getRepository(AppointmentEntity)
+      .update({ orderId: o.id }, { date: addDays(today(), -1) });
+    expect(await warned(o, 'ops')).toEqual([
+      'visit_not_today: move_visit move_to_today',
+    ]);
+    expect(await warned(o, 'tech')).toEqual([
+      'visit_not_today: record_no_show',
+    ]);
+    expect(await warned(o, 'clinic')).toEqual([]);
+    expect(await warned(o, 'doctor')).toEqual([]);
+    await refused(
+      v.as('tech').post(`/orders/${o.id}/start`),
+      'VISIT_NOT_TODAY',
+    );
+    ok(await v.as('tech').post(`/orders/${o.id}/no-show`));
+    expect(await warned(o, 'ops')).toEqual([]);
+  });
+
+  it('a late report stays late until it is signed, also when it is sent back (NS9, OP4)', async () => {
+    const figures = async (who: Who = 'owner') =>
+      ok<CompanyPerformance>(
+        await v.as(who).get('/company/performance?days=30'),
+      ).reports;
+    const isListed = async (who?: Who) =>
+      (await figures(who)).overdueList.some((r) => r.orderId === o.id);
+    const before = await figures();
+
+    const o = await v.visit();
+    expect((await figures()).waiting).toBe(before.waiting);
+    for (const id of [v.test.id, S('cal')]) {
+      ok(await v.outcome(o, id, { status: 'performed' }));
+      ok(await v.upload(o, id));
+    }
+    ok(await v.sign(o));
+    ok(await v.submit(o));
+    expect(await warned(o, 'doctor')).toEqual([]);
+
+    const due = (reportDueDate: string, reportWarningDate: string) =>
+      v.ds
+        .getRepository(OrderEntity)
+        .update(o.id, { reportDueDate, reportWarningDate });
+    await due(today(), addDays(today(), -1));
+    expect(await warned(o, 'doctor')).toEqual([
+      'report_due_soon: write_report',
+    ]);
+    await due(addDays(today(), -1), addDays(today(), -2));
+    expect(await warned(o, 'doctor')).toEqual(['report_late: write_report']);
+    expect(await warned(o, 'ops')).toEqual(['report_late: ']);
+    expect(await warned(o, 'tech')).toEqual([]);
+    expect(await warned(o, 'clinic')).toEqual([]);
+
+    ok(
+      await v
+        .as('doctor')
+        .post(`/orders/${o.id}/report/send-back`)
+        .send({ orderTestIds: [v.testOf(o).id], reason: 'Wrong side' }),
+    );
+    expect(await warned(o, 'tech')).toEqual(['report_late: correct_results']);
+    expect(await warned(o, 'ops')).toEqual(['report_late: ']);
+    expect(await warned(o, 'doctor')).toEqual([]);
+    expect(await warned(o, 'clinic')).toEqual([]);
+    for (const who of ['clinic', 'doctor', 'ops'] as const)
+      expect((await v.get(o, who)).results!.dueStatus, who).toBe('overdue');
+    expect(await isListed()).toBe(true);
+    expect((await figures()).waiting).toBe(before.waiting + 1);
+    expect(await isListed('otherOwner')).toBe(false);
+
+    // Correcting is not tied to the visit's day.
+    ok(await v.sign(o, v.signatures().slice(1)));
+    ok(await v.submit(o));
+    const findings = o.tests.map((t) => ({
+      orderTestId: t.id,
+      result: 'normal',
+      impression: '',
+    }));
+    ok(await v.finalize(o, { findings, correctionsSeen: 1 }));
+    expect(await warned(o, 'ops')).toEqual([]);
+    expect(await isListed()).toBe(false);
+    expect(await figures()).toMatchObject({
+      waiting: before.waiting,
+      signedLate: before.signedLate + 1,
+    });
+  });
+});

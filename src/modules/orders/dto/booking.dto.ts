@@ -31,6 +31,19 @@ export class ConfirmBookingDto {
   technicianId!: string;
 }
 
+/** Left out: the booked time and technician are kept. */
+export class MoveToTodayDto {
+  @ApiPropertyOptional({ example: 'w2' })
+  @IsOptional()
+  @Matches(WINDOW_RE)
+  windowId?: string;
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  technicianId?: string;
+}
+
 export class AvailabilityQueryDto {
   @ApiProperty({ example: 'dl_austin_s' })
   @IsString()

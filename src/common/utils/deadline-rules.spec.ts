@@ -74,6 +74,10 @@ describe('deadline rules', () => {
     expect(reportDueStatus(o, '2027-01-06')).toBe('due_soon');
     expect(reportDueStatus(o, '2027-01-07')).toBe('overdue');
     // No warning: only overdue. Signed: neither.
+    // Sent back to the technician: the due date stays.
+    expect(
+      reportDueStatus({ ...o, status: 'test_in_progress' }, '2027-01-07'),
+    ).toBe('overdue');
     const none = { ...o, reportWarningDate: null };
     expect(reportDueStatus(none, '2027-01-06')).toBeNull();
     expect(reportDueStatus(none, '2027-01-07')).toBe('overdue');

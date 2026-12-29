@@ -32,6 +32,7 @@ import {
 } from '../../../database/entities';
 import type { SignatureInputDto } from '../dto/common.dto';
 import { nextStepOf } from '../next-step';
+import { warningsOf } from '../warnings';
 import {
   LIST_DOCUMENT_SELECT,
   LIST_SELECT,
@@ -116,7 +117,7 @@ export class OrderStore {
     // A locked load is for a change; what the caller is shown is loaded again afterwards.
     if (!opts.lock) {
       await this.addDateMarks(m, [order]);
-      if (user) await this.addNextSteps(m, user, [order]);
+      if (user) await this.addNextSteps(m, user, [order], true);
     }
     return order;
   }
@@ -239,13 +240,14 @@ export class OrderStore {
   }
 
   /**
-   * NS1: the next step of each order, for this caller. Runs after `addDateMarks`. At most one query,
+   * NS1, NS8: the next step and the warnings of each order, for this caller. Runs after `addDateMarks`. At most one query,
    * whatever the number of orders: the caller's own licence, for reports the lab signs (L3, L4).
    */
   private async addNextSteps(
     m: EntityManager,
     user: AuthUser,
     orders: ListedOrder[],
+    isOpened = false,
   ): Promise<void> {
     const toSign = hasPermission(user, 'report:sign_lab')
       ? orders.filter(
@@ -265,13 +267,11 @@ export class OrderStore {
         });
     }
     const now = new Date();
-    for (const o of orders)
-      o.nextStep = nextStepOf(o, {
-        user,
-        now,
-        today: o.today!,
-        signerCheck: o.signerCheck,
-      });
+    for (const o of orders) {
+      const ctx = { user, now, today: o.today!, signerCheck: o.signerCheck };
+      o.nextStep = nextStepOf(o, ctx);
+      o.warnings = warningsOf(o, { ...ctx, isOpened });
+    }
   }
 
   /**

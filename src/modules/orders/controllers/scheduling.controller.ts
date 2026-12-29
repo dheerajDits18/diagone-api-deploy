@@ -22,6 +22,7 @@ import {
   ConfirmBookingDto,
   CreateSlotConfigDto,
   EligibleQueryDto,
+  MoveToTodayDto,
   SuggestionsQueryDto,
 } from '../dto/booking.dto';
 import { WindowPickDto } from '../dto/common.dto';
@@ -165,6 +166,31 @@ export class SchedulingController {
     @Body() dto: WindowPickDto,
   ) {
     return this.booking.move(user, id, dto.date, dto.windowId);
+  }
+
+  @Get('orders/:id/move-to-today')
+  @RequirePermissions('booking:confirm')
+  @ApiOperation({
+    summary: 'Who is free today, for a confirmed visit booked on another day.',
+  })
+  moveToTodayOptions(@CurrentUser() user: AuthUser, @Param('id') id: string) {
+    return this.booking.moveToTodayOptions(user, id);
+  }
+
+  @Post('orders/:id/move-to-today')
+  @RequirePermissions('booking:confirm')
+  @HttpCode(200)
+  @ResponseMessage('Moved to today.')
+  @ApiOperation({
+    summary:
+      'Move a confirmed visit to today. The time, technician and patient call are kept unless others are given.',
+  })
+  moveToToday(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Body() dto: MoveToTodayDto,
+  ) {
+    return this.booking.moveToToday(user, id, dto);
   }
 
   @Get('slot-configs')

@@ -756,6 +756,7 @@ export type StepAction =
   | 'verify_insurance'
   | 'switch_to_self_pay'
   | 'move_visit'
+  | 'move_to_today'
   | 'cancel_order'
   | 'record_call'
   | 'assign_technician'
@@ -775,6 +776,26 @@ export interface NextStep {
   who: string | null;
   /** Only what the signed-in person may do, the main one first. Empty: they can only wait. */
   actions: { key: StepAction; label: string }[];
+}
+
+export type WarningCode = 'report_due_soon' | 'report_late' | 'visit_not_today';
+
+/** NS8: sent only to the people who can fix it and to operations. Worked out like the next step. */
+export interface OrderWarning {
+  code: WarningCode;
+  title: string;
+  /** Only what the signed-in person may do. Empty: someone else has to fix it. */
+  actions: { key: StepAction; label: string }[];
+}
+
+/** `GET /orders/{id}/move-to-today`: who is free today, for a confirmed visit booked on another day. */
+export interface MoveToTodayOptions {
+  /** Today's date at the order's location. */
+  date: ISODate;
+  /** What is booked now. Both are kept when that technician is free then. */
+  windowId: string;
+  technicianId: string | null;
+  windows: { windowId: string; technicians: { id: string; name: string }[] }[];
 }
 
 export interface Order {
@@ -830,6 +851,8 @@ export interface Order {
   missingInfo?: string;
   /** Sent with every order, in lists too. */
   nextStep?: NextStep;
+  /** Sent with every order, in lists too. Only what this person should know about. */
+  warnings?: OrderWarning[];
 }
 
 /**
@@ -848,6 +871,7 @@ export interface OrderSummary extends Pick<
   | 'appointment'
   | 'reportSigner'
   | 'nextStep'
+  | 'warnings'
 > {
   tests: (Pick<OrderTest, 'id' | 'testId' | 'status'> & {
     test: Pick<OrderTestInfo, 'code' | 'name'>;
